@@ -2,6 +2,10 @@
 
 Avak provides an opt-in API for other Obsidian plugins. It lets an integrating plugin add speech dictation to its own text fields without bundling or managing a speech-recognition engine.
 
+## Built-in integration with Karobar
+
+Karobar detects Avak API version 3 or later automatically. Once both plugins are enabled, Karobar attaches microphone buttons to its supported text fields. No additional code is required in Karobar by the user. See the [Karobar repository](https://github.com/singhaf9270/Obsidian-Karobar) for details.
+
 ## Getting the API
 
 Avak's Obsidian plugin ID remains `voice-type` for compatibility, although its display name is **Avak**.
