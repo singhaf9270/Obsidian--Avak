@@ -2748,12 +2748,174 @@ class AvakPlugin extends Plugin {
 
   buildApi() {
     const plugin = this;
+    let activeInputSession = null;
+
+    const isSupportedInput = (element) => {
+      if (!element || !element.tagName) return false;
+      const tag = element.tagName.toLowerCase();
+      if (tag === "textarea") return !element.disabled && !element.readOnly;
+      if (tag !== "input" || element.disabled || element.readOnly) return false;
+      return ["text", "search", "url", "tel", "email"].includes(
+        String(element.type || "text").toLowerCase()
+      );
+    };
+
+    const updateInputValue = (session, transcript) => {
+      const input = session?.target;
+      if (!input || !isSupportedInput(input)) return;
+      const text = String(transcript || "");
+      const nextValue = session.prefix + text + session.suffix;
+      input.value = nextValue;
+      const cursor = session.prefix.length + text.length;
+      try { input.setSelectionRange(cursor, cursor); } catch (_) {}
+      try {
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch (_) {}
+    };
+
+    const startDictation = async (options = {}) => {
+      if (plugin.recognition.isRecording) {
+        throw new Error("Avak is already recording. Stop the current session first.");
+      }
+      const target = options.target || null;
+      if (target && !isSupportedInput(target)) {
+        throw new Error("Avak API supports editable text inputs and textareas. The target must not be disabled or read-only.");
+      }
+
+      plugin.syncRecognitionConfig();
+      const language = options.language || plugin.settings.language;
+      const session = target ? {
+        target,
+        prefix: target.value.slice(0, target.selectionStart ?? target.value.length),
+        suffix: target.value.slice(target.selectionEnd ?? target.value.length),
+        onTranscript: options.onTranscript,
+      } : null;
+      activeInputSession = session;
+
+      try {
+        await plugin.recognition.start(
+          null,
+          language,
+          false,
+          {
+            onStatus: (status) => options.onStatus?.(status),
+            onDownloadProgress: (progress) => options.onDownloadProgress?.(progress),
+            onStateChange: (recording) => {
+              const state = recording ? "recording" : "idle";
+              plugin.app.workspace.trigger("avak:state-change", { state, language });
+              plugin.app.workspace.trigger("voice-type:state-change", { state, language });
+              options.onStateChange?.(state);
+            },
+            onVolume: (volume) => options.onVolume?.(volume),
+            onDurationTick: (seconds) => options.onDurationTick?.(seconds),
+            onTranscriptUpdate: (committed, partial) => {
+              const transcript = [committed, partial].filter(Boolean).join(" ").trim();
+              if (session) updateInputValue(session, transcript);
+              options.onTranscript?.(transcript, { committed, partial });
+            },
+            onError: (error) => options.onError?.(error),
+          },
+          { recordAudio: options.recordAudio ?? plugin.settings.recordMeetingAudio }
+        );
+        return true;
+      } catch (error) {
+        if (activeInputSession === session) activeInputSession = null;
+        options.onError?.(error instanceof Error ? error.message : String(error));
+        throw error;
+      }
+    };
+
+    const stopDictation = async (options = {}) => {
+      const result = await plugin.recognition.stop({
+        audioFolder: options.audioFolder || plugin.settings.audioSaveFolder,
+      });
+      activeInputSession = null;
+      return result;
+    };
+
+    const cancelDictation = async () => {
+      await plugin.recognition.cancel();
+      activeInputSession = null;
+    };
+
     return {
-      version: 2,
+      version: 3,
       isRecording: () => plugin.recognition.isRecording,
       getState: () => plugin.engine.state,
       getSettings: () => ({ ...plugin.settings }),
 
+      // Public, target-agnostic speech API.
+      startDictation,
+      stopDictation,
+      cancelDictation,
+
+      // Convenience adapter: adds a microphone button for an input/textarea.
+      attachToInput: (input, options = {}) => {
+        if (!isSupportedInput(input)) {
+          throw new Error("attachToInput expects an editable input or textarea.");
+        }
+        let button = options.button || null;
+        const ownsButton = !button;
+        if (!button) {
+          button = input.ownerDocument.createElement("button");
+          button.type = "button";
+          button.textContent = options.buttonText || "🎙";
+          button.title = options.title || "Start voice typing with Avak";
+          button.setAttribute("aria-label", button.title);
+          input.insertAdjacentElement("afterend", button);
+        }
+
+        const originalText = button.textContent;
+        const originalTitle = button.title;
+        let destroyed = false;
+        const setButtonState = (recording) => {
+          if (destroyed) return;
+          button.textContent = recording ? (options.stopButtonText || "■") : (options.buttonText || originalText || "🎙");
+          button.title = recording ? (options.stopTitle || "Stop voice typing") : (options.title || originalTitle || "Start voice typing with Avak");
+          button.setAttribute("aria-label", button.title);
+        };
+        const handleClick = async () => {
+          if (plugin.recognition.isRecording) {
+            if (activeInputSession?.target === input) {
+              try { await stopDictation(options); } catch (error) { options.onError?.(error); }
+            }
+            return;
+          }
+          try {
+            await startDictation({
+              ...options,
+              target: input,
+              onStateChange: (state) => {
+                setButtonState(state === "recording");
+                options.onStateChange?.(state);
+              },
+            });
+          } catch (error) {
+            setButtonState(false);
+            options.onError?.(error);
+          }
+        };
+        button.addEventListener("click", handleClick);
+
+        return {
+          button,
+          start: () => startDictation({ ...options, target: input }),
+          stop: () => stopDictation(options),
+          cancel: cancelDictation,
+          destroy: () => {
+            if (destroyed) return;
+            destroyed = true;
+            button.removeEventListener("click", handleClick);
+            if (ownsButton) button.remove();
+            else {
+              button.textContent = originalText;
+              button.title = originalTitle;
+            }
+          },
+        };
+      },
+
+      // Backward-compatible API.
       startRecording: async (options = {}) => {
         plugin.syncRecognitionConfig();
         const target = captureEditorTarget(plugin.app);
@@ -2767,17 +2929,15 @@ class AvakPlugin extends Plugin {
             onStatus: () => {},
             onDownloadProgress: () => {},
             onStateChange: (isRecording) => {
-              plugin.app.workspace.trigger("voice-type:state-change", {
-                state: isRecording ? "recording" : "idle",
-                language: lang,
-              });
-              options.onStateChange?.(isRecording ? "recording" : "idle");
+              const state = isRecording ? "recording" : "idle";
+              plugin.app.workspace.trigger("avak:state-change", { state, language: lang });
+              plugin.app.workspace.trigger("voice-type:state-change", { state, language: lang });
+              options.onStateChange?.(state);
             },
             onVolume: () => {},
             onDurationTick: () => {},
             onTranscriptUpdate: (committed, partial) => {
-              const text = [committed, partial].filter(Boolean).join(" ").trim();
-              options.onTranscript?.(text);
+              options.onTranscript?.([committed, partial].filter(Boolean).join(" ").trim());
             },
             onError: (msg) => options.onError?.(msg),
           },
@@ -2785,30 +2945,23 @@ class AvakPlugin extends Plugin {
         );
       },
 
-      stopRecording: async (options = {}) => {
-        return plugin.recognition.stop({ audioFolder: options.audioFolder || plugin.settings.audioSaveFolder });
-      },
-
-      cancelRecording: async () => {
-        await plugin.recognition.cancel();
-      },
+      stopRecording: stopDictation,
+      cancelRecording: cancelDictation,
 
       transcribeFile: async (file, options = {}) => {
         plugin.syncRecognitionConfig();
         const lang = options.language || plugin.settings.language;
         const range = options.range || null;
         return plugin.recognition.transcribeFile(file, lang, range, {
-          onStatus: () => {},
-          onDownloadProgress: () => {},
-          onFileProgress: (p) => options.onProgress?.(p),
-          onTranscriptUpdate: () => {},
+          onStatus: (status) => options.onStatus?.(status),
+          onDownloadProgress: (progress) => options.onDownloadProgress?.(progress),
+          onFileProgress: (progress) => options.onProgress?.(progress),
+          onTranscriptUpdate: (committed, partial) => options.onTranscript?.([committed, partial].filter(Boolean).join(" ").trim()),
           onError: (msg) => options.onError?.(msg),
         });
       },
 
-      cancelFileTranscription: () => {
-        plugin.recognition.cancelFileTranscription();
-      },
+      cancelFileTranscription: () => plugin.recognition.cancelFileTranscription(),
 
       releaseMemory: async () => {
         await plugin.engine.dispose();
