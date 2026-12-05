@@ -2903,7 +2903,7 @@ class AvakPlugin extends Plugin {
             });
           } catch (error) {
             setButtonState(false);
-            options.onError?.(error);
+            // startDictation already forwards errors through options.onError.
           }
         };
         button.addEventListener("click", handleClick);
