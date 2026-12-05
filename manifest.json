@@ -3,7 +3,7 @@
   "name": "Avak",
   "version": "1.0.0",
   "minAppVersion": "1.5.0",
-  "description": "Offline speech-to-text with live dictation, range-based audio file transcription, simultaneous meeting audio recording, and direct Markdown note saving.",
+  "description": "Avak is an offline speech-to-text plugin with live dictation, audio-file transcription, meeting recording, and direct Markdown note saving.",
   "author": "saeedghobadi",
   "authorUrl": "https://github.com/saeedghobadi",
   "fundingUrl": "https://reymit.ir/singhaf9270",
