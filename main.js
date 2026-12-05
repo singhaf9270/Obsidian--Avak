@@ -2923,6 +2923,7 @@ class AvakPlugin extends Plugin {
             if (destroyed) return;
             destroyed = true;
             button.removeEventListener("click", handleClick);
+            if (activeInputSession?.target === input) cancelDictation().catch(() => {});
             if (ownsButton) button.remove();
             else {
               button.textContent = originalText;
