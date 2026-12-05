@@ -117,7 +117,13 @@ Custom editors, rich-text surfaces, contenteditable elements, and framework-cont
 | `cancelFileTranscription()` | Cancel audio-file transcription. |
 | `releaseMemory()` | Release the loaded recognition engine from memory. |
 
-Avak also emits the workspace event `avak:state-change` with `{ state, language }`. The older `voice-type:state-change` event is retained for compatibility.
+Avak emits these workspace events for plugin integrations:
+
+- `avak:api-ready`: emitted after the public API has been published; the API object is passed as the event payload.
+- `avak:api-unavailable`: emitted when Avak is unloading and its public API is about to be removed.
+- `avak:state-change`: emitted with `{ state, language }` when recording starts or stops.
+
+The older `voice-type:state-change` event is retained for compatibility.
 
 ## Notes for integrators
 
