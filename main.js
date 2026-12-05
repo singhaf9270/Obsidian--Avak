@@ -2709,12 +2709,12 @@ class AvakPlugin extends Plugin {
     this.syncRecognitionConfig();
 
     this.api = this.buildApi();
-    this.app.workspace.trigger("avak:api-ready", this.api);
     if (!window.AvakPlugins) window.AvakPlugins = {};
     window.AvakPlugins["avak"] = this.api;
     // Backward compatibility for integrations using the previous internal API key.
     if (!window.VoiceTypePlugins) window.VoiceTypePlugins = {};
     window.VoiceTypePlugins["voice-type"] = this.api;
+    this.app.workspace.trigger("avak:api-ready", this.api);
 
     const ui = getUiText(this.settings.uiLanguage);
     this.addRibbonIcon("mic", "Avak — " + (this.settings.uiLanguage === "fa" ? "ضبط گفتار" : "Record speech"), () => {
