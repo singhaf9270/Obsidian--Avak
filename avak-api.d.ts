@@ -65,11 +65,3 @@ export interface AvakApi {
   releaseMemory(): Promise<void>;
   insertAtCursor(text: string): boolean;
 }
-
-declare module "obsidian" {
-  interface App {
-    plugins: {
-      plugins: Record<string, { api?: AvakApi } | undefined>;
-    };
-  }
-}
