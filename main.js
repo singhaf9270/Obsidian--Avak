@@ -2709,6 +2709,7 @@ class AvakPlugin extends Plugin {
     this.syncRecognitionConfig();
 
     this.api = this.buildApi();
+    this.app.workspace.trigger("avak:api-ready", this.api);
     if (!window.AvakPlugins) window.AvakPlugins = {};
     window.AvakPlugins["avak"] = this.api;
     // Backward compatibility for integrations using the previous internal API key.
@@ -3047,6 +3048,7 @@ class AvakPlugin extends Plugin {
     if (this.engine) {
       await this.engine.dispose();
     }
+    this.app.workspace.trigger("avak:api-unavailable");
     if (window.AvakPlugins) {
       delete window.AvakPlugins["avak"];
     }
