@@ -2786,6 +2786,7 @@ class AvakPlugin extends Plugin {
       const language = options.language || plugin.settings.language;
       const session = target ? {
         target,
+        originalValue: target.value,
         prefix: target.value.slice(0, target.selectionStart ?? target.value.length),
         suffix: target.value.slice(target.selectionEnd ?? target.value.length),
         onTranscript: options.onTranscript,
@@ -2826,6 +2827,7 @@ class AvakPlugin extends Plugin {
     };
 
     const stopDictation = async (options = {}) => {
+      if (!plugin.recognition.isRecording) return null;
       const result = await plugin.recognition.stop({
         audioFolder: options.audioFolder || plugin.settings.audioSaveFolder,
       });
@@ -2834,7 +2836,15 @@ class AvakPlugin extends Plugin {
     };
 
     const cancelDictation = async () => {
+      const session = activeInputSession;
       await plugin.recognition.cancel();
+      if (session?.target && isSupportedInput(session.target)) {
+        session.target.value = session.originalValue;
+        try {
+          session.target.setSelectionRange(session.prefix.length, session.prefix.length);
+          session.target.dispatchEvent(new Event("input", { bubbles: true }));
+        } catch (_) {}
+      }
       activeInputSession = null;
     };
 
@@ -2899,7 +2909,14 @@ class AvakPlugin extends Plugin {
 
         return {
           button,
-          start: () => startDictation({ ...options, target: input }),
+          start: () => startDictation({
+            ...options,
+            target: input,
+            onStateChange: (state) => {
+              setButtonState(state === "recording");
+              options.onStateChange?.(state);
+            },
+          }),
           stop: () => stopDictation(options),
           cancel: cancelDictation,
           destroy: () => {
