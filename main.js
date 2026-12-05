@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v0.9.0)
+ * Avak for Obsidian (v1.0.0)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -13,6 +13,7 @@ const {
   PluginSettingTab,
   Setting,
   normalizePath,
+  setIcon,
 } = require("obsidian");
 
 // ============================================================================
@@ -126,6 +127,19 @@ function encodeWavFromChunks(chunks, sampleRate = TARGET_SAMPLE_RATE, maxSeconds
   }
 
   return buffer;
+}
+
+async function ensureFolderExists(vault, folderPath) {
+  const clean = normalizePath(folderPath || "");
+  if (!clean || !vault?.adapter) return;
+  const parts = clean.split("/").filter(Boolean);
+  let current = "";
+  for (const part of parts) {
+    current = current ? `${current}/${part}` : part;
+    if (!(await vault.adapter.exists(current))) {
+      await vault.adapter.mkdir(current);
+    }
+  }
 }
 
 class AudioCapture {
@@ -361,14 +375,6 @@ class ModelManager {
     });
   }
 
-  async hasCoreAssets() {
-    const [wasm, vad] = await Promise.all([
-      this.getRecord(TINYASR_ASSETS.wasm.id),
-      this.getRecord(TINYASR_ASSETS.vad.id),
-    ]);
-    return Boolean(wasm && vad);
-  }
-
   async ensureCoreAssets(onProgress) {
     const [wasm, vad] = await Promise.all([
       this.ensureAsset(TINYASR_ASSETS.wasm, onProgress),
@@ -421,14 +427,10 @@ class ModelManager {
 
   async ensureAsset(descriptor, onProgress) {
     const existing = await this.getRecord(descriptor.id);
-    if (existing) {
-      return existing.data;
-    }
+    if (existing) return existing.data;
 
     const inflight = this.activeDownloads.get(descriptor.id);
-    if (inflight) {
-      return inflight;
-    }
+    if (inflight) return inflight;
 
     const promise = this.downloadAndStore(descriptor, onProgress).finally(() => {
       this.activeDownloads.delete(descriptor.id);
@@ -462,12 +464,7 @@ class ModelManager {
           if (onProgress) {
             const percent =
               totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
-            onProgress({
-              assetLabel: descriptor.label,
-              loadedBytes,
-              totalBytes,
-              percent,
-            });
+            onProgress({ assetLabel: descriptor.label, loadedBytes, totalBytes, percent });
           }
         }
       }
@@ -490,9 +487,7 @@ class ModelManager {
       }
     }
 
-    const finalBuffer = descriptor.gzipped
-      ? await this.gunzip(rawBytes)
-      : rawBytes.buffer;
+    const finalBuffer = descriptor.gzipped ? await this.gunzip(rawBytes) : rawBytes.buffer;
 
     await this.saveRecord({
       id: descriptor.id,
@@ -546,9 +541,7 @@ const BEAM = 1;
 const decoder = new TextDecoder("utf-8");
 const encoder = new TextEncoder();
 
-function mem() {
-  return new Uint8Array(x.memory.buffer);
-}
+function mem() { return new Uint8Array(x.memory.buffer); }
 
 function str(ptr) {
   if (!ptr) return "";
@@ -571,9 +564,7 @@ function putStr(s) {
 }
 
 function free(pair) {
-  if (pair && pair[0]) {
-    x.tinyasr_dealloc(pair[0], pair[1]);
-  }
+  if (pair && pair[0]) x.tinyasr_dealloc(pair[0], pair[1]);
 }
 
 function withPcm(f32, fn) {
@@ -595,9 +586,7 @@ function wordsToText(arr) {
   return arr
     .map((w) => {
       if (typeof w === "string") return w;
-      if (w && typeof w === "object") {
-        return w.text ?? w.word ?? w.w ?? w.t ?? "";
-      }
+      if (w && typeof w === "object") return w.text ?? w.word ?? w.w ?? w.t ?? "";
       return "";
     })
     .filter(Boolean)
@@ -609,11 +598,7 @@ function wordsToText(arr) {
 function emitEvents(rawJson) {
   if (!rawJson) return;
   let ev = [];
-  try {
-    ev = JSON.parse(rawJson);
-  } catch (_) {
-    return;
-  }
+  try { ev = JSON.parse(rawJson); } catch (_) { return; }
   for (const e of ev) {
     if (e.type === "commit") {
       postMessage({ type: "event", event: { type: "commit", text: wordsToText(e.words) } });
@@ -650,9 +635,7 @@ self.onmessage = (msg) => {
       const errMsg = str(err);
       x.tinyasr_dealloc(err, 256);
 
-      if (!M) {
-        throw new Error(errMsg || "tinyasr_load failed");
-      }
+      if (!M) throw new Error(errMsg || "tinyasr_load failed");
 
       m.wasm = null;
       m.model = null;
@@ -661,20 +644,21 @@ self.onmessage = (msg) => {
       postMessage({ type: "loaded" });
     } else if (m.type === "start") {
       if (!M) throw new Error("TinyASR model is not loaded.");
-      if (S) {
-        x.tinyasr_session_free(S);
-        S = 0;
-      }
+      if (S) { x.tinyasr_session_free(S); S = 0; }
       const l = putStr(m.lang);
       S = x.tinyasr_session_new(M, l[0], 0, x.tinyasr_clock(), BEAM, 0);
       free(l);
       if (!S) throw new Error("tinyasr_session_new failed");
       postMessage({ type: "started" });
     } else if (m.type === "push") {
-      if (!S) return;
+      if (!S) {
+        if (m.ack) postMessage({ type: "pushed" });
+        return;
+      }
       const pcm = m.pcm;
       const jsonStr = withPcm(pcm, (p) => str(x.tinyasr_session_push(S, p, pcm.length)));
       emitEvents(jsonStr);
+      if (m.ack) postMessage({ type: "pushed" });
     } else if (m.type === "stop") {
       if (S) {
         const jsonStr = str(x.tinyasr_session_finish(S));
@@ -685,10 +669,7 @@ self.onmessage = (msg) => {
       postMessage({ type: "stopped" });
     }
   } catch (err) {
-    postMessage({
-      type: "error",
-      message: err instanceof Error ? err.message : String(err),
-    });
+    postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
   }
 };
 `;
@@ -696,9 +677,7 @@ self.onmessage = (msg) => {
 function toArrayBuffer(input) {
   if (input instanceof ArrayBuffer) return input;
   if (ArrayBuffer.isView(input)) {
-    if (input.byteOffset === 0 && input.byteLength === input.buffer.byteLength) {
-      return input.buffer;
-    }
+    if (input.byteOffset === 0 && input.byteLength === input.buffer.byteLength) return input.buffer;
     return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
   }
   throw new Error("Expected ArrayBuffer or typed array.");
@@ -721,12 +700,8 @@ class TinyAsrEngine {
   }
 
   async load(wasmBuffer, modelBuffer, vadBuffer, modelKey = "") {
-    if (this._state === "ready" && this.loadedModelKey === modelKey) {
-      return;
-    }
-    if (this._state === "listening") {
-      await this.forceReset();
-    }
+    if (this._state === "ready" && this.loadedModelKey === modelKey) return;
+    if (this._state === "listening") await this.forceReset();
 
     await this.dispose();
     this._state = "loading";
@@ -743,13 +718,13 @@ class TinyAsrEngine {
       } else if (data.type === "started") {
         this._state = "listening";
         this.resolvePending();
-      } else if (data.type === "stopped") {
+    } else if (data.type === "stopped") {
         this._state = "ready";
         this.resolvePending();
+      } else if (data.type === "pushed") {
+        this.resolvePending();
       } else if (data.type === "event" && data.event) {
-        for (const listener of this.listeners) {
-          listener(data.event);
-        }
+        for (const listener of this.listeners) listener(data.event);
       } else if (data.type === "error") {
         const err = new Error(data.message || "TinyASR Worker error");
         if (this.pendingReject) {
@@ -768,13 +743,9 @@ class TinyAsrEngine {
       this.rejectPending(err);
     };
 
-    const wasmAB = toArrayBuffer(wasmBuffer);
-    const modelAB = toArrayBuffer(modelBuffer);
-    const vadAB = toArrayBuffer(vadBuffer);
-
-    const wasmCopy = wasmAB.slice(0);
-    const modelCopy = modelAB.slice(0);
-    const vadCopy = vadAB.slice(0);
+    const wasmCopy = toArrayBuffer(wasmBuffer).slice(0);
+    const modelCopy = toArrayBuffer(modelBuffer).slice(0);
+    const vadCopy = toArrayBuffer(vadBuffer).slice(0);
 
     await this.sendAndWait(
       { type: "load", wasm: wasmCopy, model: modelCopy, vad: vadCopy },
@@ -784,9 +755,7 @@ class TinyAsrEngine {
   }
 
   async startStream(language) {
-    if (this._state !== "ready") {
-      throw new Error("TinyASR engine is not loaded.");
-    }
+    if (this._state !== "ready") throw new Error("TinyASR engine is not loaded.");
     const langParam = language === "en-fa" ? "fa,en" : language;
     await this.sendAndWait({ type: "start", lang: langParam });
   }
@@ -795,7 +764,14 @@ class TinyAsrEngine {
     if (this._state !== "listening" || !this.worker) return;
     this.worker.postMessage({ type: "push", pcm: pcm16kMono }, [pcm16kMono.buffer]);
   }
-
+async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
+    if (this._state !== "listening" || !this.worker) return;
+    await this.sendAndWait(
+      { type: "push", pcm: pcm16kMono, ack: true },
+      [pcm16kMono.buffer],
+      timeoutMs
+    );
+  }
   async stopStream(timeoutMs = 5000) {
     if (!this.worker) {
       this._state = "unloaded";
@@ -815,9 +791,7 @@ class TinyAsrEngine {
 
   onResult(listener) {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => this.listeners.delete(listener);
   }
 
   async dispose() {
@@ -864,11 +838,8 @@ class TinyAsrEngine {
       }, timeoutMs);
 
       try {
-        if (transfer) {
-          this.worker.postMessage(message, transfer);
-        } else {
-          this.worker.postMessage(message);
-        }
+        if (transfer) this.worker.postMessage(message, transfer);
+        else this.worker.postMessage(message);
       } catch (err) {
         this.clearPendingTimer();
         this.pendingResolve = null;
@@ -1052,13 +1023,8 @@ class EditorIntegration {
 
   advancePosition(start, inserted) {
     const lines = String(inserted || "").split("\n");
-    if (lines.length === 1) {
-      return { line: start.line, ch: start.ch + lines[0].length };
-    }
-    return {
-      line: start.line + lines.length - 1,
-      ch: lines[lines.length - 1].length,
-    };
+    if (lines.length === 1) return { line: start.line, ch: start.ch + lines[0].length };
+    return { line: start.line + lines.length - 1, ch: lines[lines.length - 1].length };
   }
 }
 
@@ -1087,6 +1053,7 @@ class RecognitionManager {
     this.idleDisposeTimer = null;
     this.transcribeAbort = null;
     this.recordedPcmChunks = [];
+    this.recordedSampleCount = 0;
     this.recordAudioEnabled = false;
     this.autoSaveTranscripts = true;
     this.transcriptSaveFolder = "Voice Transcripts";
@@ -1124,9 +1091,7 @@ class RecognitionManager {
   }
 
   cancelFileTranscription() {
-    if (this.transcribeAbort) {
-      this.transcribeAbort.cancelled = true;
-    }
+    if (this.transcribeAbort) this.transcribeAbort.cancelled = true;
     this.engine.forceReset().catch(() => {});
   }
 
@@ -1142,6 +1107,7 @@ class RecognitionManager {
     this.committedChunks = [];
     this.currentPartial = "";
     this.recordedPcmChunks = [];
+    this.recordedSampleCount = 0;
   }
 
   async saveTranscriptToVault(text, sourceLabel = "voice") {
@@ -1159,9 +1125,7 @@ class RecognitionManager {
     const content = `---\ncreated: ${dateStr} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}\nsource: ${safeSource}\n---\n\n${cleanText}\n`;
 
     try {
-      if (this.app.vault.adapter?.exists && !(await this.app.vault.adapter.exists(folder))) {
-        await this.app.vault.adapter.mkdir(folder);
-      }
+      await ensureFolderExists(this.app.vault, folder);
       await this.app.vault.create(filePath, content);
       return filePath;
     } catch (_) {
@@ -1235,13 +1199,12 @@ class RecognitionManager {
     });
 
     try {
+      const maxRecordSamples = TARGET_SAMPLE_RATE * 3600;
       await this.audio.start({
         onPcmChunk: (chunk) => {
-          if (this.recordAudioEnabled) {
-            const totalSamplesSoFar = this.recordedPcmChunks.reduce((acc, c) => acc + c.length, 0);
-            if (totalSamplesSoFar < TARGET_SAMPLE_RATE * 3600) {
-              this.recordedPcmChunks.push(new Float32Array(chunk));
-            }
+          if (this.recordAudioEnabled && this.recordedSampleCount < maxRecordSamples) {
+            this.recordedPcmChunks.push(new Float32Array(chunk));
+            this.recordedSampleCount += chunk.length;
           }
           if (this.engine.state === "listening") {
             this.engine.pushAudioChunk(chunk);
@@ -1272,11 +1235,13 @@ class RecognitionManager {
   async saveRecordedAudioIfNeeded(folderPath = "Voice Recordings") {
     if (!this.recordAudioEnabled || !this.recordedPcmChunks.length) {
       this.recordedPcmChunks = [];
+      this.recordedSampleCount = 0;
       return null;
     }
 
     const chunksToSave = this.recordedPcmChunks;
     this.recordedPcmChunks = [];
+    this.recordedSampleCount = 0;
     const wavBuffer = encodeWavFromChunks(chunksToSave, TARGET_SAMPLE_RATE);
     chunksToSave.length = 0;
 
@@ -1288,9 +1253,7 @@ class RecognitionManager {
 
     if (this.app && this.app.vault && typeof this.app.vault.adapter?.writeBinary === "function") {
       try {
-        if (this.app.vault.adapter.exists && !(await this.app.vault.adapter.exists(cleanFolder))) {
-          await this.app.vault.adapter.mkdir(cleanFolder);
-        }
+        await ensureFolderExists(this.app.vault, cleanFolder);
         await this.app.vault.adapter.writeBinary(filePath, wavBuffer);
         return { mode: "vault", path: filePath };
       } catch (_) {}
@@ -1335,7 +1298,6 @@ class RecognitionManager {
       const savedAudio = await this.saveRecordedAudioIfNeeded(options.audioFolder);
       const savedNotePath = await this.saveTranscriptToVault(fullText, "live");
 
-      // پاک کردن متن و بافر از حافظه رم بلافاصله پس از ذخیره روی دیسک
       this.clearInMemoryBuffers();
 
       this.callbacks?.onStatus?.(ui.stopped);
@@ -1395,18 +1357,11 @@ class RecognitionManager {
       this.unsubscribeEngine = this.engine.onResult((event) => {
         if (event.type === "partial") {
           partialText = event.text;
-          if (++partialCount % 25 === 0) {
-            callbacks?.onTranscriptUpdate?.(transcriptSoFar, partialText);
-          }
+          if (++partialCount % 25 === 0) callbacks?.onTranscriptUpdate?.(transcriptSoFar, partialText);
         } else if (event.type === "commit") {
-          if (event.text) {
-            transcriptSoFar = transcriptSoFar ? `${transcriptSoFar} ${event.text}` : event.text;
-          }
+          if (event.text) transcriptSoFar = transcriptSoFar ? `${transcriptSoFar} ${event.text}` : event.text;
           partialText = "";
-          commitCount++;
-          if (commitCount % 4 === 0) {
-            callbacks?.onTranscriptUpdate?.(transcriptSoFar, "");
-          }
+          if (++commitCount % 4 === 0) callbacks?.onTranscriptUpdate?.(transcriptSoFar, "");
         } else if (event.type === "replace") {
           transcriptSoFar = event.text || "";
           partialText = "";
@@ -1419,10 +1374,7 @@ class RecognitionManager {
       callbacks?.onStatus?.(this.uiLanguage === "fa" ? "در حال آماده‌سازی فایل صوتی…" : "Preparing audio file…");
 
       let bytes = await file.arrayBuffer();
-      if (abort.cancelled) {
-        bytes = null;
-        throw new Error("cancelled");
-      }
+      if (abort.cancelled) { bytes = null; throw new Error("cancelled"); }
 
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       decodeContext = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
@@ -1437,10 +1389,7 @@ class RecognitionManager {
       }
       bytes = null;
 
-      if (abort.cancelled) {
-        decoded = null;
-        throw new Error("cancelled");
-      }
+      if (abort.cancelled) { decoded = null; throw new Error("cancelled"); }
 
       let startSample = 0;
       let endSample = decoded.length;
@@ -1450,58 +1399,54 @@ class RecognitionManager {
       }
 
       const channelCount = Math.max(1, decoded.numberOfChannels);
-      const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
       const outLength = Math.max(1, endSample - startSample);
-      const chunkSize = 1600;
-      const totalChunks = Math.ceil(outLength / chunkSize);
+      const monoData = new Float32Array(outLength);
+      if (channelCount === 1) {
+        monoData.set(decoded.getChannelData(0).subarray(startSample, endSample));
+      } else {
+        const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
+        for (let i = 0; i < outLength; i++) {
+          let sample = 0;
+          const srcIdx = startSample + i;
+          for (let ch = 0; ch < channelCount; ch++) sample += channels[ch][srcIdx];
+          monoData[i] = sample / channelCount;
+        }
+        channels.length = 0;
+      }
+
+      // آزادسازی فوری بافر استریو و AudioContext پیش از شروع پردازش
+      decoded = null;
+      try { await decodeContext.close(); } catch (_) {}
+      decodeContext = null;
+
+      const chunkSize = 8000;
       const totalSeconds = Math.max(1, Math.round(outLength / TARGET_SAMPLE_RATE));
 
       callbacks?.onStatus?.(this.uiLanguage === "fa" ? "در حال تبدیل فایل به متن…" : "Transcribing audio file…");
 
-      for (let offset = 0, chunkIndex = 0; offset < outLength; offset += chunkSize, chunkIndex++) {
+      for (let offset = 0; offset < outLength; offset += chunkSize) {
         if (abort.cancelled || this.engine.state !== "listening") {
-          channels.length = 0;
-          decoded = null;
           throw new Error("cancelled");
         }
 
         const count = Math.min(chunkSize, outLength - offset);
-        const chunk = new Float32Array(count);
-        const sourceOffset = startSample + offset;
-        if (channelCount === 1) {
-          chunk.set(channels[0].subarray(sourceOffset, sourceOffset + count));
-        } else {
-          for (let i = 0; i < count; i++) {
-            let sample = 0;
-            for (let ch = 0; ch < channelCount; ch++) {
-              sample += channels[ch][sourceOffset + i] / channelCount;
-            }
-            chunk[i] = sample;
-          }
-        }
-        this.engine.pushAudioChunk(chunk);
+        const chunk = monoData.slice(offset, offset + count);
+        await this.engine.pushAudioChunkAndWait(chunk, 60000);
 
-        if (chunkIndex % 20 === 0 || chunkIndex === totalChunks - 1) {
-          const processedSeconds = Math.min(totalSeconds, Math.round(((chunkIndex + 1) * chunkSize) / TARGET_SAMPLE_RATE));
-          callbacks?.onFileProgress?.({
-            percent: Math.min(100, Math.round((processedSeconds / totalSeconds) * 100)),
-            processedSeconds,
-            totalSeconds,
-          });
-          callbacks?.onTranscriptUpdate?.(transcriptSoFar, partialText);
-          await new Promise((resolve) => window.setTimeout(resolve, 0));
-        }
+        const processedSamples = Math.min(outLength, offset + count);
+        const processedSeconds = Math.min(totalSeconds, Math.round(processedSamples / TARGET_SAMPLE_RATE));
+        callbacks?.onFileProgress?.({
+          percent: Math.min(100, Math.round((processedSamples / outLength) * 100)),
+          processedSeconds,
+          totalSeconds,
+        });
+        callbacks?.onTranscriptUpdate?.(transcriptSoFar, partialText);
       }
 
-      channels.length = 0;
-      decoded = null;
-
-      if (abort.cancelled || this.engine.state !== "listening") {
-        throw new Error("cancelled");
-      }
+      if (abort.cancelled || this.engine.state !== "listening") throw new Error("cancelled");
 
       callbacks?.onStatus?.(ui.finalizing);
-      await this.engine.stopStream(4000);
+      await this.engine.stopStream(15000);
       streamStarted = false;
       if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
 
@@ -1550,18 +1495,9 @@ class RecognitionManager {
     this.clearInMemoryBuffers();
     await this.audio.stop();
 
-    if (this.engine.state === "listening") {
-      await this.engine.forceReset();
-    }
-
-    if (this.targetEditor) {
-      this.editorIntegration.cancelSession(this.targetEditor);
-    }
-
-    if (this.unsubscribeEngine) {
-      this.unsubscribeEngine();
-      this.unsubscribeEngine = null;
-    }
+    if (this.engine.state === "listening") await this.engine.forceReset();
+    if (this.targetEditor) this.editorIntegration.cancelSession(this.targetEditor);
+    if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
 
     if (this.callbacks) {
       this.callbacks.onStatus?.(getUiText(this.uiLanguage || "fa").cancelled);
@@ -1589,8 +1525,8 @@ class RecognitionManager {
 const DEFAULT_SETTINGS = {
   language: "fa",
   uiLanguage: "fa",
-  liveInsertInEditor: true,
-  confirmBeforeInsert: true,
+  directInsertMode: true,
+  micButtonPosition: "cursor",
   autoUnloadOnIdleMobile: true,
   idleUnloadMinutes: 2,
   recordMeetingAudio: false,
@@ -1605,12 +1541,17 @@ const UI_TEXT = {
     uiLanguage: "زبان رابط کاربری",
     recognitionLanguage: "زبان تشخیص گفتار",
     recognitionDesc: "مدل زبان انتخابی فقط هنگام اولین استفاده دانلود می‌شود و بعداً آفلاین در دسترس است.",
+    directInsert: "تایپ مستقیم در یادداشت (بدون باکس تأیید)",
+    directInsertDesc: "روشن (پیش‌فرض): با زدن آیکون ضبط، متن مستقیم در محل نشانگر نوشته می‌شود و با زدن دوباره متوقف می‌گردد. خاموش: باکس پیش‌نمایش و تأیید باز می‌شود.",
+    micPosition: "محل دکمهٔ ضبط",
+    micPositionDesc: "تعیین کنید دکمهٔ میکروفون کنار نشانگر متن شناور باشد یا در گوشهٔ پایین صفحه ثابت بماند.",
+    micPosCursor: "شناور کنار نشانگر متن",
+    micPosBottomRight: "ثابت در گوشهٔ پایین راست",
+    micPosBottomLeft: "ثابت در گوشهٔ پایین چپ",
     autoSaveTranscripts: "ذخیره خودکار متن‌ها در فایل یادداشت",
     autoSaveTranscriptsDesc: "متن‌های تبدیل‌شده بلافاصله در یک فایل Markdown ذخیره می‌شوند تا هم از بین نروند و هم حافظه رم اشغال نشود.",
     transcriptFolder: "پوشه ذخیره متن‌های تبدیل‌شده",
     transcriptFolderDesc: "مسیر نسبی داخل Vault (مثلاً Voice Transcripts).",
-    liveInsert: "درج زنده در ویرایشگر",
-    liveDesc: "درج زنده هنگام صحبت؛ اگر بازبینی فعال باشد، متن فقط پس از تأیید درج می‌شود.",
     autoUnload: "آزادسازی خودکار حافظه در موبایل",
     autoDesc: "پس از توقف ضبط، منابع موتور تشخیص آزاد می‌شوند.",
     idleUnload: "آزادسازی خودکار RAM پس از بیکاری (دقیقه)",
@@ -1628,7 +1569,7 @@ const UI_TEXT = {
     start: "شروع ضبط",
     stop: "توقف",
     finalizing: "در حال نهایی‌سازی…",
-    command: "شروع / بازکردن تایپ صوتی",
+    command: "شروع / توقف تایپ صوتی",
     checking: "بررسی فایل‌های آفلاین…",
     loading: "بارگذاری موتور تشخیص…",
     listening: "در حال شنیدن",
@@ -1640,12 +1581,17 @@ const UI_TEXT = {
     uiLanguage: "Interface language",
     recognitionLanguage: "Recognition language",
     recognitionDesc: "The selected language pack downloads only on first use and is then available offline.",
+    directInsert: "Direct dictation into note (no confirmation box)",
+    directInsertDesc: "On (default): clicking the mic icon types directly at the cursor and clicking again stops it. Off: shows a preview and confirmation bar before inserting.",
+    micPosition: "Record button position",
+    micPositionDesc: "Choose whether the mic button floats near the text cursor or stays fixed in a bottom corner.",
+    micPosCursor: "Floating near cursor",
+    micPosBottomRight: "Fixed bottom-right",
+    micPosBottomLeft: "Fixed bottom-left",
     autoSaveTranscripts: "Auto-save transcripts to Markdown notes",
     autoSaveTranscriptsDesc: "Saves transcribed text immediately to a Markdown note so it is never lost and doesn't stay in RAM.",
     transcriptFolder: "Transcripts folder",
     transcriptFolderDesc: "Vault-relative folder path (e.g., Voice Transcripts).",
-    liveInsert: "Live insert in editor",
-    liveDesc: "Insert recognized text while speaking.",
     autoUnload: "Release engine memory on mobile",
     autoDesc: "Recognition resources are released after recording stops.",
     idleUnload: "Auto-release RAM after idle (minutes)",
@@ -1663,7 +1609,7 @@ const UI_TEXT = {
     start: "Start recording",
     stop: "Stop",
     finalizing: "Finalizing…",
-    command: "Start / Open Avak",
+    command: "Start / Stop Avak dictation",
     checking: "Checking offline assets…",
     loading: "Loading recognition engine…",
     listening: "Listening",
@@ -1707,6 +1653,30 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       });
     });
+    new Setting(containerEl).setName(t.directInsert).setDesc(t.directInsertDesc).addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.directInsertMode !== false).onChange(async (value) => {
+        this.plugin.settings.directInsertMode = value;
+        if (this.plugin.inlineRecorder) {
+          this.plugin.inlineRecorder.directMode = value;
+        }
+        await this.plugin.saveSettings();
+      })
+    );
+    new Setting(containerEl).setName(t.micPosition).setDesc(t.micPositionDesc).addDropdown((dropdown) =>
+      dropdown
+        .addOption("cursor", t.micPosCursor)
+        .addOption("bottom-right", t.micPosBottomRight)
+        .addOption("bottom-left", t.micPosBottomLeft)
+        .setValue(this.plugin.settings.micButtonPosition || "cursor")
+        .onChange(async (value) => {
+          this.plugin.settings.micButtonPosition = value;
+          if (this.plugin.inlineRecorder) {
+            this.plugin.inlineRecorder.micPosition = value;
+            this.plugin.inlineRecorder.positionMicButton();
+          }
+          await this.plugin.saveSettings();
+        })
+    );
     new Setting(containerEl).setName(t.autoSaveTranscripts).setDesc(t.autoSaveTranscriptsDesc).addToggle((toggle) =>
       toggle.setValue(this.plugin.settings.autoSaveTranscripts !== false).onChange(async (value) => {
         this.plugin.settings.autoSaveTranscripts = value;
@@ -1746,36 +1716,73 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
+
     containerEl.createEl("h3", { text: t.storage });
-    const modelHeading = containerEl.createEl("h4", { text: fa ? "بسته‌های زبانی" : "Language packs" });
-    modelHeading.addClass("vt-model-heading");
-    const modelList = containerEl.createDiv({ cls: "vt-model-list" });
-    const modelEntries = Object.entries(TINYASR_ASSETS).filter(([key]) => !["wasm", "vad"].includes(key));
     const assetStatuses = await this.plugin.modelManager.getAssetStatus();
-    const cachedIds = new Set(assetStatuses.filter((item) => item.cached).map((item) => item.id));
-    for (const [key, descriptor] of modelEntries) {
-      const cached = cachedIds.has(descriptor.id);
-      const title = fa ? (descriptor.labelFa || descriptor.label) : descriptor.label;
-      const sizeMb = (descriptor.approxBytes / 1048576).toFixed(1);
-      new Setting(modelList).setName(title)
-        .setDesc(`${cached ? (fa ? "ذخیره‌شده" : "Cached") : (fa ? "هنوز دانلود نشده" : "Not downloaded")} · ~${sizeMb} MB`)
-        .addButton((btn) => btn.setButtonText(fa ? "حذف" : "Delete")
-          .setWarning().setDisabled(!cached).onClick(async () => {
-            if (this.plugin.engine.loadedModelKey === descriptor.id) await this.plugin.engine.dispose();
-            await this.plugin.modelManager.deleteAsset(descriptor.id);
-            new Notice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
-            this.display();
-          }));
+    const cachedAssets = assetStatuses.filter((item) => item.cached);
+    const cachedIds = new Set(cachedAssets.map((item) => item.id));
+    const coreAssets = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad];
+    const coreReady = coreAssets.every((asset) => cachedIds.has(asset.id));
+    const coreSize = coreAssets.reduce((sum, asset) => sum + (assetStatuses.find((item) => item.id === asset.id)?.sizeBytes || 0), 0);
+    const formatMb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+
+    new Setting(containerEl)
+      .setName(fa ? "هسته موتور تشخیص" : "Recognition engine core")
+      .setDesc(`${coreReady ? (fa ? "آماده و ذخیره‌شده" : "Ready and cached") : (fa ? "هنوز کامل دانلود نشده" : "Not fully downloaded")} · ${formatMb(coreSize)}`);
+
+    const selectedDescriptor = this.plugin.modelManager.getModelDescriptor(this.plugin.settings.language);
+    const selectedStatus = assetStatuses.find((item) => item.id === selectedDescriptor.id);
+    const selectedTitle = fa ? (selectedDescriptor.labelFa || selectedDescriptor.label) : selectedDescriptor.label;
+    const selectedSize = selectedStatus?.sizeBytes || selectedDescriptor.approxBytes;
+    new Setting(containerEl)
+      .setName(fa ? "بسته زبان انتخاب‌شده" : "Selected language pack")
+      .setDesc(`${selectedTitle} · ${selectedStatus?.cached ? (fa ? "ذخیره‌شده" : "Cached") : (fa ? "در اولین استفاده دانلود می‌شود" : "Downloads on first use")} · ~${formatMb(selectedSize)}`)
+      .addButton((btn) => btn
+        .setButtonText(fa ? "حذف" : "Delete")
+        .setWarning()
+        .setDisabled(!selectedStatus?.cached)
+        .onClick(async () => {
+          if (this.plugin.engine.loadedModelKey === selectedDescriptor.id) await this.plugin.engine.dispose();
+          await this.plugin.modelManager.deleteAsset(selectedDescriptor.id);
+          new Notice(fa ? "بسته زبان حذف شد." : "Language pack deleted.");
+          this.display();
+        }));
+
+    const otherCached = cachedAssets.filter((item) => !coreAssets.some((asset) => asset.id === item.id) && item.id !== selectedDescriptor.id);
+    const details = containerEl.createEl("details", { cls: "vt-offline-details" });
+    const summary = details.createEl("summary");
+    summary.setText(fa ? `سایر بسته‌های دانلودشده (${otherCached.length})` : `Other downloaded packs (${otherCached.length})`);
+    if (otherCached.length) {
+      const modelList = details.createDiv({ cls: "vt-model-list" });
+      for (const asset of otherCached) {
+        const descriptor = TINYASR_ASSETS[Object.keys(TINYASR_ASSETS).find((key) => TINYASR_ASSETS[key].id === asset.id)];
+        if (!descriptor) continue;
+        const title = fa ? (descriptor.labelFa || descriptor.label) : descriptor.label;
+        new Setting(modelList).setName(title)
+          .setDesc(formatMb(asset.sizeBytes))
+          .addButton((btn) => btn.setButtonText(fa ? "حذف" : "Delete")
+            .setWarning().onClick(async () => {
+              if (this.plugin.engine.loadedModelKey === descriptor.id) await this.plugin.engine.dispose();
+              await this.plugin.modelManager.deleteAsset(descriptor.id);
+              new Notice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
+              this.display();
+            }));
+      }
+    } else {
+      details.createEl("p", { text: fa ? "بسته زبانی دیگری دانلود نشده است." : "No other language packs downloaded." });
     }
-    new Setting(containerEl).setName(t.deleteAll).addButton((btn) =>
-      btn.setButtonText(t.deleteAll).setWarning().onClick(async () => {
-        await this.plugin.engine.dispose();
-        await this.plugin.modelManager.deleteAllAssets();
-        new Notice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
-        this.display();
-      })
-    );
-    renderCreatorSupport(containerEl, this.plugin.settings.uiLanguage || 'fa');
+
+    if (cachedAssets.length) {
+      new Setting(containerEl).setName(t.deleteAll).addButton((btn) =>
+        btn.setButtonText(t.deleteAll).setWarning().onClick(async () => {
+          await this.plugin.engine.dispose();
+          await this.plugin.modelManager.deleteAllAssets();
+          new Notice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
+          this.display();
+        })
+      );
+    }
+    renderCreatorSupport(containerEl, this.plugin.settings.uiLanguage || "fa");
   }
 }
 
@@ -1853,17 +1860,11 @@ function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null) 
 function parseTimeTokenToSeconds(raw) {
   const s = String(raw || "").trim();
   if (!s) return NaN;
-  if (/^\d+(\.\d+)?$/.test(s)) {
-    return Math.max(0, Math.floor(parseFloat(s)));
-  }
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.max(0, Math.floor(parseFloat(s)));
   const parts = s.split(":").map((p) => parseInt(p.trim(), 10));
   if (parts.some((n) => !Number.isFinite(n) || n < 0)) return NaN;
-  if (parts.length === 2) {
-    return parts[0] * 60 + parts[1];
-  }
-  if (parts.length === 3) {
-    return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  }
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   return NaN;
 }
 
@@ -1872,7 +1873,7 @@ function formatSecondsReadable(sec, fa = true) {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   if (m === 0) return fa ? `${s} ثانیه` : `${s}s`;
-  return fa ? `${m}:${String(rem).padStart(2, "0")}` : `${m}:${String(rem).padStart(2, "0")}`;
+  return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
 function isRtlText(text, fallbackFa = true) {
@@ -1891,21 +1892,23 @@ class InlineRecorderUI {
     this.language = language;
     this.uiLanguage = uiLanguage;
     this.options = options;
+    this.directMode = options.directMode !== false;
+    this.micPosition = options.micPosition || "cursor";
     this.fa = uiLanguage === "fa";
     this.t = getUiText(uiLanguage);
     this.currentTranscript = "";
     this.isBusy = false;
     this.isListening = false;
     this.recordAudio = Boolean(options.recordAudio);
-    this.timerSeconds = 0;
     this.micButton = null;
     this.toolbar = null;
     this.previewPanel = null;
     this.previewTextEl = null;
     this.timerEl = null;
     this.statusEl = null;
-    this.cursorListener = null;
-    this.viewportListener = null;
+    this.rafId = null;
+    this.boundReposition = () => this.scheduleReposition();
+    this.viewportListener = () => this.syncMobilePosition();
   }
 
   open() {
@@ -1917,20 +1920,30 @@ class InlineRecorderUI {
     this.refreshTargetPosition();
     this.createMicButton();
 
-    this.cursorListener = () => this.positionMicButton();
-    const cm = this.target.editor.cm;
-    if (cm && cm.on) {
-      cm.on("cursorActivity", this.cursorListener);
-    }
+    document.addEventListener("selectionchange", this.boundReposition);
+    document.addEventListener("keyup", this.boundReposition);
+    document.addEventListener("mouseup", this.boundReposition);
+    window.addEventListener("scroll", this.boundReposition, true);
+    window.addEventListener("resize", this.boundReposition);
+    this.workspaceResizeRef = this.app.workspace.on("resize", this.boundReposition);
 
-    this.viewportListener = () => this.syncMobilePosition();
     if (window.visualViewport) {
       window.visualViewport.addEventListener("resize", this.viewportListener);
       window.visualViewport.addEventListener("scroll", this.viewportListener);
     }
   }
 
+  scheduleReposition() {
+    if (this.rafId !== null) return;
+    this.rafId = window.requestAnimationFrame(() => {
+      this.rafId = null;
+      if (!this.isListening) this.refreshTargetPosition();
+      this.positionMicButton();
+    });
+  }
+
   refreshTargetPosition() {
+    refreshEditorTarget(this.target, this.app);
     if (!this.target?.editor) return;
     const cursor = clampEditorPos(this.target.editor, this.target.editor.getCursor());
     this.target.from = { line: cursor.line, ch: cursor.ch };
@@ -1941,9 +1954,7 @@ class InlineRecorderUI {
     const editor = this.target?.editor;
     const cursor = this.target?.from || (editor ? clampEditorPos(editor, editor.getCursor()) : { line: 0, ch: 0 });
     const lineText = editor?.getLine ? (editor.getLine(cursor.line) || "") : "";
-    if (lineText.trim()) {
-      return isRtlText(lineText, this.fa);
-    }
+    if (lineText.trim()) return isRtlText(lineText, this.fa);
     const cmContent = document.querySelector(".workspace-leaf.mod-active .markdown-source-view .cm-content");
     if (cmContent) {
       const dirAttr = cmContent.getAttribute("dir");
@@ -1961,10 +1972,12 @@ class InlineRecorderUI {
     const button = document.createElement("button");
     button.className = "vt-inline-mic";
     button.type = "button";
-    button.title = this.fa ? "شروع تایپ صوتی" : "Start voice typing";
-    button.setAttribute("aria-label", button.title);
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M9 21.5h6"></path></svg>';
+    this.updateMicButtonVisual(button, "idle");
     button.addEventListener("click", () => {
+      if (this.directMode && this.isListening) {
+        this.confirmRecording();
+        return;
+      }
       this.refreshTargetPosition();
       this.startRecording();
     });
@@ -1973,8 +1986,62 @@ class InlineRecorderUI {
     this.positionMicButton();
   }
 
+  updateMicButtonVisual(button, state, statusText = "") {
+    if (!button) return;
+    button.classList.toggle("is-recording", state === "recording");
+    button.classList.toggle("is-preparing", state === "preparing");
+    button.empty();
+    if (state === "recording") {
+      setIcon(button, "square");
+      button.title = statusText || (this.fa ? "توقف ضبط" : "Stop recording");
+    } else if (state === "preparing") {
+      setIcon(button, "loader");
+      button.title = statusText || (this.fa ? "آماده‌سازی…" : "Preparing…");
+    } else {
+      setIcon(button, "mic");
+      button.title = this.fa ? "شروع تایپ صوتی" : "Start voice typing";
+    }
+    button.setAttribute("aria-label", button.title);
+  }
+
   positionMicButton() {
     if (!this.micButton) return;
+
+   if (this.micPosition === "bottom-right" || this.micPosition === "bottom-left") {
+      this.micButton.classList.toggle("is-fixed-br", this.micPosition === "bottom-right");
+      this.micButton.classList.toggle("is-fixed-bl", this.micPosition === "bottom-left");
+      const noteEl =
+        document.querySelector(".workspace-leaf.mod-active .markdown-source-view") ||
+        document.querySelector(".workspace-leaf.mod-active .view-content");
+      const rect = noteEl?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const size = 44;
+        const pad = 18;
+        const x = this.micPosition === "bottom-right"
+          ? rect.right - size - pad
+          : rect.left + pad;
+        const y = rect.bottom - size - pad;
+        this.micButton.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px`;
+        this.micButton.style.top = `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px`;
+        this.micButton.style.right = "auto";
+        this.micButton.style.bottom = "auto";
+        this.micButton.style.transform = "none";
+      } else {
+        this.micButton.style.left = "";
+        this.micButton.style.top = "";
+        this.micButton.style.right = "";
+        this.micButton.style.bottom = "";
+        this.micButton.style.transform = "";
+      }
+      return;
+    }
+
+    this.micButton.classList.remove("is-fixed-br", "is-fixed-bl");
+    this.micButton.style.right = "";
+    this.micButton.style.bottom = "";
+
+    this.micButton.classList.remove("is-fixed-br", "is-fixed-bl");
+
     const editor = this.target?.editor;
     const cm = editor?.cm;
     const isRtl = this.detectRtlDirection();
@@ -1983,7 +2050,7 @@ class InlineRecorderUI {
     let rect = null;
     try {
       if (cm?.coordsAtPos && cm?.state?.doc) {
-        const cursor = clampEditorPos(editor, this.target.from || editor.getCursor());
+        const cursor = clampEditorPos(editor, editor.getCursor());
         const line = editor.getLine(cursor.line) || "";
         const lineNumber = Math.min(cursor.line + 1, cm.state.doc.lines);
         const pos = cm.state.doc.line(lineNumber).from + Math.min(cursor.ch, line.length);
@@ -2008,7 +2075,7 @@ class InlineRecorderUI {
       return;
     }
 
-    const btnSize = 32;
+    const btnSize = 34;
     const rawX = isRtl ? (rect.left - btnSize - 8) : (rect.right + 8);
     const x = Math.min(window.innerWidth - btnSize - 8, Math.max(8, rawX));
     const y = Math.min(window.innerHeight - btnSize - 8, Math.max(8, rect.top - 5));
@@ -2095,14 +2162,14 @@ class InlineRecorderUI {
     cancel.type = "button";
     cancel.title = this.fa ? "لغو و حذف" : "Cancel and discard";
     cancel.setAttribute("aria-label", cancel.title);
-    cancel.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>';
+    setIcon(cancel, "x");
 
     const confirm = document.createElement("button");
     confirm.className = "vt-quickbar-action vt-quickbar-confirm";
     confirm.type = "button";
     confirm.title = this.fa ? "توقف، ذخیره و انتقال متن به یادداشت" : "Stop, save & transfer to note";
     confirm.setAttribute("aria-label", confirm.title);
-    confirm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"></path></svg>';
+    setIcon(confirm, "check");
 
     cancel.addEventListener("click", () => this.cancelRecording());
     confirm.addEventListener("click", () => this.confirmRecording());
@@ -2122,31 +2189,50 @@ class InlineRecorderUI {
     if (this.isBusy || this.isListening) return;
     this.isBusy = true;
     this.currentTranscript = "";
-    this.createToolbar();
-    this.statusEl.textContent = this.fa ? "آماده‌سازی…" : "Preparing…";
-    this.toolbar.classList.add("is-preparing");
+
+    if (this.directMode) {
+      if (!this.micButton) this.createMicButton();
+      this.updateMicButtonVisual(this.micButton, "preparing");
+    } else {
+      this.createToolbar();
+      this.statusEl.textContent = this.fa ? "آماده‌سازی…" : "Preparing…";
+      this.toolbar.classList.add("is-preparing");
+    }
+
     try {
       this.recognition.uiLanguage = this.uiLanguage;
       await this.recognition.start(
         this.target.editor,
         this.language,
-        false,
+        this.directMode,
         {
           onStatus: (status) => {
-            if (this.statusEl) this.statusEl.textContent = status;
+            if (this.directMode) {
+              this.updateMicButtonVisual(this.micButton, this.isListening ? "recording" : "preparing", status);
+            } else if (this.statusEl) {
+              this.statusEl.textContent = status;
+            }
           },
           onDownloadProgress: (progress) => {
-            if (!this.statusEl || !progress) return;
+            if (!progress) return;
             const label = this.fa ? "دریافت مدل" : "Downloading model";
-            this.statusEl.textContent = `${label} ${progress.percent}%`;
+            const msg = `${label} ${progress.percent}%`;
+            if (this.directMode) {
+              if (this.micButton) this.micButton.title = msg;
+            } else if (this.statusEl) {
+              this.statusEl.textContent = msg;
+            }
           },
           onStateChange: (listening) => {
             this.isListening = listening;
-            if (this.toolbar) this.toolbar.classList.toggle("is-recording", listening);
+            if (this.directMode) {
+              this.updateMicButtonVisual(this.micButton, listening ? "recording" : "idle");
+            } else if (this.toolbar) {
+              this.toolbar.classList.toggle("is-recording", listening);
+            }
           },
           onVolume: () => {},
           onDurationTick: (seconds) => {
-            this.timerSeconds = seconds;
             if (this.timerEl) {
               const m = String(Math.floor(seconds / 60)).padStart(2, "0");
               const s = String(seconds % 60).padStart(2, "0");
@@ -2155,7 +2241,9 @@ class InlineRecorderUI {
           },
           onTranscriptUpdate: (committed, partial) => {
             this.currentTranscript = [committed, partial].filter(Boolean).join(" ").trim();
-            if (this.previewTextEl) {
+            if (this.directMode) {
+              this.scheduleReposition();
+            } else if (this.previewTextEl) {
               const text = this.currentTranscript;
               this.previewTextEl.textContent = text || (this.fa ? "در حال شنیدن…" : "Listening…");
               this.previewPanel.classList.toggle("is-empty", !text);
@@ -2166,7 +2254,11 @@ class InlineRecorderUI {
         },
         { recordAudio: this.recordAudio }
       );
-      if (this.statusEl) this.statusEl.textContent = this.fa ? "در حال ضبط" : "Recording";
+      if (this.directMode) {
+        this.updateMicButtonVisual(this.micButton, "recording");
+      } else if (this.statusEl) {
+        this.statusEl.textContent = this.fa ? "در حال ضبط" : "Recording";
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       new Notice(message);
@@ -2183,16 +2275,21 @@ class InlineRecorderUI {
     this.isBusy = true;
     const confirm = this.toolbar?.querySelector(".vt-quickbar-confirm");
     if (confirm) confirm.disabled = true;
+    if (this.directMode && this.micButton) {
+      this.updateMicButtonVisual(this.micButton, "preparing", this.fa ? "در حال نهایی‌سازی…" : "Finalizing…");
+    }
     try {
       let stoppedResult = null;
       if (this.isListening || this.recognition.isRecording) {
         stoppedResult = await this.recognition.stop({ audioFolder: this.options.audioFolder });
       }
       const textToInsert = (stoppedResult?.text || this.currentTranscript || "").trim();
-      const inserted = insertAtCapturedTarget(this.target, textToInsert, this.uiLanguage, this.app);
+      const inserted = this.directMode
+        ? Boolean(textToInsert)
+        : insertAtCapturedTarget(this.target, textToInsert, this.uiLanguage, this.app);
 
       const notes = [];
-      if (inserted) {
+      if (inserted && !this.directMode) {
         notes.push(this.fa ? "متن به یادداشت منتقل شد" : "Transferred to note");
       } else if (!textToInsert) {
         notes.push(this.fa ? "متنی تشخیص داده نشد" : "No speech recognized");
@@ -2203,9 +2300,7 @@ class InlineRecorderUI {
       if (stoppedResult?.savedAudio) {
         notes.push(this.fa ? `فایل صوتی: ${stoppedResult.savedAudio.path}` : `Audio: ${stoppedResult.savedAudio.path}`);
       }
-      if (notes.length) {
-        new Notice(notes.join(" · "));
-      }
+      if (notes.length) new Notice(notes.join(" · "));
 
       this.removeToolbar();
       this.currentTranscript = "";
@@ -2213,7 +2308,12 @@ class InlineRecorderUI {
 
       if (this.target?.editor) {
         this.refreshTargetPosition();
-        this.createMicButton();
+        if (this.directMode && this.micButton) {
+          this.updateMicButtonVisual(this.micButton, "idle");
+          this.positionMicButton();
+        } else {
+          this.createMicButton();
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2254,14 +2354,22 @@ class InlineRecorderUI {
   }
 
   close() {
-    if (this.cursorListener && this.target?.editor?.cm && this.target.editor.cm.off) {
-      this.target.editor.cm.off("cursorActivity", this.cursorListener);
-      this.cursorListener = null;
+    if (this.rafId !== null) {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
     }
-    if (this.viewportListener && window.visualViewport) {
+    document.removeEventListener("selectionchange", this.boundReposition);
+    document.removeEventListener("keyup", this.boundReposition);
+    document.removeEventListener("mouseup", this.boundReposition);
+    window.removeEventListener("scroll", this.boundReposition, true);
+    window.removeEventListener("resize", this.boundReposition);
+    if (this.workspaceResizeRef) {
+      this.app.workspace.offref(this.workspaceResizeRef);
+      this.workspaceResizeRef = null;
+    }
+    if (window.visualViewport) {
       window.visualViewport.removeEventListener("resize", this.viewportListener);
       window.visualViewport.removeEventListener("scroll", this.viewportListener);
-      this.viewportListener = null;
     }
     this.removeMicButton();
     this.removeToolbar();
@@ -2297,7 +2405,6 @@ class AudioFileTranscriptionModal extends Modal {
 
     const bodyScroll = contentEl.createDiv({ cls: "vt-file-body" });
 
-    // انتخابگر فشرده فایل
     const picker = bodyScroll.createDiv({ cls: "vt-file-picker vt-file-picker-compact" });
     this.fileInput = picker.createEl("input", {
       type: "file",
@@ -2337,7 +2444,6 @@ class AudioFileTranscriptionModal extends Modal {
       if (file) this.setSelectedFile(file);
     });
 
-    // انتخاب بازه زمانی فشرده
     this.rangeEl = bodyScroll.createDiv({ cls: "vt-range-panel" });
     this.rangeEl.hide();
 
@@ -2372,7 +2478,6 @@ class AudioFileTranscriptionModal extends Modal {
 
     this.rangeInfoEl = this.rangeEl.createDiv({ cls: "vt-range-info" });
 
-    // وضعیت و نوار پیشرفت
     const statusRow = bodyScroll.createDiv({ cls: "vt-status-row" });
     this.statusEl = statusRow.createDiv({ cls: "vt-status-pill", text: fa ? "آماده" : "Ready" });
     this.savedNoteBadge = statusRow.createDiv({ cls: "vt-saved-badge" });
@@ -2387,7 +2492,6 @@ class AudioFileTranscriptionModal extends Modal {
     this.errorEl = bodyScroll.createDiv({ cls: "vt-error" });
     this.errorEl.hide();
 
-    // تک‌باکس واحد برای نمایش، ویرایش و انتقال متن (بدون باز شدن باکس دوم)
     const preview = bodyScroll.createDiv({ cls: "vt-live-preview" });
     const previewTop = preview.createDiv({ cls: "vt-preview-top" });
     previewTop.createSpan({ cls: "vt-section-label", text: fa ? "متن تبدیل‌شده" : "Transcript" });
@@ -2422,13 +2526,10 @@ class AudioFileTranscriptionModal extends Modal {
       this.copyBtn.disabled = !hasText;
     });
 
-    // فوتر ثابت در پایین مودال
     const footer = contentEl.createDiv({ cls: "vt-footer-actions vt-shrink-0" });
     this.closeBtn = footer.createEl("button", { type: "button", text: fa ? "بستن" : "Close" });
     this.closeBtn.addEventListener("click", () => {
-      if (this.isBusy) {
-        this.recognition.cancelFileTranscription();
-      }
+      if (this.isBusy) this.recognition.cancelFileTranscription();
       this.close();
     });
 
@@ -2496,9 +2597,9 @@ class AudioFileTranscriptionModal extends Modal {
     this.file = file;
     this.selectedRange = null;
     const fa = this.uiLanguage === "fa";
+    const sizeMb = file ? (file.size / 1048576).toFixed(1) : "0";
     this.fileNameEl.setText(
-      file ? `${file.name} · ${(file.size / 1048576).toFixed(1)} MB`
-           : (fa ? "فایلی انتخاب نشده" : "No file selected")
+      file ? `${file.name} · ${sizeMb} MB` : (fa ? "فایلی انتخاب نشده" : "No file selected")
     );
     this.fileNameEl.classList.toggle("is-selected", Boolean(file));
     this.transcribeBtn.disabled = !file || this.isBusy;
@@ -2506,8 +2607,12 @@ class AudioFileTranscriptionModal extends Modal {
     this.rangeEl.show();
     this.rangeStartInput.value = "";
     this.rangeEndInput.value = "";
+
+    const largeWarning = file && file.size > 40 * 1024 * 1024
+      ? (fa ? " · هشدار: فایل حجیم است؛ در موبایل ممکن است RAM زیادی مصرف شود." : " · Warning: Large file may use high RAM on mobile.")
+      : "";
     this.rangeInfoEl.setText(
-      fa ? "بازه دلخواه (مثلاً 05:00 تا 10:00) — خالی = کل فایل" : "Optional range (e.g., 05:00 to 10:00) — empty = full file"
+      (fa ? "بازه دلخواه (مثلاً 05:00 تا 10:00) — خالی = کل فایل" : "Optional range (e.g., 05:00 to 10:00) — empty = full file") + largeWarning
     );
   }
 
@@ -2556,9 +2661,7 @@ class AudioFileTranscriptionModal extends Modal {
 
     try {
       await this.recognition.transcribeFile(this.file, this.language, this.selectedRange, {
-        onStatus: (status) => {
-          if (this.statusEl) this.statusEl.setText(status);
-        },
+        onStatus: (status) => { if (this.statusEl) this.statusEl.setText(status); },
         onDownloadProgress: (progress) => {
           if (!progress) { this.progressContainerEl.hide(); return; }
           this.progressFillEl.removeClass("is-indeterminate");
@@ -2586,10 +2689,7 @@ class AudioFileTranscriptionModal extends Modal {
           this.transcriptInput.scrollTop = this.transcriptInput.scrollHeight;
         },
         onError: (message) => {
-          if (this.errorEl) {
-            this.errorEl.setText(message);
-            this.errorEl.show();
-          }
+          if (this.errorEl) { this.errorEl.setText(message); this.errorEl.show(); }
         },
         onComplete: (text, savedNotePath) => {
           this.transcriptInput.value = text;
@@ -2603,6 +2703,9 @@ class AudioFileTranscriptionModal extends Modal {
       this.transferBtn.disabled = !hasText;
       this.copyBtn.disabled = !hasText;
       this.statusEl.setText(hasText ? (fa ? "تکمیل شد" : "Complete") : (fa ? "متنی یافت نشد" : "No speech detected"));
+      if (hasText && this.options.autoInsertToNote && this.target?.editor) {
+        await this.transferTextToNote();
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message !== "cancelled" && this.errorEl) {
@@ -2624,12 +2727,8 @@ class AudioFileTranscriptionModal extends Modal {
   }
 
   onClose() {
-    if (this.isBusy) {
-      this.recognition.cancelFileTranscription();
-    }
-    if (this.transcriptInput) {
-      this.transcriptInput.value = "";
-    }
+    if (this.isBusy) this.recognition.cancelFileTranscription();
+    if (this.transcriptInput) this.transcriptInput.value = "";
     this.file = null;
     this.contentEl.empty();
   }
@@ -2651,13 +2750,12 @@ class AvakPlugin extends Plugin {
     this.api = this.buildApi();
     if (!window.AvakPlugins) window.AvakPlugins = {};
     window.AvakPlugins["avak"] = this.api;
-    // Backward compatibility for integrations using the previous internal API key.
     if (!window.VoiceTypePlugins) window.VoiceTypePlugins = {};
     window.VoiceTypePlugins["voice-type"] = this.api;
 
     const ui = getUiText(this.settings.uiLanguage);
     this.addRibbonIcon("mic", "Avak — " + (this.settings.uiLanguage === "fa" ? "ضبط گفتار" : "Record speech"), () => {
-      this.openRecorder();
+      this.toggleOrOpenRecorder();
     });
     this.addRibbonIcon("file-audio", this.settings.uiLanguage === "fa" ? "Avak — تبدیل فایل صوتی" : "Avak — Transcribe audio file", () => {
       this.openFileTranscriber();
@@ -2666,7 +2764,7 @@ class AvakPlugin extends Plugin {
     this.addCommand({
       id: "open-voice-type-recorder",
       name: ui.command,
-      callback: () => this.openRecorder(),
+      callback: () => this.toggleOrOpenRecorder(),
     });
     this.addCommand({
       id: "transcribe-voice-type-audio-file",
@@ -2761,8 +2859,12 @@ class AvakPlugin extends Plugin {
     };
   }
 
-  openRecorder() {
+  toggleOrOpenRecorder() {
     this.syncRecognitionConfig();
+    if (this.inlineRecorder?.isListening) {
+      this.inlineRecorder.confirmRecording();
+      return;
+    }
     const target = captureEditorTarget(this.app);
     this.inlineRecorder?.close();
     this.inlineRecorder = new InlineRecorderUI(
@@ -2774,9 +2876,14 @@ class AvakPlugin extends Plugin {
       {
         recordAudio: this.settings.recordMeetingAudio,
         audioFolder: this.settings.audioSaveFolder,
+        directMode: this.settings.directInsertMode !== false,
+        micPosition: this.settings.micButtonPosition || "cursor",
       }
     );
     this.inlineRecorder.open();
+    if (this.settings.directInsertMode !== false && target.editor) {
+      this.inlineRecorder.startRecording();
+    }
   }
 
   openFileTranscriber() {
@@ -2788,12 +2895,19 @@ class AvakPlugin extends Plugin {
       target,
       this.settings.language,
       this.settings.uiLanguage,
-      { audioFolder: this.settings.audioSaveFolder }
+      {
+        audioFolder: this.settings.audioSaveFolder,
+        autoInsertToNote: this.settings.directInsertMode !== false,
+      }
     ).open();
   }
 
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const saved = (await this.loadData()) || {};
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+    if (typeof saved.directInsertMode !== "boolean" && typeof saved.confirmBeforeInsert === "boolean") {
+      this.settings.directInsertMode = !saved.confirmBeforeInsert;
+    }
   }
 
   async saveSettings() {
@@ -2809,22 +2923,14 @@ class AvakPlugin extends Plugin {
         await this.recognition.stop().catch(() => {});
       }
     }
-    if (this.engine) {
-      await this.engine.dispose();
-    }
-    if (window.AvakPlugins) {
-      delete window.AvakPlugins["avak"];
-    }
-    if (window.VoiceTypePlugins) {
-      delete window.VoiceTypePlugins["voice-type"];
-    }
+    if (this.engine) await this.engine.dispose();
+    if (window.AvakPlugins) delete window.AvakPlugins["avak"];
+    if (window.VoiceTypePlugins) delete window.VoiceTypePlugins["voice-type"];
   }
 }
 
-
-// Creator channels and support section (adapted from HormuzHabit).
 function renderCreatorSupport(container, language) {
-  const fa = language === 'fa';
+  const fa = language === "fa";
   const doc = container.ownerDocument;
   function el(parent, tag, cls, text) {
     const node = doc.createElement(tag);
@@ -2834,82 +2940,63 @@ function renderCreatorSupport(container, language) {
     return node;
   }
   function link(parent, cls, url, label) {
-    const node = el(parent, 'a', cls);
-    node.setAttribute('href', url);
-    node.setAttribute('target', '_blank');
-    node.setAttribute('rel', 'noopener noreferrer');
-    node.setAttribute('aria-label', label);
+    const node = el(parent, "a", cls);
+    node.setAttribute("href", url);
+    node.setAttribute("target", "_blank");
+    node.setAttribute("rel", "noopener noreferrer");
+    node.setAttribute("aria-label", label);
     return node;
   }
   function logo(parent, type) {
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', type === 'bale' ? '0 0 64 64' : '0 0 24 24');
-    svg.setAttribute('width', '28');
-    svg.setAttribute('height', '28');
-    svg.setAttribute('aria-hidden', 'true');
+    const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", type === "bale" ? "0 0 64 64" : "0 0 24 24");
+    svg.setAttribute("width", "28");
+    svg.setAttribute("height", "28");
+    svg.setAttribute("aria-hidden", "true");
     function shape(tag, attrs) {
-      const node = doc.createElementNS('http://www.w3.org/2000/svg', tag);
+      const node = doc.createElementNS("http://www.w3.org/2000/svg", tag);
       for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
       svg.appendChild(node);
     }
-    if (type === 'bale') {
-      shape('circle', { cx: '32', cy: '32', r: '30', fill: '#22A06B' });
-      shape('path', { d: 'M20 33 L28 41 L46 23', fill: 'none', stroke: '#fff', 'stroke-width': '6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
-    } else if (type === 'telegram') {
-      shape('path', { fill: '#229ED9', d: 'M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z' });
-    } else if (type === 'youtube') {
-      shape('path', { fill: '#FF0000', d: 'M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8z' });
-      shape('path', { fill: '#fff', d: 'M9.6 8.4v7.2l6.2-3.6z' });
+    if (type === "bale") {
+      shape("circle", { cx: "32", cy: "32", r: "30", fill: "#22A06B" });
+      shape("path", { d: "M20 33 L28 41 L46 23", fill: "none", stroke: "#fff", "stroke-width": "6", "stroke-linecap": "round", "stroke-linejoin": "round" });
+    } else if (type === "telegram") {
+      shape("path", { fill: "#229ED9", d: "M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" });
+    } else if (type === "youtube") {
+      shape("path", { fill: "#FF0000", d: "M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8z" });
+      shape("path", { fill: "#fff", d: "M9.6 8.4v7.2l6.2-3.6z" });
     } else {
-      shape('path', { d: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linejoin': 'round' });
+      shape("path", { d: "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z", fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linejoin": "round" });
     }
     parent.appendChild(svg);
   }
-  const root = el(container, 'section', 'ot-support');
-  root.setAttribute('dir', fa ? 'rtl' : 'ltr');
-  root.setAttribute('aria-label', fa ? 'ارتباط با ما و حمایت' : 'Connect and support');
-  el(root, 'style', '', `
-    .ot-support{margin-block:32px 16px;color:var(--text-normal)}
-    .ot-support .ot-contact-heading{margin:0 0 6px;font-size:1.1em;font-weight:650;color:var(--text-normal)}
-    .ot-support .ot-contact-intro{margin:0 0 16px;font-size:.88em;line-height:1.8;color:var(--text-muted)}
-    .ot-support .ot-channel-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-    .ot-support a.ot-channel{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;padding:18px 5px 12px;border:1px solid var(--background-modifier-border);border-radius:14px;background:var(--background-primary);color:var(--text-normal);text-decoration:none;box-shadow:0 3px 12px rgba(0,0,0,.025)}
-    .ot-support .ot-channel-logo{display:flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:14px;background:var(--background-secondary)}
-    .ot-support .ot-channel-logo svg{display:block;width:28px;height:28px;flex:none}
-    .ot-support .ot-channel-name{font-size:.88em;font-weight:650;line-height:1.5;text-align:center}
-    .ot-support .ot-channel-handle{font-size:clamp(9px,2.4vw,11px);color:var(--text-muted);direction:ltr;unicode-bidi:isolate;white-space:nowrap}
-    .ot-support .ot-channel-join{margin-top:3px;font-size:.78em;color:var(--text-muted);line-height:1.8}
-    .ot-support .ot-donation{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-top:16px;padding:18px;border:1px solid var(--background-modifier-border);border-radius:14px;background:var(--background-secondary)}
-    .ot-support .ot-donation-symbol{display:flex;align-items:center;justify-content:center;flex:0 0 42px;height:42px;border:1px solid var(--background-modifier-border);border-radius:50%;background:var(--background-primary);color:var(--text-accent)}
-    .ot-support .ot-donation-symbol svg{width:21px;height:21px}
-    .ot-support .ot-donation-copy{flex:1 1 150px;min-width:0}
-    .ot-support .ot-donation-title{margin:0 0 4px;font-size:.95em;font-weight:650;color:var(--text-normal)}
-    .ot-support .ot-donation-desc{margin:0;font-size:.82em;line-height:1.9;color:var(--text-muted)}
-    .ot-support a.ot-donation-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:8px 18px;border-radius:9px;background:var(--interactive-accent);color:var(--text-on-accent);font-size:.85em;font-weight:600;text-decoration:none;white-space:nowrap;margin-inline-start:auto}
-    .ot-support a:focus-visible{outline:2px solid var(--interactive-accent);outline-offset:4px}
-  `);
-  el(root, 'h3', 'ot-contact-heading', fa ? 'همراه ما باشید' : 'Stay connected');
-  el(root, 'p', 'ot-contact-intro', fa ? 'آموزش‌ها، تازه‌ها و نکته‌های کاربردی ابسیدین را در کانال‌های ما دنبال کنید.' : 'Follow our channels for Obsidian tutorials, updates and practical tips.');
-  const grid = el(root, 'div', 'ot-channel-grid');
+  const root = el(container, "section", "ot-support");
+  root.setAttribute("dir", fa ? "rtl" : "ltr");
+  root.setAttribute("aria-label", fa ? "ارتباط با ما و حمایت" : "Connect and support");
+  el(root, "h3", "ot-contact-heading", fa ? "همراه ما باشید" : "Stay connected");
+  el(root, "p", "ot-contact-intro", fa ? "آموزش‌ها، تازه‌ها و نکته‌های کاربردی ابسیدین را در کانال‌های ما دنبال کنید." : "Follow our channels for Obsidian tutorials, updates and practical tips.");
+  const grid = el(root, "div", "ot-channel-grid");
   const channels = [
-    ['bale', fa ? 'بله' : 'Bale', 'https://ble.ir/obsidiantut'],
-    ['telegram', fa ? 'تلگرام' : 'Telegram', 'https://t.me/obsidiantut'],
-    ['youtube', fa ? 'یوتیوب' : 'YouTube', 'https://youtube.com/@obsidiantut']
+    ["bale", fa ? "بله" : "Bale", "https://ble.ir/obsidiantut"],
+    ["telegram", fa ? "تلگرام" : "Telegram", "https://t.me/obsidiantut"],
+    ["youtube", fa ? "یوتیوب" : "YouTube", "https://youtube.com/@obsidiantut"],
   ];
   for (const [type, name, url] of channels) {
-    const card = link(grid, 'ot-channel', url, (fa ? 'عضویت در کانال ' : 'Join our ') + name);
-    logo(el(card, 'span', 'ot-channel-logo'), type);
-    el(card, 'span', 'ot-channel-name', name);
-    const handle = el(card, 'span', 'ot-channel-handle', '@obsidiantut');
-    handle.setAttribute('dir', 'ltr');
-    el(card, 'span', 'ot-channel-join', fa ? 'عضویت در کانال ↗' : 'Join channel ↗');
+    const card = link(grid, "ot-channel", url, (fa ? "عضویت در کانال " : "Join our ") + name);
+    logo(el(card, "span", "ot-channel-logo"), type);
+    el(card, "span", "ot-channel-name", name);
+    const handle = el(card, "span", "ot-channel-handle", "@obsidiantut");
+    handle.setAttribute("dir", "ltr");
+    el(card, "span", "ot-channel-join", fa ? "عضویت در کانال ↗" : "Join channel ↗");
   }
-  const donate = el(root, 'div', 'ot-donation');
-  logo(el(donate, 'span', 'ot-donation-symbol'), 'heart');
-  const copy = el(donate, 'div', 'ot-donation-copy');
-  el(copy, 'h4', 'ot-donation-title', fa ? 'با همراهی شما، ادامه می‌دهیم' : 'Help this project grow');
-  el(copy, 'p', 'ot-donation-desc', fa ? 'اگر این افزونه برایتان مفید بوده، می‌توانید از ادامهٔ توسعهٔ آن حمایت کنید.' : 'If this plugin helps you, consider supporting its continued development.');
-  const button = link(donate, 'ot-donation-button', 'https://reymit.ir/singhaf9270', fa ? 'حمایت مالی از سازنده در ریمیت' : 'Support the creator on Reymit');
-  button.textContent = fa ? 'حمایت مالی ↗' : 'Donate ↗';
+  const donate = el(root, "div", "ot-donation");
+  logo(el(donate, "span", "ot-donation-symbol"), "heart");
+  const copy = el(donate, "div", "ot-donation-copy");
+  el(copy, "h4", "ot-donation-title", fa ? "با همراهی شما، ادامه می‌دهیم" : "Help this project grow");
+  el(copy, "p", "ot-donation-desc", fa ? "اگر این افزونه برایتان مفید بوده، می‌توانید از ادامهٔ توسعهٔ آن حمایت کنید." : "If this plugin helps you, consider supporting its continued development.");
+  const button = link(donate, "ot-donation-button", "https://reymit.ir/singhaf9270", fa ? "حمایت مالی از سازنده در ریمیت" : "Support the creator on Reymit");
+  button.textContent = fa ? "حمایت مالی ↗" : "Donate ↗";
 }
+
 module.exports = AvakPlugin;

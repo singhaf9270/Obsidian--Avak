@@ -434,3 +434,61 @@
     bottom: 178px;
   }
 }
+/* حالت ضبط مستقیم، آماده‌سازی و موقعیت ثابت گوشه پایین */
+.vt-inline-mic.is-fixed-br {
+  right: 22px;
+  left: auto;
+  top: auto;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  width: 44px;
+  height: 44px;
+}
+.vt-inline-mic.is-fixed-bl {
+  left: 22px;
+  right: auto;
+  top: auto;
+  bottom: max(24px, env(safe-area-inset-bottom));
+  width: 44px;
+  height: 44px;
+}
+.vt-inline-mic.is-fixed-br svg,
+.vt-inline-mic.is-fixed-bl svg {
+  width: 20px;
+  height: 20px;
+}
+.vt-inline-mic.is-recording {
+  border-color: #ef4444;
+  background: #ef4444;
+  color: #fff;
+  animation: vt-recording-pulse 1.2s ease-in-out infinite;
+}
+.vt-inline-mic.is-preparing {
+  opacity: 0.7;
+  cursor: wait;
+}
+.vt-inline-mic.is-preparing svg {
+  animation: vt-spin 1s linear infinite;
+}
+@keyframes vt-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* بخش ارتباط و حمایت در تنظیمات */
+.ot-support { margin-block: 32px 16px; color: var(--text-normal); }
+.ot-support .ot-contact-heading { margin: 0 0 6px; font-size: 1.1em; font-weight: 650; color: var(--text-normal); }
+.ot-support .ot-contact-intro { margin: 0 0 16px; font-size: .88em; line-height: 1.8; color: var(--text-muted); }
+.ot-support .ot-channel-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ot-support a.ot-channel { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; padding: 18px 5px 12px; border: 1px solid var(--background-modifier-border); border-radius: 14px; background: var(--background-primary); color: var(--text-normal); text-decoration: none; box-shadow: 0 3px 12px rgba(0,0,0,.025); }
+.ot-support .ot-channel-logo { display: flex; align-items: center; justify-content: center; width: 46px; height: 46px; border-radius: 14px; background: var(--background-secondary); }
+.ot-support .ot-channel-logo svg { display: block; width: 28px; height: 28px; flex: none; }
+.ot-support .ot-channel-name { font-size: .88em; font-weight: 650; line-height: 1.5; text-align: center; }
+.ot-support .ot-channel-handle { font-size: clamp(9px, 2.4vw, 11px); color: var(--text-muted); direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
+.ot-support .ot-channel-join { margin-top: 3px; font-size: .78em; color: var(--text-muted); line-height: 1.8; }
+.ot-support .ot-donation { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 16px; padding: 18px; border: 1px solid var(--background-modifier-border); border-radius: 14px; background: var(--background-secondary); }
+.ot-support .ot-donation-symbol { display: flex; align-items: center; justify-content: center; flex: 0 0 42px; height: 42px; border: 1px solid var(--background-modifier-border); border-radius: 50%; background: var(--background-primary); color: var(--text-accent); }
+.ot-support .ot-donation-symbol svg { width: 21px; height: 21px; }
+.ot-support .ot-donation-copy { flex: 1 1 150px; min-width: 0; }
+.ot-support .ot-donation-title { margin: 0 0 4px; font-size: .95em; font-weight: 650; color: var(--text-normal); }
+.ot-support .ot-donation-desc { margin: 0; font-size: .82em; line-height: 1.9; color: var(--text-muted); }
+.ot-support a.ot-donation-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 8px 18px; border-radius: 9px; background: var(--interactive-accent); color: var(--text-on-accent); font-size: .85em; font-weight: 600; text-decoration: none; white-space: nowrap; margin-inline-start: auto; }
+.ot-support a:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 4px; }

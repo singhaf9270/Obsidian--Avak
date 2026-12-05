@@ -1,0 +1,14 @@
+{
+  "language": "fa",
+  "uiLanguage": "fa",
+  "directInsertMode": true,
+  "micButtonPosition": "cursor",
+  "autoUnloadOnIdleMobile": true,
+  "idleUnloadMinutes": 2,
+  "recordMeetingAudio": false,
+  "audioSaveFolder": "Voice Recordings",
+  "autoSaveTranscripts": false,
+  "transcriptSaveFolder": "Voice Transcripts",
+  "liveInsertInEditor": true,
+  "confirmBeforeInsert": false
+}
