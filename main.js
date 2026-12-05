@@ -1609,6 +1609,8 @@ const UI_TEXT = {
     autoSaveTranscriptsDesc: "متن‌های تبدیل‌شده بلافاصله در یک فایل Markdown ذخیره می‌شوند تا هم از بین نروند و هم حافظه رم اشغال نشود.",
     transcriptFolder: "پوشه ذخیره متن‌های تبدیل‌شده",
     transcriptFolderDesc: "مسیر نسبی داخل Vault (مثلاً Voice Transcripts).",
+    insertConfirmation: "تأیید پیش از درج متن",
+    insertConfirmationDesc: "روشن: متن پس از توقف و تأیید وارد یادداشت می‌شود. خاموش: گفتار زنده مستقیم در محل نشانگر نوشته می‌شود و متن فایل صوتی پس از تبدیل خودکار درج می‌شود.",
     liveInsert: "درج زنده در ویرایشگر",
     liveDesc: "درج زنده هنگام صحبت؛ اگر بازبینی فعال باشد، متن فقط پس از تأیید درج می‌شود.",
     autoUnload: "آزادسازی خودکار حافظه در موبایل",
@@ -1644,6 +1646,8 @@ const UI_TEXT = {
     autoSaveTranscriptsDesc: "Saves transcribed text immediately to a Markdown note so it is never lost and doesn't stay in RAM.",
     transcriptFolder: "Transcripts folder",
     transcriptFolderDesc: "Vault-relative folder path (e.g., Voice Transcripts).",
+    insertConfirmation: "Confirm before inserting text",
+    insertConfirmationDesc: "On: insert text after stopping and confirming. Off: live speech is written at the cursor, and audio-file transcripts are inserted automatically when conversion finishes.",
     liveInsert: "Live insert in editor",
     liveDesc: "Insert recognized text while speaking.",
     autoUnload: "Release engine memory on mobile",
@@ -1719,6 +1723,12 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
+    new Setting(containerEl).setName(t.insertConfirmation).setDesc(t.insertConfirmationDesc).addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.confirmBeforeInsert !== false).onChange(async (value) => {
+        this.plugin.settings.confirmBeforeInsert = value;
+        await this.plugin.saveSettings();
+      })
+    );
     new Setting(containerEl).setName(t.recordAudio).setDesc(t.recordAudioDesc).addToggle((toggle) =>
       toggle.setValue(Boolean(this.plugin.settings.recordMeetingAudio)).onChange(async (value) => {
         this.plugin.settings.recordMeetingAudio = value;
@@ -1747,34 +1757,70 @@ class AvakSettingTab extends PluginSettingTab {
       })
     );
     containerEl.createEl("h3", { text: t.storage });
-    const modelHeading = containerEl.createEl("h4", { text: fa ? "بسته‌های زبانی" : "Language packs" });
-    modelHeading.addClass("vt-model-heading");
-    const modelList = containerEl.createDiv({ cls: "vt-model-list" });
-    const modelEntries = Object.entries(TINYASR_ASSETS).filter(([key]) => !["wasm", "vad"].includes(key));
     const assetStatuses = await this.plugin.modelManager.getAssetStatus();
-    const cachedIds = new Set(assetStatuses.filter((item) => item.cached).map((item) => item.id));
-    for (const [key, descriptor] of modelEntries) {
-      const cached = cachedIds.has(descriptor.id);
-      const title = fa ? (descriptor.labelFa || descriptor.label) : descriptor.label;
-      const sizeMb = (descriptor.approxBytes / 1048576).toFixed(1);
-      new Setting(modelList).setName(title)
-        .setDesc(`${cached ? (fa ? "ذخیره‌شده" : "Cached") : (fa ? "هنوز دانلود نشده" : "Not downloaded")} · ~${sizeMb} MB`)
-        .addButton((btn) => btn.setButtonText(fa ? "حذف" : "Delete")
-          .setWarning().setDisabled(!cached).onClick(async () => {
-            if (this.plugin.engine.loadedModelKey === descriptor.id) await this.plugin.engine.dispose();
-            await this.plugin.modelManager.deleteAsset(descriptor.id);
-            new Notice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
-            this.display();
-          }));
+    const cachedAssets = assetStatuses.filter((item) => item.cached);
+    const cachedIds = new Set(cachedAssets.map((item) => item.id));
+    const coreAssets = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad];
+    const coreReady = coreAssets.every((asset) => cachedIds.has(asset.id));
+    const coreSize = coreAssets.reduce((sum, asset) => sum + (assetStatuses.find((item) => item.id === asset.id)?.sizeBytes || 0), 0);
+    const formatMb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+
+    new Setting(containerEl)
+      .setName(fa ? "هسته موتور تشخیص" : "Recognition engine core")
+      .setDesc(`${coreReady ? (fa ? "آماده و ذخیره‌شده" : "Ready and cached") : (fa ? "هنوز کامل دانلود نشده" : "Not fully downloaded")} · ${formatMb(coreSize)}`);
+
+    const selectedDescriptor = this.plugin.modelManager.getModelDescriptor(this.plugin.settings.language);
+    const selectedStatus = assetStatuses.find((item) => item.id === selectedDescriptor.id);
+    const selectedTitle = fa ? (selectedDescriptor.labelFa || selectedDescriptor.label) : selectedDescriptor.label;
+    const selectedSize = selectedStatus?.sizeBytes || selectedDescriptor.approxBytes;
+    new Setting(containerEl)
+      .setName(fa ? "بسته زبان انتخاب‌شده" : "Selected language pack")
+      .setDesc(`${selectedTitle} · ${selectedStatus?.cached ? (fa ? "ذخیره‌شده" : "Cached") : (fa ? "در اولین استفاده دانلود می‌شود" : "Downloads on first use")} · ~${formatMb(selectedSize)}`)
+      .addButton((btn) => btn
+        .setButtonText(fa ? "حذف" : "Delete")
+        .setWarning()
+        .setDisabled(!selectedStatus?.cached)
+        .onClick(async () => {
+          if (this.plugin.engine.loadedModelKey === selectedDescriptor.id) await this.plugin.engine.dispose();
+          await this.plugin.modelManager.deleteAsset(selectedDescriptor.id);
+          new Notice(fa ? "بسته زبان حذف شد." : "Language pack deleted.");
+          this.display();
+        }));
+
+    const otherCached = cachedAssets.filter((item) => !coreAssets.some((asset) => asset.id === item.id) && item.id !== selectedDescriptor.id);
+    const details = containerEl.createEl("details", { cls: "vt-offline-details" });
+    const summary = details.createEl("summary");
+    summary.setText(fa ? `سایر بسته‌های دانلودشده (${otherCached.length})` : `Other downloaded packs (${otherCached.length})`);
+    if (otherCached.length) {
+      const modelList = details.createDiv({ cls: "vt-model-list" });
+      for (const asset of otherCached) {
+        const descriptor = TINYASR_ASSETS[Object.keys(TINYASR_ASSETS).find((key) => TINYASR_ASSETS[key].id === asset.id)];
+        if (!descriptor) continue;
+        const title = fa ? (descriptor.labelFa || descriptor.label) : descriptor.label;
+        new Setting(modelList).setName(title)
+          .setDesc(formatMb(asset.sizeBytes))
+          .addButton((btn) => btn.setButtonText(fa ? "حذف" : "Delete")
+            .setWarning().onClick(async () => {
+              if (this.plugin.engine.loadedModelKey === descriptor.id) await this.plugin.engine.dispose();
+              await this.plugin.modelManager.deleteAsset(descriptor.id);
+              new Notice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
+              this.display();
+            }));
+      }
+    } else {
+      details.createEl("p", { text: fa ? "بسته زبانی دیگری دانلود نشده است." : "No other language packs downloaded." });
     }
-    new Setting(containerEl).setName(t.deleteAll).addButton((btn) =>
-      btn.setButtonText(t.deleteAll).setWarning().onClick(async () => {
-        await this.plugin.engine.dispose();
-        await this.plugin.modelManager.deleteAllAssets();
-        new Notice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
-        this.display();
-      })
-    );
+
+    if (cachedAssets.length) {
+      new Setting(containerEl).setName(t.deleteAll).addButton((btn) =>
+        btn.setButtonText(t.deleteAll).setWarning().onClick(async () => {
+          await this.plugin.engine.dispose();
+          await this.plugin.modelManager.deleteAllAssets();
+          new Notice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
+          this.display();
+        })
+      );
+    }
     renderCreatorSupport(containerEl, this.plugin.settings.uiLanguage || 'fa');
   }
 }
@@ -2130,7 +2176,7 @@ class InlineRecorderUI {
       await this.recognition.start(
         this.target.editor,
         this.language,
-        false,
+        Boolean(this.options.liveInsert),
         {
           onStatus: (status) => {
             if (this.statusEl) this.statusEl.textContent = status;
@@ -2189,11 +2235,16 @@ class InlineRecorderUI {
         stoppedResult = await this.recognition.stop({ audioFolder: this.options.audioFolder });
       }
       const textToInsert = (stoppedResult?.text || this.currentTranscript || "").trim();
-      const inserted = insertAtCapturedTarget(this.target, textToInsert, this.uiLanguage, this.app);
+      const alreadyInsertedLive = Boolean(this.options.liveInsert);
+      const inserted = alreadyInsertedLive
+        ? Boolean(textToInsert)
+        : insertAtCapturedTarget(this.target, textToInsert, this.uiLanguage, this.app);
 
       const notes = [];
       if (inserted) {
-        notes.push(this.fa ? "متن به یادداشت منتقل شد" : "Transferred to note");
+        notes.push(alreadyInsertedLive
+          ? (this.fa ? "متن مستقیماً در یادداشت نوشته شد" : "Text was written directly to the note")
+          : (this.fa ? "متن به یادداشت منتقل شد" : "Transferred to note"));
       } else if (!textToInsert) {
         notes.push(this.fa ? "متنی تشخیص داده نشد" : "No speech recognized");
       }
@@ -2603,6 +2654,9 @@ class AudioFileTranscriptionModal extends Modal {
       this.transferBtn.disabled = !hasText;
       this.copyBtn.disabled = !hasText;
       this.statusEl.setText(hasText ? (fa ? "تکمیل شد" : "Complete") : (fa ? "متنی یافت نشد" : "No speech detected"));
+      if (hasText && this.options.autoInsertToNote && this.target?.editor) {
+        await this.transferTextToNote();
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (message !== "cancelled" && this.errorEl) {
@@ -2774,6 +2828,7 @@ class AvakPlugin extends Plugin {
       {
         recordAudio: this.settings.recordMeetingAudio,
         audioFolder: this.settings.audioSaveFolder,
+        liveInsert: this.settings.confirmBeforeInsert === false,
       }
     );
     this.inlineRecorder.open();
@@ -2788,7 +2843,10 @@ class AvakPlugin extends Plugin {
       target,
       this.settings.language,
       this.settings.uiLanguage,
-      { audioFolder: this.settings.audioSaveFolder }
+      {
+        audioFolder: this.settings.audioSaveFolder,
+        autoInsertToNote: this.settings.confirmBeforeInsert === false,
+      }
     ).open();
   }
 
