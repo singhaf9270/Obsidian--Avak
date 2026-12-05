@@ -16,7 +16,7 @@ if (!avak || avak.version < 3) {
 }
 ```
 
-The API is exposed as `plugin.api`. Check its version before using it.
+The API is exposed as `plugin.api`. Check its version before using it. Avak also exposes the same object at `window.AvakPlugins?.avak`; the plugin-instance property is preferred for integrations.
 
 ## Option 1: Attach a microphone button to a field
 
