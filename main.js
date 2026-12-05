@@ -1611,8 +1611,8 @@ const UI_TEXT = {
     transcriptFolderDesc: "مسیر نسبی داخل Vault (مثلاً Voice Transcripts).",
     insertConfirmation: "تأیید پیش از درج متن",
     insertConfirmationDesc: "روشن: متن پس از توقف و تأیید وارد یادداشت می‌شود. خاموش: گفتار زنده مستقیم در محل نشانگر نوشته می‌شود و متن فایل صوتی پس از تبدیل خودکار درج می‌شود.",
-    liveInsert: "درج زنده در ویرایشگر",
-    liveDesc: "درج زنده هنگام صحبت؛ اگر بازبینی فعال باشد، متن فقط پس از تأیید درج می‌شود.",
+    liveInsert: "تایپ هم‌زمان گفتار در یادداشت",
+    liveDesc: "با فعال‌بودن این گزینه، کلمات تشخیص‌داده‌شده هم‌زمان با صحبت، مستقیماً در محل نشانگر داخل یادداشت نوشته می‌شوند؛ برای توقف ضبط نیازی به تأیید و انتقال جداگانه نیست.",
     autoUnload: "آزادسازی خودکار حافظه در موبایل",
     autoDesc: "پس از توقف ضبط، منابع موتور تشخیص آزاد می‌شوند.",
     idleUnload: "آزادسازی خودکار RAM پس از بیکاری (دقیقه)",
@@ -1648,8 +1648,8 @@ const UI_TEXT = {
     transcriptFolderDesc: "Vault-relative folder path (e.g., Voice Transcripts).",
     insertConfirmation: "Confirm before inserting text",
     insertConfirmationDesc: "On: insert text after stopping and confirming. Off: live speech is written at the cursor, and audio-file transcripts are inserted automatically when conversion finishes.",
-    liveInsert: "Live insert in editor",
-    liveDesc: "Insert recognized text while speaking.",
+    liveInsert: "Live speech typing in note",
+    liveDesc: "When enabled, recognized words are typed directly at the cursor in the note as you speak. No separate confirmation or transfer is needed.",
     autoUnload: "Release engine memory on mobile",
     autoDesc: "Recognition resources are released after recording stops.",
     idleUnload: "Auto-release RAM after idle (minutes)",
@@ -1720,6 +1720,12 @@ class AvakSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName(t.transcriptFolder).setDesc(t.transcriptFolderDesc).addText((text) =>
       text.setValue(this.plugin.settings.transcriptSaveFolder || "Voice Transcripts").onChange(async (value) => {
         this.plugin.settings.transcriptSaveFolder = (value || "Voice Transcripts").trim();
+        await this.plugin.saveSettings();
+      })
+    );
+    new Setting(containerEl).setName(t.liveInsert).setDesc(t.liveDesc).addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.liveInsertInEditor !== false).onChange(async (value) => {
+        this.plugin.settings.liveInsertInEditor = value;
         await this.plugin.saveSettings();
       })
     );
@@ -2828,7 +2834,7 @@ class AvakPlugin extends Plugin {
       {
         recordAudio: this.settings.recordMeetingAudio,
         audioFolder: this.settings.audioSaveFolder,
-        liveInsert: this.settings.confirmBeforeInsert === false,
+        liveInsert: this.settings.liveInsertInEditor !== false,
       }
     );
     this.inlineRecorder.open();
