@@ -1523,8 +1523,8 @@ class RecognitionManager {
 // ============================================================================
 
 const DEFAULT_SETTINGS = {
-  language: "fa",
-  uiLanguage: "fa",
+  language: "en",
+  uiLanguage: "en",
   directInsertMode: true,
   micButtonPosition: "cursor",
   autoUnloadOnIdleMobile: true,
@@ -1617,8 +1617,7 @@ const UI_TEXT = {
     cancelled: "Cancelled",
   }
 };
-function getUiText(language) { return UI_TEXT[language] || UI_TEXT.fa; }
-
+function getUiText(language) { return UI_TEXT[language] || UI_TEXT.en; }
 class AvakSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
