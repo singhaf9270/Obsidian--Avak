@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.0.1)
+ * Avak for Obsidian (v1.0.2)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -774,17 +774,22 @@ function withPcm(f32, fn) {
 
 function wordsToText(arr) {
   if (!arr) return "";
-  if (typeof arr === "string") return arr.trim();
-  if (!Array.isArray(arr)) return "";
-  return arr
-    .map((w) => {
-      if (typeof w === "string") return w;
-      if (w && typeof w === "object") return w.text ?? w.word ?? w.w ?? w.t ?? "";
-      return "";
-    })
-    .filter(Boolean)
-    .join(" ")
+  let raw = "";
+  if (typeof arr === "string") {
+    raw = arr.trim();
+  } else if (Array.isArray(arr)) {
+    raw = arr
+      .map((w) => {
+        if (typeof w === "string") return w;
+        if (w && typeof w === "object") return w.text ?? w.word ?? w.w ?? w.t ?? "";
+        return "";
+      })
+      .filter(Boolean)
+      .join(" ");
+  }
+  return raw
     .replace(/\\s+([.,!?;:،؛؟])/g, "$1")
+    .replace(/[.]+$/g, "")
     .trim();
 }
 
@@ -1059,6 +1064,15 @@ async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
   }
 }
 
+
+function stripFeedTrailingPeriods(rawText) {
+  let s = String(rawText || "").trim();
+  if (!s) return "";
+  // Remove trailing single/multiple periods or Arabic/Persian full stops at end of live feed chunks
+  s = s.replace(/[.]+$/g, "").trim();
+  return s;
+}
+
 // ============================================================================
 // 4. EditorIntegration (Safe Cursor Insertion + Range Clamping)
 // ============================================================================
@@ -1117,7 +1131,7 @@ class EditorIntegration {
 
   updateInterim(editor, rawText) {
     if (!editor) return;
-    const text = this.normalizeSpacing(rawText);
+    const text = stripFeedTrailingPeriods(this.normalizeSpacing(rawText));
     this.ensureStart(editor);
     if (!this.committedEnd) return;
 
@@ -1135,7 +1149,7 @@ class EditorIntegration {
 
   commitChunk(editor, rawText) {
     if (!editor) return;
-    const text = this.normalizeSpacing(rawText);
+    const text = stripFeedTrailingPeriods(this.normalizeSpacing(rawText));
     this.ensureStart(editor);
     if (!this.committedEnd) return;
 
@@ -1162,7 +1176,7 @@ class EditorIntegration {
 
   replaceSessionText(editor, rawText) {
     if (!editor) return;
-    const text = this.normalizeSpacing(rawText);
+    const text = stripFeedTrailingPeriods(this.normalizeSpacing(rawText));
     this.ensureStart(editor);
     if (!this.sessionStart) return;
 
@@ -1357,7 +1371,7 @@ class DOMInputIntegration {
 
   applySessionText(el, rawText) {
     if (!this.ensureStart(el)) return;
-    let text = this.normalizeSpacing(rawText);
+    let text = stripFeedTrailingPeriods(this.normalizeSpacing(rawText));
     const isNumberInput =
       this.isInputLike(el) && (el.type || "").toLowerCase() === "number";
 
@@ -1725,7 +1739,7 @@ class RecognitionManager {
         this.unsubscribeEngine = null;
       }
 
-      const fullText = [this.committedChunks.join(" "), this.currentPartial].filter(Boolean).join(" ").trim();
+      const fullText = stripFeedTrailingPeriods([this.committedChunks.join(" "), this.currentPartial].filter(Boolean).join(" ").trim());
       if (this.liveInsertInEditor && this.targetDomEl) {
         this.domIntegration.finalizeSession(this.targetDomEl);
       }
@@ -1887,7 +1901,7 @@ class RecognitionManager {
       streamStarted = false;
       if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
 
-      const transcript = [transcriptSoFar, partialText].filter(Boolean).join(" ").trim();
+      const transcript = stripFeedTrailingPeriods([transcriptSoFar, partialText].filter(Boolean).join(" ").trim());
       transcriptSoFar = "";
       partialText = "";
 
@@ -2469,7 +2483,7 @@ function refreshEditorTarget(target, app, options = {}) {
 }
 
 function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null) {
-  const text = String(rawText || "").trim();
+  const text = stripFeedTrailingPeriods(rawText);
   if (!text) return false;
   if (app) refreshEditorTarget(target, app);
 
@@ -3048,7 +3062,7 @@ class InlineRecorderUI {
             }
           },
           onTranscriptUpdate: (committed, partial) => {
-            this.currentTranscript = [committed, partial].filter(Boolean).join(" ").trim();
+            this.currentTranscript = stripFeedTrailingPeriods([committed, partial].filter(Boolean).join(" ").trim());
             if (this.directMode) {
               this.scheduleReposition();
             } else if (this.previewTextEl) {
@@ -3682,7 +3696,7 @@ class AvakDictationModal extends Modal {
             this.timerEl.setText(`${m}:${s}`);
           },
           onTranscriptUpdate: (committed, partial) => {
-            const spoken = [committed, partial].filter(Boolean).join(" ").trim();
+            const spoken = stripFeedTrailingPeriods([committed, partial].filter(Boolean).join(" ").trim());
             if (!this.textarea) return;
             this.textarea.value = [this.baseText, spoken].filter(Boolean).join(" ").trim();
             this.textarea.scrollTop = this.textarea.scrollHeight;
@@ -3775,8 +3789,10 @@ function attachAvakToInput(plugin, inputEl, options = {}) {
     button.setAttribute("aria-label", button.title);
   };
 
+  const stripPeriodsInFeed = options.stripFeedPeriods !== false;
   const applySpokenText = (spoken) => {
-    const clean = String(spoken || "").trim();
+    const rawTrimmed = String(spoken || "").trim();
+    const clean = stripPeriodsInFeed ? stripFeedTrailingPeriods(rawTrimmed) : rawTrimmed;
     if (mode === "replace") {
       setValue(clean);
     } else if (mode === "cursor" && !isContentEditable) {
@@ -4002,9 +4018,18 @@ class AvakPlugin extends Plugin {
             onVolume: (rms) => options.onVolume?.(rms),
             onDurationTick: (sec) => options.onDurationTick?.(sec),
             onTranscriptUpdate: (committed, partial) => {
-              const text = [committed, partial].filter(Boolean).join(" ").trim();
-              plugin.app.workspace.trigger("avak:transcript", { text, committed, partial, language: lang });
-              options.onTranscript?.(text, { committed, partial });
+              const rawText = [committed, partial].filter(Boolean).join(" ").trim();
+              const stripPeriods = options.stripFeedPeriods !== false;
+              const text = stripPeriods ? stripFeedTrailingPeriods(rawText) : rawText;
+              const cleanCommitted = stripPeriods ? stripFeedTrailingPeriods(committed) : committed;
+              const cleanPartial = stripPeriods ? stripFeedTrailingPeriods(partial) : partial;
+              plugin.app.workspace.trigger("avak:transcript", {
+                text,
+                committed: cleanCommitted,
+                partial: cleanPartial,
+                language: lang,
+              });
+              options.onTranscript?.(text, { committed: cleanCommitted, partial: cleanPartial });
             },
             onError: (msg) => options.onError?.(msg),
           },
