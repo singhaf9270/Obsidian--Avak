@@ -1,7 +1,10 @@
 # Avak — Offline Speech-to-Text for Obsidian
 
-\<p align="center">   \<strong>Your voice, your notes, your device.\</strong> \</p>
+<div align="center">
 
+**Your voice, your notes, your device.**
+
+</div>
 Avak is a privacy-focused, fully offline speech-to-text plugin for [Obsidian](https://obsidian.md/), designed for both desktop and mobile.
 
 Powered by [TinyASR](https://github.com/dkaraush/tinyasr), WebAssembly, and Silero VAD, Avak transforms speech into text directly on your device — without cloud services, external transcription APIs, subscriptions, or API keys.
