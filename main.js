@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.0.2)
+ * Avak for Obsidian (v1.0.5)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
