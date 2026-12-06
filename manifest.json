@@ -1,7 +1,7 @@
 {
-  "id": "Avak",
+  "id": "voice-type",
   "name": "Avak",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAppVersion": "1.5.0",
   "description": "Avak is an offline speech-to-text plugin with live dictation, audio-file transcription, meeting recording, and direct Markdown note saving.",
   "author": "saeedghobadi",
