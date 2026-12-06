@@ -92,10 +92,11 @@
   align-items: center;
   gap: 6px;
 }
-.vt-mini-btn {
-  min-height: 26px !important;
-  padding: 2px 9px !important;
-  font-size: var(--font-ui-smaller) !important;
+.vt-modal .vt-mini-btn,
+.vt-fm-preview-header .vt-mini-btn {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: var(--font-ui-smaller);
 }
 .vt-single-transcript-box {
   width: 100%;
@@ -117,8 +118,8 @@
 .vt-progress-container { margin-top: 8px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .vt-progress-bar { width: 100%; height: 6px; margin-top: 5px; overflow: hidden; border-radius: 99px; background: var(--background-modifier-border); }
 .vt-progress-fill { width: 0; height: 100%; border-radius: inherit; background: var(--interactive-accent); transition: width .15s ease; }
-.vt-progress-fill.is-indeterminate {
-  width: 30% !important;
+.vt-progress-container .vt-progress-fill.is-indeterminate {
+  width: 30%;
   animation: vt-progress-indeterminate 1.2s ease-in-out infinite;
 }
 @keyframes vt-progress-indeterminate {
@@ -172,7 +173,7 @@
   border-color: var(--interactive-accent);
   background: var(--background-modifier-hover);
 }
-.vt-hidden-file-input { display: none !important; }
+.vt-file-picker .vt-hidden-file-input { display: none; }
 .vt-file-name {
   flex: 1 1 160px;
   min-width: 0;
@@ -240,10 +241,11 @@
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
-.vt-range-apply, .vt-range-clear {
-  min-height: 28px !important;
-  padding: 2px 9px !important;
-  font-size: var(--font-ui-smaller) !important;
+.vt-range-panel .vt-range-apply,
+.vt-range-panel .vt-range-clear {
+  min-height: 28px;
+  padding: 2px 9px;
+  font-size: var(--font-ui-smaller);
 }
 .vt-range-info {
   color: var(--text-muted);
@@ -399,7 +401,6 @@
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: break-word;
-  scrollbar-width: thin;
 }
 .vt-quickbar-preview-panel.is-empty .vt-quickbar-preview-text {
   color: var(--text-faint);
@@ -582,12 +583,12 @@
   color: var(--text-muted);
 }
 
-.vt-fm-setting {
+.setting-item.vt-fm-setting {
   flex-direction: column;
-  align-items: stretch !important;
+  align-items: stretch;
   gap: 8px;
 }
-.vt-fm-setting .setting-item-control {
+.setting-item.vt-fm-setting .setting-item-control {
   width: 100%;
 }
 .vt-fm-textarea {
@@ -604,20 +605,20 @@
   gap: 6px;
   margin: 6px 0 12px;
 }
-.vt-fm-chip {
-  padding: 2px 8px !important;
-  min-height: 24px !important;
-  border: 1px solid var(--background-modifier-border) !important;
-  border-radius: 999px !important;
-  background: var(--background-secondary) !important;
-  color: var(--text-muted) !important;
-  font-family: var(--font-monospace) !important;
-  font-size: 11px !important;
+.vt-fm-chips .vt-fm-chip {
+  padding: 2px 8px;
+  min-height: 24px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: 11px;
   cursor: pointer;
 }
-.vt-fm-chip:hover {
-  border-color: var(--interactive-accent) !important;
-  color: var(--text-normal) !important;
+.vt-fm-chips .vt-fm-chip:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
 }
 .vt-fm-preview-wrap {
   margin: 0 0 16px;
