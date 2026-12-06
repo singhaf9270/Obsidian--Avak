@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.0.5)
+ * Avak for Obsidian (v1.0.6)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -257,7 +257,7 @@ function getDateTokens(app, date = new Date(), options = {}) {
   }
 
   const jalaliDateRaw = `${jy}-${pad(jm)}-${pad(jd)}`;
-  const useJalali = options.calendarType !== "gregorian";
+  const useJalali = options.calendarType === "jalali";
   const activeDateRaw = useJalali ? jalaliDateRaw : gregorianDate;
 
   const formatNum = (val) => {
@@ -316,7 +316,7 @@ function buildFrontmatterBlock(app, settings, meta = {}) {
   if (!template) return "";
 
   const tokens = getDateTokens(app, meta.date || new Date(), {
-    calendarType: settings?.calendarType || "jalali",
+    calendarType: settings?.calendarType || "gregorian",
     usePersianNumbers: Boolean(settings?.usePersianNumbers),
     hijriBasis: settings?.hijriBasis || "iran",
   });
@@ -1522,7 +1522,7 @@ class RecognitionManager {
 
     const now = new Date();
     const tokens = getDateTokens(this.app, now, {
-      calendarType: this.settings?.calendarType || "jalali",
+      calendarType: this.settings?.calendarType || "gregorian",
       usePersianNumbers: false,
       hijriBasis: this.settings?.hijriBasis || "iran",
     });
@@ -1688,7 +1688,7 @@ class RecognitionManager {
     chunksToSave.length = 0;
 
     const tokens = getDateTokens(this.app, new Date(), {
-      calendarType: this.settings?.calendarType || "jalali",
+      calendarType: this.settings?.calendarType || "gregorian",
       usePersianNumbers: false,
       hijriBasis: this.settings?.hijriBasis || "iran",
     });
@@ -1975,8 +1975,8 @@ class RecognitionManager {
 // ============================================================================
 
 const DEFAULT_SETTINGS = {
-  language: "fa",
-  uiLanguage: "fa",
+  language: "en",
+  uiLanguage: "en",
   directInsertMode: true,
   micButtonPosition: "cursor",
   workEverywhere: true,
@@ -1987,7 +1987,7 @@ const DEFAULT_SETTINGS = {
   audioSaveFolder: "Avak/Audio",
   autoSaveTranscripts: true,
   transcriptSaveFolder: "Avak",
-  calendarType: "jalali",
+  calendarType: "gregorian",
   usePersianNumbers: false,
   hijriBasis: "iran",
   enableFrontmatter: true,
@@ -2229,7 +2229,7 @@ class AvakSettingTab extends PluginSettingTab {
         dropdown
           .addOption("jalali", fa ? "شمسی (تقویم فارسی)" : "Jalali (Persian)")
           .addOption("gregorian", fa ? "میلادی" : "Gregorian")
-          .setValue(this.plugin.settings.calendarType || "jalali")
+          .setValue(this.plugin.settings.calendarType || "gregorian")
           .onChange(async (value) => {
             this.plugin.settings.calendarType = value;
             await this.plugin.saveSettings();
@@ -3983,7 +3983,7 @@ class AvakPlugin extends Plugin {
         getApi: () => getPersianCalendarApi(plugin.app),
         getDateTokens: (date = new Date(), opts = {}) =>
           getDateTokens(plugin.app, date, {
-            calendarType: opts.calendarType || plugin.settings.calendarType || "jalali",
+            calendarType: opts.calendarType || plugin.settings.calendarType || "gregorian",
             usePersianNumbers: opts.usePersianNumbers ?? Boolean(plugin.settings.usePersianNumbers),
             hijriBasis: opts.hijriBasis || plugin.settings.hijriBasis || "iran",
           }),
@@ -4260,7 +4260,7 @@ class AvakPlugin extends Plugin {
   }
 }
 
-function renderCreatorSupport(container, language) {
+function renderCreatorSupport(container, language = "en") {
   const fa = language === "fa";
   const doc = container.ownerDocument;
   function el(parent, tag, cls, text) {
