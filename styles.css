@@ -492,3 +492,156 @@
 .ot-support .ot-donation-desc { margin: 0; font-size: .82em; line-height: 1.9; color: var(--text-muted); }
 .ot-support a.ot-donation-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 8px 18px; border-radius: 9px; background: var(--interactive-accent); color: var(--text-on-accent); font-size: .85em; font-weight: 600; text-decoration: none; white-space: nowrap; margin-inline-start: auto; }
 .ot-support a:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 4px; }
+
+/* حالت نگه‌داشتن برای بستن دکمه شناور (دسکتاپ و موبایل) */
+.vt-inline-mic {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+.vt-inline-mic.is-close-mode {
+  border-color: var(--text-muted);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.28);
+  animation: none;
+  transform: scale(1.08);
+}
+.vt-inline-mic.is-close-mode:hover {
+  border-color: var(--text-error);
+  background: var(--background-modifier-error);
+  color: var(--text-on-accent, #fff);
+}
+
+/* دکمه میکروفون API برای اتصال به ورودی‌های سایر پلاگین‌ها (attachToInput) */
+.vt-api-mic-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  margin-inline-start: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 50%;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.vt-api-mic-btn:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+.vt-api-mic-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.vt-api-mic-btn.is-recording {
+  border-color: #ef4444;
+  background: #ef4444;
+  color: #fff;
+  animation: vt-recording-pulse 1.2s ease-in-out infinite;
+}
+.vt-api-mic-btn.is-preparing {
+  opacity: 0.7;
+  cursor: wait;
+}
+.vt-api-mic-btn.is-preparing svg {
+  animation: vt-spin 1s linear infinite;
+}
+
+/* مودال تایپ صوتی سریع API (dictate) */
+.vt-dictate-modal .vt-single-transcript-box {
+  height: 140px;
+}
+/* وضعیت اتصال به تقویم فارسی و تنظیمات فرانت‌متر */
+.vt-calendar-status {
+  margin: 6px 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-m);
+  border: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.6;
+}
+.vt-calendar-status.is-connected {
+  background: hsla(145, 65%, 42%, 0.12);
+  border-color: hsla(145, 65%, 42%, 0.35);
+  color: var(--text-success);
+}
+.vt-calendar-status.is-fallback {
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.vt-fm-setting {
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 8px;
+}
+.vt-fm-setting .setting-item-control {
+  width: 100%;
+}
+.vt-fm-textarea {
+  width: 100%;
+  min-height: 130px;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.6;
+  resize: vertical;
+}
+.vt-fm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 12px;
+}
+.vt-fm-chip {
+  padding: 2px 8px !important;
+  min-height: 24px !important;
+  border: 1px solid var(--background-modifier-border) !important;
+  border-radius: 999px !important;
+  background: var(--background-secondary) !important;
+  color: var(--text-muted) !important;
+  font-family: var(--font-monospace) !important;
+  font-size: 11px !important;
+  cursor: pointer;
+}
+.vt-fm-chip:hover {
+  border-color: var(--interactive-accent) !important;
+  color: var(--text-normal) !important;
+}
+.vt-fm-preview-wrap {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary-alt);
+}
+.vt-fm-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.vt-fm-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}

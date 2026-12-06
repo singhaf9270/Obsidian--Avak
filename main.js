@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.0.0)
+ * Avak for Obsidian (v1.1.1)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -141,6 +141,199 @@ async function ensureFolderExists(vault, folderPath) {
     }
   }
 }
+
+// ============================================================================
+// 1.5. Persian Calendar API & Frontmatter Builder
+// ============================================================================
+
+const DEFAULT_FRONTMATTER_TEMPLATE = [
+  "created: {{datetime}}",
+  "date: {{jalali_date}}",
+  "gregorian: {{gregorian_date}}",
+  "source: {{source}}",
+  "language: {{language}}",
+  "tags:",
+  "  - avak",
+].join("\n");
+
+const FRONTMATTER_VARIABLES = [
+  "{{date}}",
+  "{{jalali_date}}",
+  "{{jalali_year}}",
+  "{{jalali_month}}",
+  "{{jalali_month_name}}",
+  "{{jalali_month_name_en}}",
+  "{{jalali_day}}",
+  "{{season}}",
+  "{{season_en}}",
+  "{{gregorian_date}}",
+  "{{hijri_date}}",
+  "{{time}}",
+  "{{datetime}}",
+  "{{holiday}}",
+  "{{events}}",
+  "{{source}}",
+  "{{language}}",
+];
+
+function getPersianCalendarApi(app) {
+  try {
+    return app?.plugins?.getPlugin?.("persian-calendar")?.api || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function getDateTokens(app, date = new Date(), options = {}) {
+  const pcApi = getPersianCalendarApi(app);
+  const pad = (n) => String(n).padStart(2, "0");
+  const gy = date.getFullYear();
+  const gm = date.getMonth() + 1;
+  const gd = date.getDate();
+  const hh = pad(date.getHours());
+  const mm = pad(date.getMinutes());
+  const ss = pad(date.getSeconds());
+
+  const gregorianDate = `${gy}-${pad(gm)}-${pad(gd)}`;
+  const time = `${hh}:${mm}:${ss}`;
+  const hijriOpts = options.hijriBasis === "umalqura" ? { base: "umalqura" } : undefined;
+
+  let jy = gy;
+  let jm = gm;
+  let jd = gd;
+  let jalaliMonthFa = "";
+  let jalaliMonthEn = "";
+  let seasonFa = "";
+  let seasonEn = "";
+  let hijriDate = "";
+  let isHoliday = false;
+  let events = [];
+
+  if (pcApi && typeof pcApi.gregorianToJalali === "function") {
+    try {
+      const j = pcApi.gregorianToJalali(gy, gm, gd);
+      if (j && Number.isFinite(j.jy)) {
+        jy = j.jy;
+        jm = j.jm;
+        jd = j.jd;
+      }
+    } catch (_) {}
+    if (typeof pcApi.jalaliMonthName === "function") {
+      try { jalaliMonthFa = pcApi.jalaliMonthName(jm) || ""; } catch (_) {}
+      try { jalaliMonthEn = pcApi.jalaliMonthName(jm, "en") || ""; } catch (_) {}
+    }
+    if (typeof pcApi.seasonName === "function") {
+      const seasonIdx = Math.min(4, Math.max(1, Math.floor((jm - 1) / 3) + 1));
+      try { seasonFa = pcApi.seasonName(seasonIdx) || ""; } catch (_) {}
+      try { seasonEn = pcApi.seasonName(seasonIdx, "en") || ""; } catch (_) {}
+    }
+    if (typeof pcApi.gregorianToHijri === "function") {
+      try {
+        const h = hijriOpts ? pcApi.gregorianToHijri(gy, gm, gd, hijriOpts) : pcApi.gregorianToHijri(gy, gm, gd);
+        if (h && Number.isFinite(h.hy)) {
+          hijriDate = `${h.hy}-${pad(h.hm)}-${pad(h.hd)}`;
+        }
+      } catch (_) {}
+    }
+    if (typeof pcApi.checkHoliday === "function") {
+      try { isHoliday = Boolean(pcApi.checkHoliday(date)); } catch (_) {}
+    }
+    if (typeof pcApi.dateToEvents === "function") {
+      try {
+        events = (hijriOpts ? pcApi.dateToEvents(date, hijriOpts) : pcApi.dateToEvents(date)) || [];
+      } catch (_) {}
+    }
+  } else {
+    try {
+      const parts = new Intl.DateTimeFormat("en-u-ca-persian", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(date);
+      jy = parseInt(parts.find((p) => p.type === "year")?.value || String(gy), 10);
+      jm = parseInt(parts.find((p) => p.type === "month")?.value || String(gm), 10);
+      jd = parseInt(parts.find((p) => p.type === "day")?.value || String(gd), 10);
+    } catch (_) {}
+  }
+
+  const jalaliDateRaw = `${jy}-${pad(jm)}-${pad(jd)}`;
+  const useJalali = options.calendarType !== "gregorian";
+  const activeDateRaw = useJalali ? jalaliDateRaw : gregorianDate;
+
+  const formatNum = (val) => {
+    const s = String(val ?? "");
+    if (options.usePersianNumbers) {
+      if (pcApi && typeof pcApi.toFaNumber === "function") return pcApi.toFaNumber(s);
+      return s.replace(/\d/g, (d) => "۰۱۲۳۴۵۶۷۸۹"[Number(d)]);
+    }
+    if (pcApi && typeof pcApi.toEnNumber === "function") return pcApi.toEnNumber(s);
+    return s;
+  };
+
+  const eventTitles = events
+    .map((e) => {
+      if (!e) return "";
+      if (typeof e.title === "string") return e.title;
+      if (e.title && typeof e.title === "object") return e.title.fa || e.title.en || "";
+      return "";
+    })
+    .filter(Boolean);
+
+  return {
+    hasPersianCalendarPlugin: Boolean(pcApi),
+    date: formatNum(activeDateRaw),
+    jalali_date: formatNum(jalaliDateRaw),
+    jalali_year: formatNum(jy),
+    jalali_month: formatNum(pad(jm)),
+    jalali_month_name: jalaliMonthFa,
+    jalali_month_name_en: jalaliMonthEn,
+    jalali_day: formatNum(pad(jd)),
+    season: seasonFa,
+    season_en: seasonEn,
+    gregorian_date: formatNum(gregorianDate),
+    hijri_date: hijriDate ? formatNum(hijriDate) : "",
+    time: formatNum(time),
+    datetime: `${formatNum(activeDateRaw)} ${formatNum(time)}`,
+    holiday: isHoliday ? "true" : "false",
+    events: eventTitles.length
+      ? `[${eventTitles.map((t) => `"${String(t).replace(/"/g, '\\"')}"`).join(", ")}]`
+      : "[]",
+    fileDateStamp: `${activeDateRaw}_${hh}-${mm}-${ss}`,
+  };
+}
+
+function buildFrontmatterBlock(app, settings, meta = {}) {
+  if (settings?.enableFrontmatter === false) return "";
+  let template = String(
+    settings?.frontmatterTemplate ?? DEFAULT_FRONTMATTER_TEMPLATE
+  ).trim();
+  if (!template) return "";
+
+  template = template
+    .replace(/^---\s*\r?\n/, "")
+    .replace(/\r?\n---\s*$/, "")
+    .trim();
+  if (!template) return "";
+
+  const tokens = getDateTokens(app, meta.date || new Date(), {
+    calendarType: settings?.calendarType || "jalali",
+    usePersianNumbers: Boolean(settings?.usePersianNumbers),
+    hijriBasis: settings?.hijriBasis || "iran",
+  });
+
+  const vars = {
+    ...tokens,
+    source: meta.source || "voice",
+    language: meta.language || settings?.language || "fa",
+  };
+
+  const rendered = template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
+    return Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : "";
+  });
+
+  return `---\n${rendered}\n---\n\n`;
+}
+
 
 class AudioCapture {
   constructor() {
@@ -1028,6 +1221,201 @@ class EditorIntegration {
   }
 }
 
+
+function isEditableDomElement(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.closest?.(".vt-modal, .vt-quickbar, .vt-quickbar-preview-panel, .vt-inline-mic, .vt-api-mic-btn")) {
+    return false;
+  }
+  if (el.closest?.(".cm-content")) return false;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+  if (tag === "INPUT") {
+    if (el.disabled || el.readOnly) return false;
+    const type = (el.type || "text").toLowerCase();
+    return ["text", "search", "url", "email", "tel", "number", ""].includes(type);
+  }
+  if (el.isContentEditable) return true;
+  return false;
+}
+
+function getContentEditableCaretOffsets(el) {
+  const fullText = el.textContent || "";
+  const sel = window.getSelection?.();
+  if (!sel || sel.rangeCount === 0) {
+    return { start: fullText.length, end: fullText.length };
+  }
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) {
+    return { start: fullText.length, end: fullText.length };
+  }
+  try {
+    const preStart = range.cloneRange();
+    preStart.selectNodeContents(el);
+    preStart.setEnd(range.startContainer, range.startOffset);
+    const start = preStart.toString().length;
+
+    const preEnd = range.cloneRange();
+    preEnd.selectNodeContents(el);
+    preEnd.setEnd(range.endContainer, range.endOffset);
+    const end = preEnd.toString().length;
+
+    return { start: Math.min(start, end), end: Math.max(start, end) };
+  } catch (_) {
+    return { start: fullText.length, end: fullText.length };
+  }
+}
+
+function setContentEditableCaretOffset(el, targetOffset) {
+  try {
+    const sel = window.getSelection?.();
+    if (!sel) return;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let remaining = Math.max(0, targetOffset);
+    let node = walker.nextNode();
+    let lastTextNode = null;
+    while (node) {
+      lastTextNode = node;
+      const len = node.nodeValue ? node.nodeValue.length : 0;
+      if (remaining <= len) {
+        const range = document.createRange();
+        range.setStart(node, remaining);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return;
+      }
+      remaining -= len;
+      node = walker.nextNode();
+    }
+    const range = document.createRange();
+    if (lastTextNode) {
+      range.setStart(lastTextNode, lastTextNode.nodeValue ? lastTextNode.nodeValue.length : 0);
+    } else {
+      range.selectNodeContents(el);
+    }
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch (_) {}
+}
+
+class DOMInputIntegration {
+  constructor() {
+    this.resetSession();
+  }
+
+  resetSession() {
+    this.active = false;
+    this.el = null;
+    this.prefix = "";
+    this.suffix = "";
+    this.originalValue = "";
+  }
+
+  isInputLike(el) {
+    const tag = (el?.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA";
+  }
+
+  getValue(el) {
+    if (!el) return "";
+    return this.isInputLike(el) ? (el.value || "") : (el.textContent || "");
+  }
+
+  normalizeSpacing(text) {
+    return String(text || "")
+      .replace(/\s+/g, " ")
+      .replace(/\s+([.,!?;:،؛؟])/g, "$1")
+      .trim();
+  }
+
+  ensureStart(el) {
+    if (!el || !el.isConnected) return false;
+    if (this.active && this.el === el) return true;
+    this.el = el;
+    this.originalValue = this.getValue(el);
+    if (this.isInputLike(el)) {
+      const start = typeof el.selectionStart === "number" ? el.selectionStart : this.originalValue.length;
+      const end = typeof el.selectionEnd === "number" ? el.selectionEnd : start;
+      this.prefix = this.originalValue.slice(0, start);
+      this.suffix = this.originalValue.slice(end);
+    } else {
+      const { start, end } = getContentEditableCaretOffsets(el);
+      this.prefix = this.originalValue.slice(0, start);
+      this.suffix = this.originalValue.slice(end);
+    }
+    this.active = true;
+    return true;
+  }
+
+  toWesternDigits(str) {
+    return String(str || "")
+      .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+      .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  }
+
+  applySessionText(el, rawText) {
+    if (!this.ensureStart(el)) return;
+    let text = this.normalizeSpacing(rawText);
+    const isNumberInput =
+      this.isInputLike(el) && (el.type || "").toLowerCase() === "number";
+
+    if (isNumberInput) {
+      text = this.toWesternDigits(text).replace(/[^0-9.-]/g, "");
+      if (!text) return;
+    }
+
+    const prevChar = this.prefix ? this.prefix.charAt(this.prefix.length - 1) : "";
+    const nextChar = this.suffix ? this.suffix.charAt(0) : "";
+    const leadSpace = !isNumberInput && text && prevChar && !/\s/.test(prevChar) && !/[([{«“‘]/.test(prevChar) ? " " : "";
+    const trailSpace = !isNumberInput && text && nextChar && !/\s/.test(nextChar) && !/[.,!?;:،؛؟)}\]»”’]/.test(nextChar) ? " " : "";
+    const nextValue = `${this.prefix}${leadSpace}${text}${trailSpace}${this.suffix}`;
+    const caretPos = (this.prefix + leadSpace + text).length;
+
+    try {
+      if (document.activeElement !== el) {
+        try { el.focus({ preventScroll: true }); } catch (_) {}
+      }
+      if (this.isInputLike(el)) {
+        el.value = nextValue;
+        if (!isNumberInput) {
+          try { el.setSelectionRange(caretPos, caretPos); } catch (_) {}
+        }
+      } else {
+        el.textContent = nextValue;
+        setContentEditableCaretOffset(el, caretPos);
+      }
+      el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    } catch (_) {
+      try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (_) {}
+    }
+  }
+
+  finalizeSession(el) {
+    const target = el || this.el;
+    if (target && target.isConnected) {
+      try { target.dispatchEvent(new Event("change", { bubbles: true })); } catch (_) {}
+    }
+    this.resetSession();
+  }
+
+  cancelSession(el) {
+    const target = el || this.el;
+    if (this.active && target && target.isConnected) {
+      try {
+        if (this.isInputLike(target)) {
+          target.value = this.originalValue;
+        } else {
+          target.textContent = this.originalValue;
+        }
+        target.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch (_) {}
+    }
+    this.resetSession();
+  }
+}
+
 // ============================================================================
 // 5. RecognitionManager (Disk-backed Transcripts + Low RAM Footprint)
 // ============================================================================
@@ -1039,13 +1427,17 @@ class RecognitionManager {
     this.modelManager = modelManager;
     this.audio = new AudioCapture();
     this.editorIntegration = new EditorIntegration();
+    this.domIntegration = new DOMInputIntegration();
     this.timerId = null;
     this.startedAt = 0;
     this.unsubscribeEngine = null;
     this.targetEditor = null;
+    this.targetDomEl = null;
     this.callbacks = null;
     this.liveInsertInEditor = false;
     this.uiLanguage = "fa";
+    this.activeLanguage = "fa";
+    this.settings = null;
     this.autoUnloadOnIdleMobile = true;
     this.idleDisposeMinutes = 2;
     this.committedChunks = [];
@@ -1056,7 +1448,7 @@ class RecognitionManager {
     this.recordedSampleCount = 0;
     this.recordAudioEnabled = false;
     this.autoSaveTranscripts = true;
-    this.transcriptSaveFolder = "Voice Transcripts";
+    this.transcriptSaveFolder = "Avak";
     this._stopping = false;
   }
 
@@ -1110,19 +1502,26 @@ class RecognitionManager {
     this.recordedSampleCount = 0;
   }
 
-  async saveTranscriptToVault(text, sourceLabel = "voice") {
+  async saveTranscriptToVault(text, sourceLabel = "voice", language = "") {
     const cleanText = String(text || "").trim();
     if (!cleanText || !this.autoSaveTranscripts || !this.app?.vault) return null;
 
     const now = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const timeStr = `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-    const folder = normalizePath(this.transcriptSaveFolder || "Voice Transcripts");
+    const tokens = getDateTokens(this.app, now, {
+      calendarType: this.settings?.calendarType || "jalali",
+      usePersianNumbers: false,
+      hijriBasis: this.settings?.hijriBasis || "iran",
+    });
+    const folder = normalizePath(this.transcriptSaveFolder || "Avak");
     const safeSource = String(sourceLabel || "voice").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 40);
-    const filePath = normalizePath(`${folder}/${dateStr}_${timeStr}_${safeSource}.md`);
+    const filePath = normalizePath(`${folder}/${tokens.fileDateStamp}_${safeSource}.md`);
 
-    const content = `---\ncreated: ${dateStr} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}\nsource: ${safeSource}\n---\n\n${cleanText}\n`;
+    const frontmatter = buildFrontmatterBlock(this.app, this.settings, {
+      date: now,
+      source: safeSource,
+      language: language || this.activeLanguage || this.settings?.language || "fa",
+    });
+    const content = `${frontmatter}${cleanText}\n`;
 
     try {
       await ensureFolderExists(this.app.vault, folder);
@@ -1157,41 +1556,70 @@ class RecognitionManager {
     }
   }
 
-  async start(editor, language, liveInsertInEditor, callbacks, options = {}) {
+  async start(targetOrEditor, language, liveInsertInEditor, callbacks, options = {}) {
     if (this.isRecording || this._stopping) return;
     this.clearIdleDispose();
 
-    this.targetEditor = editor;
+    this.targetEditor = null;
+    this.targetDomEl = null;
+    if (targetOrEditor) {
+      if (targetOrEditor.type === "dom" && targetOrEditor.domEl) {
+        this.targetDomEl = targetOrEditor.domEl;
+      } else if (targetOrEditor.type === "editor" && targetOrEditor.editor) {
+        this.targetEditor = targetOrEditor.editor;
+      } else if (typeof targetOrEditor.replaceRange === "function") {
+        this.targetEditor = targetOrEditor;
+      } else if (targetOrEditor.nodeType === 1) {
+        this.targetDomEl = targetOrEditor;
+      }
+    }
     this.callbacks = callbacks;
+    this.activeLanguage = language;
     this.liveInsertInEditor = Boolean(liveInsertInEditor);
     this.clearInMemoryBuffers();
     this.recordAudioEnabled = Boolean(options.recordAudio);
     this.editorIntegration.resetSession();
+    this.domIntegration.resetSession();
     const ui = getUiText(this.uiLanguage || "fa");
 
     await this.ensureEngineReady(language, callbacks);
     await this.engine.startStream(language);
 
+    const getCombinedText = () =>
+      [this.committedChunks.join(" "), this.currentPartial].filter(Boolean).join(" ").trim();
+
     this.unsubscribeEngine = this.engine.onResult((event) => {
       if (event.type === "partial") {
         this.currentPartial = event.text;
         callbacks?.onTranscriptUpdate?.(this.committedChunks.join(" "), this.currentPartial);
-        if (this.liveInsertInEditor && this.targetEditor) {
-          this.editorIntegration.updateInterim(this.targetEditor, event.text);
+        if (this.liveInsertInEditor) {
+          if (this.targetEditor) {
+            this.editorIntegration.updateInterim(this.targetEditor, event.text);
+          } else if (this.targetDomEl) {
+            this.domIntegration.applySessionText(this.targetDomEl, getCombinedText());
+          }
         }
       } else if (event.type === "commit") {
         if (event.text) this.committedChunks.push(event.text);
         this.currentPartial = "";
         callbacks?.onTranscriptUpdate?.(this.committedChunks.join(" "), "");
-        if (this.liveInsertInEditor && this.targetEditor && event.text) {
-          this.editorIntegration.commitChunk(this.targetEditor, event.text);
+        if (this.liveInsertInEditor) {
+          if (this.targetEditor && event.text) {
+            this.editorIntegration.commitChunk(this.targetEditor, event.text);
+          } else if (this.targetDomEl) {
+            this.domIntegration.applySessionText(this.targetDomEl, getCombinedText());
+          }
         }
       } else if (event.type === "replace") {
         this.committedChunks = event.text ? [event.text] : [];
         this.currentPartial = "";
         callbacks?.onTranscriptUpdate?.(this.committedChunks.join(" "), "");
-        if (this.liveInsertInEditor && this.targetEditor) {
-          this.editorIntegration.replaceSessionText(this.targetEditor, event.text);
+        if (this.liveInsertInEditor) {
+          if (this.targetEditor) {
+            this.editorIntegration.replaceSessionText(this.targetEditor, event.text);
+          } else if (this.targetDomEl) {
+            this.domIntegration.applySessionText(this.targetDomEl, getCombinedText());
+          }
         }
       } else if (event.type === "error") {
         callbacks?.onError?.(event.errorMessage || "TinyASR error.");
@@ -1232,7 +1660,7 @@ class RecognitionManager {
     callbacks?.onStateChange?.(true);
   }
 
-  async saveRecordedAudioIfNeeded(folderPath = "Voice Recordings") {
+  async saveRecordedAudioIfNeeded(folderPath = "Avak/Audio") {
     if (!this.recordAudioEnabled || !this.recordedPcmChunks.length) {
       this.recordedPcmChunks = [];
       this.recordedSampleCount = 0;
@@ -1245,11 +1673,14 @@ class RecognitionManager {
     const wavBuffer = encodeWavFromChunks(chunksToSave, TARGET_SAMPLE_RATE);
     chunksToSave.length = 0;
 
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-    const cleanFolder = normalizePath(folderPath || "Voice Recordings");
-    const filePath = normalizePath(`${cleanFolder}/meeting-${stamp}.wav`);
+    const tokens = getDateTokens(this.app, new Date(), {
+      calendarType: this.settings?.calendarType || "jalali",
+      usePersianNumbers: false,
+      hijriBasis: this.settings?.hijriBasis || "iran",
+    });
+    const stamp = tokens.fileDateStamp;
+    const cleanFolder = normalizePath(folderPath || "Avak/Audio");
+    const filePath = normalizePath(`${cleanFolder}/avak-${stamp}.wav`);
 
     if (this.app && this.app.vault && typeof this.app.vault.adapter?.writeBinary === "function") {
       try {
@@ -1295,8 +1726,14 @@ class RecognitionManager {
       }
 
       const fullText = [this.committedChunks.join(" "), this.currentPartial].filter(Boolean).join(" ").trim();
+      if (this.liveInsertInEditor && this.targetDomEl) {
+        this.domIntegration.finalizeSession(this.targetDomEl);
+      }
       const savedAudio = await this.saveRecordedAudioIfNeeded(options.audioFolder);
-      const savedNotePath = await this.saveTranscriptToVault(fullText, "live");
+      const skipNoteSave = Boolean(options.skipAutoSave) || Boolean(this.targetDomEl);
+      const savedNotePath = skipNoteSave
+        ? null
+        : await this.saveTranscriptToVault(fullText, "live", this.activeLanguage);
 
       this.clearInMemoryBuffers();
 
@@ -1455,7 +1892,7 @@ class RecognitionManager {
       partialText = "";
 
       const baseName = file.name.replace(/\.[^.]+$/, "");
-      const savedNotePath = await this.saveTranscriptToVault(transcript, baseName);
+      const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language);
 
       callbacks?.onTranscriptUpdate?.(transcript, "");
       callbacks?.onStatus?.(this.uiLanguage === "fa" ? "تبدیل فایل تمام شد" : "File transcription complete");
@@ -1497,6 +1934,7 @@ class RecognitionManager {
 
     if (this.engine.state === "listening") await this.engine.forceReset();
     if (this.targetEditor) this.editorIntegration.cancelSession(this.targetEditor);
+    if (this.targetDomEl) this.domIntegration.cancelSession(this.targetDomEl);
     if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
 
     if (this.callbacks) {
@@ -1523,16 +1961,24 @@ class RecognitionManager {
 // ============================================================================
 
 const DEFAULT_SETTINGS = {
-  language: "en",
-  uiLanguage: "en",
+  language: "fa",
+  uiLanguage: "fa",
   directInsertMode: true,
   micButtonPosition: "cursor",
+  workEverywhere: true,
+  autoShowMicOnFocus: true,
   autoUnloadOnIdleMobile: true,
   idleUnloadMinutes: 2,
   recordMeetingAudio: false,
-  audioSaveFolder: "Voice Recordings",
+  audioSaveFolder: "Avak/Audio",
   autoSaveTranscripts: true,
-  transcriptSaveFolder: "Voice Transcripts",
+  transcriptSaveFolder: "Avak",
+  calendarType: "jalali",
+  usePersianNumbers: false,
+  hijriBasis: "iran",
+  enableFrontmatter: true,
+  frontmatterTemplate: DEFAULT_FRONTMATTER_TEMPLATE,
+  migratedAvakFolder: true,
 };
 
 const UI_TEXT = {
@@ -1551,7 +1997,7 @@ const UI_TEXT = {
     autoSaveTranscripts: "ذخیره خودکار متن‌ها در فایل یادداشت",
     autoSaveTranscriptsDesc: "متن‌های تبدیل‌شده بلافاصله در یک فایل Markdown ذخیره می‌شوند تا هم از بین نروند و هم حافظه رم اشغال نشود.",
     transcriptFolder: "پوشه ذخیره متن‌های تبدیل‌شده",
-    transcriptFolderDesc: "مسیر نسبی داخل Vault (مثلاً Voice Transcripts).",
+    transcriptFolderDesc: "مسیر نسبی داخل Vault (پیش‌فرض: Avak).",
     autoUnload: "آزادسازی خودکار حافظه در موبایل",
     autoDesc: "پس از توقف ضبط، منابع موتور تشخیص آزاد می‌شوند.",
     idleUnload: "آزادسازی خودکار RAM پس از بیکاری (دقیقه)",
@@ -1559,7 +2005,7 @@ const UI_TEXT = {
     recordAudio: "ذخیره فایل صوتی هم‌زمان با ضبط",
     recordAudioDesc: "در جلسات، صدای ضبط‌شده را به صورت فایل WAV ذخیره می‌کند.",
     audioFolder: "پوشه ذخیره فایل‌های صوتی",
-    audioFolderDesc: "مسیر نسبی داخل Vault (مثلاً Voice Recordings).",
+    audioFolderDesc: "مسیر نسبی داخل Vault (پیش‌فرض: Avak/Audio).",
     storage: "مدیریت فایل‌های آفلاین",
     deleteAll: "حذف همه فایل‌های آفلاین",
     downloading: "در حال دریافت",
@@ -1591,7 +2037,7 @@ const UI_TEXT = {
     autoSaveTranscripts: "Auto-save transcripts to Markdown notes",
     autoSaveTranscriptsDesc: "Saves transcribed text immediately to a Markdown note so it is never lost and doesn't stay in RAM.",
     transcriptFolder: "Transcripts folder",
-    transcriptFolderDesc: "Vault-relative folder path (e.g., Voice Transcripts).",
+    transcriptFolderDesc: "Vault-relative folder path (default: Avak).",
     autoUnload: "Release engine memory on mobile",
     autoDesc: "Recognition resources are released after recording stops.",
     idleUnload: "Auto-release RAM after idle (minutes)",
@@ -1599,7 +2045,7 @@ const UI_TEXT = {
     recordAudio: "Save audio file while transcribing",
     recordAudioDesc: "Saves a WAV recording alongside live transcription for meetings.",
     audioFolder: "Audio recording folder",
-    audioFolderDesc: "Vault-relative folder path (e.g., Voice Recordings).",
+    audioFolderDesc: "Vault-relative folder path (default: Avak/Audio).",
     storage: "Offline asset management",
     deleteAll: "Delete all offline assets",
     downloading: "Downloading",
@@ -1676,6 +2122,30 @@ class AvakSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         })
     );
+    new Setting(containerEl)
+      .setName(fa ? "فعال بودن در همه بخش‌های ابسیدین (فرانت‌متر، عنوان، جستجو و...)" : "Work everywhere in Obsidian (Properties, Title, Search, etc.)")
+      .setDesc(fa
+        ? "امکان تایپ صوتی در فیلدهای فرانت‌متر (Properties)، عنوان یادداشت، کادر جستجو، مودال‌ها و سایر ورودی‌های متنی ابسیدین."
+        : "Allow voice dictation inside Frontmatter Properties, note title, search bars, modals, and other text inputs across Obsidian.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.workEverywhere !== false).onChange(async (value) => {
+          this.plugin.settings.workEverywhere = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName(fa ? "نمایش خودکار دکمه میکروفون روی فیلدهای متنی (موبایل و دسکتاپ)" : "Auto-show mic button on text fields (mobile & desktop)")
+      .setDesc(fa
+        ? "با لمس یا کلیک روی فرانت‌متر، عنوان یادداشت، کادر جستجو یا مودال‌ها، دکمه میکروفون خودکار ظاهر می‌شود."
+        : "Automatically show the floating mic button when tapping/clicking Properties, title, search, or modal inputs.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.autoShowMicOnFocus !== false).onChange(async (value) => {
+          this.plugin.settings.autoShowMicOnFocus = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
     new Setting(containerEl).setName(t.autoSaveTranscripts).setDesc(t.autoSaveTranscriptsDesc).addToggle((toggle) =>
       toggle.setValue(this.plugin.settings.autoSaveTranscripts !== false).onChange(async (value) => {
         this.plugin.settings.autoSaveTranscripts = value;
@@ -1683,8 +2153,8 @@ class AvakSettingTab extends PluginSettingTab {
       })
     );
     new Setting(containerEl).setName(t.transcriptFolder).setDesc(t.transcriptFolderDesc).addText((text) =>
-      text.setValue(this.plugin.settings.transcriptSaveFolder || "Voice Transcripts").onChange(async (value) => {
-        this.plugin.settings.transcriptSaveFolder = (value || "Voice Transcripts").trim();
+      text.setValue(this.plugin.settings.transcriptSaveFolder || "Avak").onChange(async (value) => {
+        this.plugin.settings.transcriptSaveFolder = (value || "Avak").trim();
         await this.plugin.saveSettings();
       })
     );
@@ -1695,8 +2165,8 @@ class AvakSettingTab extends PluginSettingTab {
       })
     );
     new Setting(containerEl).setName(t.audioFolder).setDesc(t.audioFolderDesc).addText((text) =>
-      text.setValue(this.plugin.settings.audioSaveFolder || "Voice Recordings").onChange(async (value) => {
-        this.plugin.settings.audioSaveFolder = (value || "Voice Recordings").trim();
+      text.setValue(this.plugin.settings.audioSaveFolder || "Avak/Audio").onChange(async (value) => {
+        this.plugin.settings.audioSaveFolder = (value || "Avak/Audio").trim();
         await this.plugin.saveSettings();
       })
     );
@@ -1715,6 +2185,136 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
+
+    // --- بخش تقویم فارسی (Persian Calendar API) ---
+    containerEl.createEl("h3", { text: fa ? "تقویم فارسی و فرانت‌متر" : "Persian Calendar & Frontmatter" });
+
+    const pcApi = getPersianCalendarApi(this.app);
+    const statusBox = containerEl.createDiv({ cls: "vt-calendar-status" });
+    statusBox.addClass(pcApi ? "is-connected" : "is-fallback");
+    statusBox.setText(
+      pcApi
+        ? (fa ? "متصل به پلاگین Persian Calendar (API فعال است)" : "Connected to Persian Calendar plugin (API active)")
+        : (fa ? "پلاگین Persian Calendar نصب/فعال نیست — استفاده از تقویم شمسی داخلی مرورگر" : "Persian Calendar plugin not detected — using built-in Jalali fallback")
+    );
+
+    let fmPreviewEl = null;
+    const refreshFrontmatterPreview = () => {
+      if (!fmPreviewEl) return;
+      const preview = buildFrontmatterBlock(this.app, this.plugin.settings, {
+        source: "live",
+        language: this.plugin.settings.language,
+      });
+      fmPreviewEl.setText(preview ? preview.trim() : (fa ? "(فرانت‌متر غیرفعال است)" : "(Frontmatter disabled)"));
+    };
+
+    new Setting(containerEl)
+      .setName(fa ? "نوع تقویم پیش‌فرض" : "Default calendar")
+      .setDesc(fa ? "تاریخ استفاده‌شده در نام فایل و متغیر {{date}}." : "Calendar used for file names and the {{date}} variable.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("jalali", fa ? "شمسی (تقویم فارسی)" : "Jalali (Persian)")
+          .addOption("gregorian", fa ? "میلادی" : "Gregorian")
+          .setValue(this.plugin.settings.calendarType || "jalali")
+          .onChange(async (value) => {
+            this.plugin.settings.calendarType = value;
+            await this.plugin.saveSettings();
+            refreshFrontmatterPreview();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(fa ? "استفاده از اعداد فارسی در فرانت‌متر" : "Use Persian digits in frontmatter")
+      .setDesc(fa ? "تبدیل اعداد تاریخ و ساعت به ارقام فارسی (۱۲۳) از طریق API تقویم فارسی." : "Convert date/time digits to Persian numerals using the Persian Calendar API.")
+      .addToggle((toggle) =>
+        toggle.setValue(Boolean(this.plugin.settings.usePersianNumbers)).onChange(async (value) => {
+          this.plugin.settings.usePersianNumbers = value;
+          await this.plugin.saveSettings();
+          refreshFrontmatterPreview();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName(fa ? "مبنای تقویم هجری قمری و مناسبت‌ها" : "Hijri calendar & events basis")
+      .setDesc(fa ? "برای متغیرهای {{hijri_date}} و {{events}}." : "Used for {{hijri_date}} and {{events}}.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("iran", fa ? "مبنای ایران" : "Iran basis")
+          .addOption("umalqura", fa ? "مبنای ام‌القری" : "Umm al-Qura basis")
+          .setValue(this.plugin.settings.hijriBasis || "iran")
+          .onChange(async (value) => {
+            this.plugin.settings.hijriBasis = value;
+            await this.plugin.saveSettings();
+            refreshFrontmatterPreview();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName(fa ? "افزودن فرانت‌متر به یادداشت‌های ذخیره‌شده" : "Add frontmatter to saved transcripts")
+      .setDesc(fa ? "درج خودکار پراپرتی‌های YAML در ابتدای یادداشت‌های ذخیره‌شده در پوشه Avak." : "Automatically prepend YAML properties to notes saved in the Avak folder.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.enableFrontmatter !== false).onChange(async (value) => {
+          this.plugin.settings.enableFrontmatter = value;
+          await this.plugin.saveSettings();
+          refreshFrontmatterPreview();
+        })
+      );
+
+    const fmSetting = new Setting(containerEl)
+      .setName(fa ? "قالب فرانت‌متر (YAML)" : "Frontmatter template (YAML)")
+      .setDesc(fa
+        ? "هر کلید و مقدار دلخواه را وارد کنید (بدون نیاز به ---). برای افزودن متغیر روی دکمه‌های زیر کلیک کنید."
+        : "Enter any custom YAML fields (without ---). Click any variable chip below to insert it.");
+    fmSetting.settingEl.addClass("vt-fm-setting");
+
+    let fmTextarea = null;
+    fmSetting.addTextArea((ta) => {
+      fmTextarea = ta.inputEl;
+      ta.inputEl.addClass("vt-fm-textarea");
+      ta.inputEl.setAttribute("dir", "ltr");
+      ta.inputEl.rows = 7;
+      ta.setValue(this.plugin.settings.frontmatterTemplate ?? DEFAULT_FRONTMATTER_TEMPLATE).onChange(async (value) => {
+        this.plugin.settings.frontmatterTemplate = value;
+        await this.plugin.saveSettings();
+        refreshFrontmatterPreview();
+      });
+    });
+
+    const chipsWrap = containerEl.createDiv({ cls: "vt-fm-chips", attr: { dir: "ltr" } });
+    for (const token of FRONTMATTER_VARIABLES) {
+      const chip = chipsWrap.createEl("button", { type: "button", text: token, cls: "vt-fm-chip" });
+      chip.addEventListener("click", async () => {
+        if (!fmTextarea) return;
+        const start = fmTextarea.selectionStart ?? fmTextarea.value.length;
+        const end = fmTextarea.selectionEnd ?? start;
+        const val = fmTextarea.value;
+        fmTextarea.value = val.slice(0, start) + token + val.slice(end);
+        const pos = start + token.length;
+        fmTextarea.setSelectionRange(pos, pos);
+        fmTextarea.focus();
+        this.plugin.settings.frontmatterTemplate = fmTextarea.value;
+        await this.plugin.saveSettings();
+        refreshFrontmatterPreview();
+      });
+    }
+
+    const previewBox = containerEl.createDiv({ cls: "vt-fm-preview-wrap" });
+    const previewHeader = previewBox.createDiv({ cls: "vt-fm-preview-header" });
+    previewHeader.createSpan({ text: fa ? "پیش‌نمایش زنده فرانت‌متر:" : "Live frontmatter preview:", cls: "vt-section-label" });
+    const resetFmBtn = previewHeader.createEl("button", {
+      type: "button",
+      text: fa ? "بازنشانی پیش‌فرض" : "Reset default",
+      cls: "vt-mini-btn",
+    });
+    resetFmBtn.addEventListener("click", async () => {
+      this.plugin.settings.frontmatterTemplate = DEFAULT_FRONTMATTER_TEMPLATE;
+      if (fmTextarea) fmTextarea.value = DEFAULT_FRONTMATTER_TEMPLATE;
+      await this.plugin.saveSettings();
+      refreshFrontmatterPreview();
+    });
+
+    fmPreviewEl = previewBox.createEl("pre", { cls: "vt-fm-preview", attr: { dir: "ltr" } });
+    refreshFrontmatterPreview();
 
     containerEl.createEl("h3", { text: t.storage });
     const assetStatuses = await this.plugin.modelManager.getAssetStatus();
@@ -1799,25 +2399,71 @@ function resolveActiveMarkdownEditor(app) {
   return null;
 }
 
-function captureEditorTarget(app) {
+function captureEditorTarget(app, options = {}) {
+  const workEverywhere = options.workEverywhere !== false;
+  const activeEl = document.activeElement;
+  if (workEverywhere && isEditableDomElement(activeEl)) {
+    return { type: "dom", domEl: activeEl, editor: null, from: null, to: null };
+  }
   const editor = resolveActiveMarkdownEditor(app);
-  if (!editor) return { editor: null, from: null, to: null };
+  if (activeEl && activeEl.closest?.(".cm-content") && editor) {
+    const from = clampEditorPos(editor, editor.getCursor("from"));
+    const to = clampEditorPos(editor, editor.getCursor("to"));
+    return { type: "editor", domEl: null, editor, from, to };
+  }
+  if (workEverywhere && options.fallbackDomEl && options.fallbackDomEl.isConnected && isEditableDomElement(options.fallbackDomEl)) {
+    return { type: "dom", domEl: options.fallbackDomEl, editor: null, from: null, to: null };
+  }
+  if (!editor) return { type: "none", domEl: null, editor: null, from: null, to: null };
   const from = clampEditorPos(editor, editor.getCursor("from"));
   const to = clampEditorPos(editor, editor.getCursor("to"));
-  return { editor, from, to };
+  return { type: "editor", domEl: null, editor, from, to };
 }
 
-function refreshEditorTarget(target, app) {
-  if (!target) return { editor: null, from: null, to: null };
+function refreshEditorTarget(target, app, options = {}) {
+  if (!target) return { type: "none", domEl: null, editor: null, from: null, to: null };
+  const workEverywhere = options.workEverywhere !== false;
+  const activeEl = document.activeElement;
+
+  if (workEverywhere && isEditableDomElement(activeEl)) {
+    target.type = "dom";
+    target.domEl = activeEl;
+    target.editor = null;
+    target.from = null;
+    target.to = null;
+    return target;
+  }
+
+  if (activeEl && activeEl.closest?.(".cm-content")) {
+    const activeEditor = resolveActiveMarkdownEditor(app);
+    if (activeEditor) {
+      target.type = "editor";
+      target.domEl = null;
+      target.editor = activeEditor;
+      const cursor = clampEditorPos(activeEditor, activeEditor.getCursor());
+      target.from = cursor;
+      target.to = cursor;
+      return target;
+    }
+  }
+
+  if (target.type === "dom" && target.domEl && target.domEl.isConnected) {
+    return target;
+  }
+
   const activeEditor = resolveActiveMarkdownEditor(app);
-  if (activeEditor && target.editor !== activeEditor) {
-    target.editor = activeEditor;
-    const cursor = clampEditorPos(activeEditor, activeEditor.getCursor());
-    target.from = cursor;
-    target.to = cursor;
-  } else if (target.editor) {
-    target.from = clampEditorPos(target.editor, target.from || target.editor.getCursor());
-    target.to = clampEditorPos(target.editor, target.to || target.from);
+  if (activeEditor) {
+    target.type = "editor";
+    target.domEl = null;
+    if (target.editor !== activeEditor) {
+      target.editor = activeEditor;
+      const cursor = clampEditorPos(activeEditor, activeEditor.getCursor());
+      target.from = cursor;
+      target.to = cursor;
+    } else {
+      target.from = clampEditorPos(target.editor, target.from || target.editor.getCursor());
+      target.to = clampEditorPos(target.editor, target.to || target.from);
+    }
   }
   return target;
 }
@@ -1826,6 +2472,14 @@ function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null) 
   const text = String(rawText || "").trim();
   if (!text) return false;
   if (app) refreshEditorTarget(target, app);
+
+  if (target?.type === "dom" && target.domEl && target.domEl.isConnected) {
+    const domInt = new DOMInputIntegration();
+    domInt.applySessionText(target.domEl, text);
+    domInt.finalizeSession(target.domEl);
+    return true;
+  }
+
   if (!target?.editor) return false;
 
   const editor = target.editor;
@@ -1906,22 +2560,52 @@ class InlineRecorderUI {
     this.timerEl = null;
     this.statusEl = null;
     this.rafId = null;
+    this.isCloseMode = false;
+    this.longPressTimer = null;
+    this.closeModeRevertTimer = null;
+    this.suppressNextClick = false;
+    this.pointerStartPos = null;
+    this.workEverywhere = options.workEverywhere !== false;
     this.boundReposition = () => this.scheduleReposition();
+    this.boundFocusIn = (e) => {
+      if (this.isListening || !this.workEverywhere) return;
+      const el = e.target;
+      if (isEditableDomElement(el)) {
+        this.target.type = "dom";
+        this.target.domEl = el;
+        this.target.editor = null;
+        this.scheduleReposition();
+      } else if (el && el.closest?.(".cm-content")) {
+        this.refreshTargetPosition();
+        this.scheduleReposition();
+      }
+    };
     this.viewportListener = () => this.syncMobilePosition();
+    this.boundOutsidePointerDown = (e) => {
+      if (this.isCloseMode && this.micButton && !this.micButton.contains(e.target)) {
+        this.exitCloseMode();
+      }
+    };
   }
 
   open() {
-    refreshEditorTarget(this.target, this.app);
-    if (!this.target?.editor) {
-      new Notice(this.fa ? "ابتدا یک یادداشت را در حالت ویرایش باز کنید." : "Open a note in editing mode first.");
+    refreshEditorTarget(this.target, this.app, { workEverywhere: this.workEverywhere });
+    if (!this.target?.editor && !this.target?.domEl) {
+      new Notice(
+        this.fa
+          ? "ابتدا روی یک یادداشت، فرانت‌متر یا کادر متنی کلیک کنید."
+          : "Click inside a note, frontmatter property, or text input first."
+      );
       return;
     }
     this.refreshTargetPosition();
     this.createMicButton();
 
+    document.addEventListener("focusin", this.boundFocusIn, true);
     document.addEventListener("selectionchange", this.boundReposition);
     document.addEventListener("keyup", this.boundReposition);
     document.addEventListener("mouseup", this.boundReposition);
+    document.addEventListener("pointerdown", this.boundOutsidePointerDown, true);
     window.addEventListener("scroll", this.boundReposition, true);
     window.addEventListener("resize", this.boundReposition);
     this.workspaceResizeRef = this.app.workspace.on("resize", this.boundReposition);
@@ -1942,7 +2626,8 @@ class InlineRecorderUI {
   }
 
   refreshTargetPosition() {
-    refreshEditorTarget(this.target, this.app);
+    refreshEditorTarget(this.target, this.app, { workEverywhere: this.workEverywhere });
+    if (this.target?.type === "dom" && this.target.domEl) return;
     if (!this.target?.editor) return;
     const cursor = clampEditorPos(this.target.editor, this.target.editor.getCursor());
     this.target.from = { line: cursor.line, ch: cursor.ch };
@@ -1950,6 +2635,18 @@ class InlineRecorderUI {
   }
 
   detectRtlDirection() {
+    if (this.target?.type === "dom" && this.target.domEl) {
+      const el = this.target.domEl;
+      const val = ("value" in el ? el.value : el.textContent) || "";
+      if (val.trim()) return isRtlText(val, this.fa);
+      const dirAttr = el.getAttribute("dir");
+      if (dirAttr === "rtl") return true;
+      if (dirAttr === "ltr") return false;
+      const computed = window.getComputedStyle(el).direction;
+      if (computed === "rtl") return true;
+      if (computed === "ltr") return false;
+      return this.fa;
+    }
     const editor = this.target?.editor;
     const cursor = this.target?.from || (editor ? clampEditorPos(editor, editor.getCursor()) : { line: 0, ch: 0 });
     const lineText = editor?.getLine ? (editor.getLine(cursor.line) || "") : "";
@@ -1968,11 +2665,65 @@ class InlineRecorderUI {
 
   createMicButton() {
     this.removeMicButton();
+    this.isCloseMode = false;
+    this.suppressNextClick = false;
+    this.pointerStartPos = null;
+
     const button = document.createElement("button");
     button.className = "vt-inline-mic";
     button.type = "button";
     this.updateMicButtonVisual(button, "idle");
+
+    const cancelLongPress = () => {
+      this.pointerStartPos = null;
+      if (this.longPressTimer !== null) {
+        window.clearTimeout(this.longPressTimer);
+        this.longPressTimer = null;
+      }
+    };
+
+    button.addEventListener("mousedown", (e) => {
+      if (!this.isCloseMode) e.preventDefault();
+    });
+
+    button.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (this.isCloseMode) return;
+
+      cancelLongPress();
+      this.pointerStartPos = { x: e.clientX, y: e.clientY };
+      this.longPressTimer = window.setTimeout(() => {
+        this.longPressTimer = null;
+        this.pointerStartPos = null;
+        this.suppressNextClick = true;
+        try { navigator.vibrate?.(15); } catch (_) {}
+        this.enterCloseMode();
+      }, 550);
+    });
+
+    button.addEventListener("pointermove", (e) => {
+      if (!this.pointerStartPos) return;
+      const dx = e.clientX - this.pointerStartPos.x;
+      const dy = e.clientY - this.pointerStartPos.y;
+      if (dx * dx + dy * dy > 100) {
+        cancelLongPress();
+      }
+    });
+
+    button.addEventListener("pointerup", cancelLongPress);
+    button.addEventListener("pointercancel", cancelLongPress);
+    button.addEventListener("pointerleave", cancelLongPress);
+    button.addEventListener("contextmenu", (e) => e.preventDefault());
+
     button.addEventListener("click", () => {
+      if (this.suppressNextClick) {
+        this.suppressNextClick = false;
+        return;
+      }
+      if (this.isCloseMode) {
+        this.dismiss();
+        return;
+      }
       if (this.directMode && this.isListening) {
         this.confirmRecording();
         return;
@@ -1980,25 +2731,66 @@ class InlineRecorderUI {
       this.refreshTargetPosition();
       this.startRecording();
     });
+
     document.body.appendChild(button);
     this.micButton = button;
     this.positionMicButton();
+  }
+
+  enterCloseMode() {
+    if (!this.micButton) return;
+    this.isCloseMode = true;
+    this.updateMicButtonVisual(this.micButton, "close");
+
+    if (this.closeModeRevertTimer !== null) {
+      window.clearTimeout(this.closeModeRevertTimer);
+    }
+    this.closeModeRevertTimer = window.setTimeout(() => {
+      this.exitCloseMode();
+    }, 4000);
+  }
+
+  exitCloseMode() {
+    if (this.closeModeRevertTimer !== null) {
+      window.clearTimeout(this.closeModeRevertTimer);
+      this.closeModeRevertTimer = null;
+    }
+    if (!this.isCloseMode) return;
+    this.isCloseMode = false;
+    if (this.micButton) {
+      this.updateMicButtonVisual(this.micButton, this.isListening ? "recording" : "idle");
+    }
+  }
+
+  async dismiss() {
+    this.exitCloseMode();
+    if (this.isListening || this.recognition.isRecording) {
+      await this.recognition.cancel().catch(() => {});
+    }
+    this.isListening = false;
+    this.isBusy = false;
+    this.close();
+    this.options.onDismiss?.();
   }
 
   updateMicButtonVisual(button, state, statusText = "") {
     if (!button) return;
     button.classList.toggle("is-recording", state === "recording");
     button.classList.toggle("is-preparing", state === "preparing");
+    button.classList.toggle("is-close-mode", state === "close");
     button.empty();
-    if (state === "recording") {
+    if (state === "close") {
+      setIcon(button, "x");
+      button.title = this.fa ? "بستن دکمه تایپ صوتی" : "Close voice typing button";
+    } else if (state === "recording") {
       setIcon(button, "square");
-      button.title = statusText || (this.fa ? "توقف ضبط" : "Stop recording");
+      button.title = statusText || (this.fa ? "توقف ضبط (نگه‌دارید برای بستن)" : "Stop recording (hold to close)");
     } else if (state === "preparing") {
       setIcon(button, "loader");
       button.title = statusText || (this.fa ? "آماده‌سازی…" : "Preparing…");
     } else {
       setIcon(button, "mic");
-      button.title = this.fa ? "شروع تایپ صوتی" : "Start voice typing";
+      button.title = this.fa ? "شروع تایپ صوتی (نگه‌دارید برای بستن)" : "Start voice typing (hold to close)";
     }
     button.setAttribute("aria-label", button.title);
   }
@@ -2014,12 +2806,14 @@ class InlineRecorderUI {
         document.querySelector(".workspace-leaf.mod-active .view-content");
       const rect = noteEl?.getBoundingClientRect();
       if (rect && rect.width > 0 && rect.height > 0) {
+        const isMobile = window.innerWidth <= 520;
         const size = 44;
-        const pad = 18;
+        const padX = isMobile ? 30 : 18;
+        const padBottom = isMobile ? 105 : 18;
         const x = this.micPosition === "bottom-right"
-          ? rect.right - size - pad
-          : rect.left + pad;
-        const y = rect.bottom - size - pad;
+          ? rect.right - size - padX
+          : rect.left + padX;
+        const y = rect.bottom - size - padBottom;
         this.micButton.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px`;
         this.micButton.style.top = `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px`;
         this.micButton.style.right = "auto";
@@ -2041,13 +2835,21 @@ class InlineRecorderUI {
 
     this.micButton.classList.remove("is-fixed-br", "is-fixed-bl");
 
-    const editor = this.target?.editor;
-    const cm = editor?.cm;
     const isRtl = this.detectRtlDirection();
     this.micButton.classList.toggle("is-rtl", isRtl);
 
     let rect = null;
-    try {
+    if (this.target?.type === "dom" && this.target.domEl && this.target.domEl.isConnected) {
+      const el = this.target.domEl;
+      const elRect = el.getBoundingClientRect();
+      if (elRect && (elRect.width > 0 || elRect.height > 0)) {
+        rect = elRect;
+      }
+    }
+
+    const editor = this.target?.editor;
+    const cm = editor?.cm;
+    if (!rect) try {
       if (cm?.coordsAtPos && cm?.state?.doc) {
         const cursor = clampEditorPos(editor, editor.getCursor());
         const line = editor.getLine(cursor.line) || "";
@@ -2075,9 +2877,14 @@ class InlineRecorderUI {
     }
 
     const btnSize = 34;
+    const vv = window.visualViewport;
+    const vpWidth = vv ? vv.width : window.innerWidth;
+    const vpHeight = vv ? vv.height : window.innerHeight;
+    const vpTop = vv ? vv.offsetTop : 0;
+    const vpLeft = vv ? vv.offsetLeft : 0;
     const rawX = isRtl ? (rect.left - btnSize - 8) : (rect.right + 8);
-    const x = Math.min(window.innerWidth - btnSize - 8, Math.max(8, rawX));
-    const y = Math.min(window.innerHeight - btnSize - 8, Math.max(8, rect.top - 5));
+    const x = Math.min(vpLeft + vpWidth - btnSize - 8, Math.max(vpLeft + 8, rawX));
+    const y = Math.min(vpTop + vpHeight - btnSize - 8, Math.max(vpTop + 8, rect.top - 5));
     this.micButton.style.left = `${x}px`;
     this.micButton.style.top = `${y}px`;
     this.micButton.style.transform = "none";
@@ -2170,6 +2977,8 @@ class InlineRecorderUI {
     confirm.setAttribute("aria-label", confirm.title);
     setIcon(confirm, "check");
 
+    cancel.addEventListener("mousedown", (e) => e.preventDefault());
+    confirm.addEventListener("mousedown", (e) => e.preventDefault());
     cancel.addEventListener("click", () => this.cancelRecording());
     confirm.addEventListener("click", () => this.confirmRecording());
 
@@ -2201,7 +3010,7 @@ class InlineRecorderUI {
     try {
       this.recognition.uiLanguage = this.uiLanguage;
       await this.recognition.start(
-        this.target.editor,
+        this.target,
         this.language,
         this.directMode,
         {
@@ -2305,7 +3114,7 @@ class InlineRecorderUI {
       this.currentTranscript = "";
       this.isListening = false;
 
-      if (this.target?.editor) {
+      if (this.target?.editor || this.target?.domEl) {
         this.refreshTargetPosition();
         if (this.directMode && this.micButton) {
           this.updateMicButtonVisual(this.micButton, "idle");
@@ -2353,13 +3162,24 @@ class InlineRecorderUI {
   }
 
   close() {
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+    if (this.closeModeRevertTimer !== null) {
+      window.clearTimeout(this.closeModeRevertTimer);
+      this.closeModeRevertTimer = null;
+    }
+    this.isCloseMode = false;
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    document.removeEventListener("focusin", this.boundFocusIn, true);
     document.removeEventListener("selectionchange", this.boundReposition);
     document.removeEventListener("keyup", this.boundReposition);
     document.removeEventListener("mouseup", this.boundReposition);
+    document.removeEventListener("pointerdown", this.boundOutsidePointerDown, true);
     window.removeEventListener("scroll", this.boundReposition, true);
     window.removeEventListener("resize", this.boundReposition);
     if (this.workspaceResizeRef) {
@@ -2702,7 +3522,7 @@ class AudioFileTranscriptionModal extends Modal {
       this.transferBtn.disabled = !hasText;
       this.copyBtn.disabled = !hasText;
       this.statusEl.setText(hasText ? (fa ? "تکمیل شد" : "Complete") : (fa ? "متنی یافت نشد" : "No speech detected"));
-      if (hasText && this.options.autoInsertToNote && this.target?.editor) {
+      if (hasText && this.options.autoInsertToNote && (this.target?.editor || this.target?.domEl)) {
         await this.transferTextToNote();
       }
     } catch (error) {
@@ -2733,6 +3553,328 @@ class AudioFileTranscriptionModal extends Modal {
   }
 }
 
+class AvakDictationModal extends Modal {
+  constructor(app, plugin, options = {}, resolve = null) {
+    super(app);
+    this.plugin = plugin;
+    this.options = options;
+    this.resolve = resolve;
+    this.resolved = false;
+    this.language = options.language || plugin.settings.language;
+    this.uiLanguage = options.uiLanguage || plugin.settings.uiLanguage || "fa";
+    this.fa = this.uiLanguage === "fa";
+    this.isListening = false;
+    this.isBusy = false;
+    this.baseText = String(options.initialText || "").trim();
+  }
+
+  finish(value) {
+    if (this.resolved) return;
+    this.resolved = true;
+    const cb = this.resolve;
+    this.resolve = null;
+    if (cb) cb(value);
+  }
+
+  onOpen() {
+    const fa = this.fa;
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("vt-modal", "vt-dictate-modal");
+    contentEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    const header = contentEl.createDiv({ cls: "vt-header vt-shrink-0" });
+    const identity = header.createDiv({ cls: "vt-identity" });
+    identity.createEl("div", {
+      text: this.options.title || (fa ? "تایپ صوتی Avak" : "Avak Dictation"),
+      cls: "vt-title",
+    });
+    const badges = header.createDiv({ cls: "vt-badges" });
+    badges.createSpan({
+      text: LANGUAGE_LABELS[this.language]?.[fa ? 0 : 1] || this.language,
+      cls: "vt-badge",
+    });
+
+    const statusRow = contentEl.createDiv({ cls: "vt-status-row" });
+    this.statusEl = statusRow.createDiv({ cls: "vt-status-pill", text: fa ? "آماده" : "Ready" });
+    this.timerEl = statusRow.createDiv({ cls: "vt-badge", text: "00:00" });
+
+    const preview = contentEl.createDiv({ cls: "vt-live-preview" });
+    this.textarea = preview.createEl("textarea", {
+      cls: "vt-single-transcript-box",
+      attr: {
+        dir: "auto",
+        placeholder: this.options.placeholder || (fa ? "صحبت کنید تا متن اینجا نوشته شود…" : "Speak to dictate text…"),
+      },
+    });
+    this.textarea.value = this.baseText;
+
+    const footer = contentEl.createDiv({ cls: "vt-footer-actions vt-shrink-0" });
+
+    this.cancelBtn = footer.createEl("button", {
+      type: "button",
+      text: fa ? "لغو" : "Cancel",
+    });
+    this.cancelBtn.addEventListener("click", async () => {
+      await this.stopIfNeeded(true);
+      this.finish(null);
+      this.close();
+    });
+
+    this.toggleBtn = footer.createEl("button", {
+      type: "button",
+      text: fa ? "شروع ضبط" : "Start",
+    });
+    this.toggleBtn.addEventListener("click", () => {
+      if (this.isListening) this.stopIfNeeded(false);
+      else this.startDictation();
+    });
+
+    this.confirmBtn = footer.createEl("button", {
+      type: "button",
+      text: this.options.confirmText || (fa ? "تأیید" : "Done"),
+      cls: "mod-cta",
+    });
+    this.confirmBtn.addEventListener("click", async () => {
+      await this.stopIfNeeded(false);
+      const finalText = this.textarea.value.trim();
+      this.finish(finalText);
+      this.close();
+    });
+
+    if (this.options.autoStart !== false) {
+      this.startDictation();
+    }
+  }
+
+  async startDictation() {
+    if (this.isBusy || this.isListening) return;
+    this.isBusy = true;
+    const fa = this.fa;
+    this.baseText = this.textarea.value.trim();
+    this.toggleBtn.disabled = true;
+    this.statusEl.setText(fa ? "آماده‌سازی…" : "Preparing…");
+
+    try {
+      this.plugin.syncRecognitionConfig();
+      await this.plugin.recognition.start(
+        null,
+        this.language,
+        false,
+        {
+          onStatus: (status) => { if (this.statusEl) this.statusEl.setText(status); },
+          onDownloadProgress: (p) => {
+            if (!p || !this.statusEl) return;
+            this.statusEl.setText(`${fa ? "دریافت مدل" : "Downloading"} ${p.percent}%`);
+          },
+          onStateChange: (listening) => {
+            this.isListening = listening;
+            if (this.toggleBtn) {
+              this.toggleBtn.setText(listening ? (fa ? "توقف" : "Stop") : (fa ? "ادامه ضبط" : "Resume"));
+              this.toggleBtn.classList.toggle("mod-warning", listening);
+            }
+          },
+          onVolume: () => {},
+          onDurationTick: (sec) => {
+            if (!this.timerEl) return;
+            const m = String(Math.floor(sec / 60)).padStart(2, "0");
+            const s = String(sec % 60).padStart(2, "0");
+            this.timerEl.setText(`${m}:${s}`);
+          },
+          onTranscriptUpdate: (committed, partial) => {
+            const spoken = [committed, partial].filter(Boolean).join(" ").trim();
+            if (!this.textarea) return;
+            this.textarea.value = [this.baseText, spoken].filter(Boolean).join(" ").trim();
+            this.textarea.scrollTop = this.textarea.scrollHeight;
+            this.options.onTranscript?.(this.textarea.value);
+          },
+          onError: (msg) => new Notice(msg),
+        },
+        { recordAudio: false }
+      );
+    } catch (err) {
+      new Notice(err instanceof Error ? err.message : String(err));
+      if (this.statusEl) this.statusEl.setText(fa ? "خطا" : "Error");
+    } finally {
+      this.isBusy = false;
+      if (this.toggleBtn) this.toggleBtn.disabled = false;
+    }
+  }
+
+  async stopIfNeeded(cancel = false) {
+    if (!this.isListening && !this.plugin.recognition.isRecording) return;
+    try {
+      if (cancel) {
+        await this.plugin.recognition.cancel();
+      } else {
+        const res = await this.plugin.recognition.stop({ audioFolder: this.plugin.settings.audioSaveFolder });
+        if (res?.text && this.textarea) {
+          this.textarea.value = [this.baseText, res.text].filter(Boolean).join(" ").trim();
+        }
+      }
+    } catch (_) {}
+    this.isListening = false;
+  }
+
+  async onClose() {
+    await this.stopIfNeeded(true);
+    this.finish(null);
+    this.contentEl.empty();
+  }
+}
+
+function attachAvakToInput(plugin, inputEl, options = {}) {
+  if (!inputEl) throw new Error("attachToInput requires a valid input, textarea, or contenteditable element.");
+
+  const fa = (options.uiLanguage || plugin.settings.uiLanguage) === "fa";
+  const mode = options.mode || "append"; // "append" | "replace" | "cursor"
+  const isContentEditable = Boolean(inputEl.isContentEditable) && !("value" in inputEl);
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "vt-api-mic-btn" + (options.buttonClass ? ` ${options.buttonClass}` : "");
+  setIcon(button, "mic");
+  button.title = fa ? "تایپ صوتی با Avak" : "Voice input with Avak";
+  button.setAttribute("aria-label", button.title);
+
+  if (options.buttonContainer) {
+    options.buttonContainer.appendChild(button);
+  } else if (inputEl.parentElement) {
+    inputEl.insertAdjacentElement("afterend", button);
+  }
+
+  let active = false;
+  let busy = false;
+  let prefixText = "";
+  let suffixText = "";
+
+  const getValue = () => (isContentEditable ? (inputEl.textContent || "") : (inputEl.value || ""));
+  const setValue = (val) => {
+    if (isContentEditable) {
+      inputEl.textContent = val;
+    } else {
+      inputEl.value = val;
+    }
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  const setBtnState = (state) => {
+    button.classList.toggle("is-recording", state === "recording");
+    button.classList.toggle("is-preparing", state === "preparing");
+    button.empty();
+    if (state === "recording") {
+      setIcon(button, "square");
+      button.title = fa ? "توقف ضبط" : "Stop recording";
+    } else if (state === "preparing") {
+      setIcon(button, "loader");
+      button.title = fa ? "آماده‌سازی…" : "Preparing…";
+    } else {
+      setIcon(button, "mic");
+      button.title = fa ? "تایپ صوتی با Avak" : "Voice input with Avak";
+    }
+    button.setAttribute("aria-label", button.title);
+  };
+
+  const applySpokenText = (spoken) => {
+    const clean = String(spoken || "").trim();
+    if (mode === "replace") {
+      setValue(clean);
+    } else if (mode === "cursor" && !isContentEditable) {
+      const sepBefore = prefixText && !/\s$/.test(prefixText) && clean ? " " : "";
+      const sepAfter = suffixText && !/^\s/.test(suffixText) && clean ? " " : "";
+      const next = `${prefixText}${sepBefore}${clean}${sepAfter}${suffixText}`;
+      setValue(next);
+      const caret = (prefixText + sepBefore + clean).length;
+      try { inputEl.setSelectionRange(caret, caret); } catch (_) {}
+    } else {
+      const sep = prefixText && !/\s$/.test(prefixText) && clean ? " " : "";
+      setValue(`${prefixText}${sep}${clean}`);
+    }
+  };
+
+  const start = async () => {
+    if (busy || active) return;
+    busy = true;
+    setBtnState("preparing");
+
+    const current = getValue();
+    if (mode === "cursor" && !isContentEditable && typeof inputEl.selectionStart === "number") {
+      prefixText = current.slice(0, inputEl.selectionStart);
+      suffixText = current.slice(inputEl.selectionEnd ?? inputEl.selectionStart);
+    } else if (mode === "append") {
+      prefixText = current;
+      suffixText = "";
+    } else {
+      prefixText = "";
+      suffixText = "";
+    }
+
+    try {
+      await plugin.api.startRecording({
+        language: options.language || plugin.settings.language,
+        liveInsert: false,
+        recordAudio: false,
+        onStateChange: (state) => {
+          active = state === "recording";
+          setBtnState(active ? "recording" : "idle");
+          if (active) options.onStart?.();
+        },
+        onTranscript: (text) => {
+          applySpokenText(text);
+          options.onTranscript?.(text, getValue());
+        },
+        onError: (err) => {
+          new Notice(err);
+          options.onError?.(err);
+        },
+      });
+    } catch (err) {
+      active = false;
+      setBtnState("idle");
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(msg);
+      options.onError?.(msg);
+    } finally {
+      busy = false;
+    }
+  };
+
+  const stop = async () => {
+    if (!active && !plugin.recognition.isRecording) return null;
+    busy = true;
+    setBtnState("preparing");
+    try {
+      const res = await plugin.api.stopRecording();
+      if (res?.text) applySpokenText(res.text);
+      active = false;
+      setBtnState("idle");
+      inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+      options.onStop?.(res?.text || "", getValue());
+      return res;
+    } finally {
+      busy = false;
+    }
+  };
+
+  const toggle = () => (active ? stop() : start());
+  button.addEventListener("click", toggle);
+
+  const destroy = () => {
+    if (active) plugin.api.cancelRecording().catch(() => {});
+    button.removeEventListener("click", toggle);
+    button.remove();
+  };
+
+  return {
+    button,
+    start,
+    stop,
+    toggle,
+    isRecording: () => active,
+    destroy,
+  };
+}
+
 // ============================================================================
 // 8. Plugin Entry Point
 // ============================================================================
@@ -2741,12 +3883,33 @@ class AvakPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
 
+    this.lastFocusedDomEl = null;
+    this.registerDomEvent(document, "focusin", (e) => {
+      if (this.settings?.workEverywhere === false) return;
+      const el = e.target;
+      if (isEditableDomElement(el)) {
+        this.lastFocusedDomEl = el;
+        if (this.settings?.autoShowMicOnFocus !== false && !this.inlineRecorder) {
+          this.openFloatingMicForTarget({
+            type: "dom",
+            domEl: el,
+            editor: null,
+            from: null,
+            to: null,
+          });
+        }
+      } else if (el && el.closest?.(".cm-content")) {
+        this.lastFocusedDomEl = null;
+      }
+    });
+
     this.modelManager = new ModelManager();
     this.engine = new TinyAsrEngine();
     this.recognition = new RecognitionManager(this.engine, this.modelManager, this.app);
     this.syncRecognitionConfig();
 
     this.api = this.buildApi();
+    window.AvakAPI = this.api;
     if (!window.AvakPlugins) window.AvakPlugins = {};
     window.AvakPlugins["avak"] = this.api;
     if (!window.VoiceTypePlugins) window.VoiceTypePlugins = {};
@@ -2776,45 +3939,72 @@ class AvakPlugin extends Plugin {
 
   syncRecognitionConfig() {
     if (!this.recognition) return;
+    this.recognition.settings = this.settings;
     this.recognition.uiLanguage = this.settings.uiLanguage;
     this.recognition.autoUnloadOnIdleMobile = this.settings.autoUnloadOnIdleMobile;
     this.recognition.idleDisposeMinutes = this.settings.idleUnloadMinutes ?? 2;
     this.recognition.autoSaveTranscripts = this.settings.autoSaveTranscripts !== false;
-    this.recognition.transcriptSaveFolder = this.settings.transcriptSaveFolder || "Voice Transcripts";
+    this.recognition.transcriptSaveFolder = this.settings.transcriptSaveFolder || "Avak";
   }
 
   buildApi() {
     const plugin = this;
     return {
-      version: 2,
+      version: 3,
       isRecording: () => plugin.recognition.isRecording,
+      isRecorderOpen: () => Boolean(plugin.inlineRecorder?.micButton || plugin.inlineRecorder?.toolbar),
       getState: () => plugin.engine.state,
       getSettings: () => ({ ...plugin.settings }),
+      getLanguages: () =>
+        LANGUAGE_OPTIONS.map((code) => ({
+          code,
+          labelFa: LANGUAGE_LABELS[code]?.[0] || code,
+          labelEn: LANGUAGE_LABELS[code]?.[1] || code,
+          modelId: LANGUAGE_MODEL_MAP[code],
+        })),
+
+      calendar: {
+        getApi: () => getPersianCalendarApi(plugin.app),
+        getDateTokens: (date = new Date(), opts = {}) =>
+          getDateTokens(plugin.app, date, {
+            calendarType: opts.calendarType || plugin.settings.calendarType || "jalali",
+            usePersianNumbers: opts.usePersianNumbers ?? Boolean(plugin.settings.usePersianNumbers),
+            hijriBasis: opts.hijriBasis || plugin.settings.hijriBasis || "iran",
+          }),
+        buildFrontmatter: (meta = {}) => buildFrontmatterBlock(plugin.app, plugin.settings, meta),
+      },
 
       startRecording: async (options = {}) => {
         plugin.syncRecognitionConfig();
-        const target = captureEditorTarget(plugin.app);
+        const target = captureEditorTarget(plugin.app, {
+          workEverywhere: plugin.settings.workEverywhere !== false,
+          fallbackDomEl: plugin.lastFocusedDomEl,
+        });
         const lang = options.language || plugin.settings.language;
-        const liveInsert = options.liveInsert !== false && Boolean(target.editor);
+        const hasTarget = Boolean(target.editor || target.domEl);
+        const liveInsert = options.liveInsert !== false && hasTarget;
         await plugin.recognition.start(
-          liveInsert ? target.editor : null,
+          liveInsert ? target : null,
           lang,
           liveInsert,
           {
-            onStatus: () => {},
-            onDownloadProgress: () => {},
+            onStatus: (status) => options.onStatus?.(status),
+            onDownloadProgress: (p) => options.onDownloadProgress?.(p),
             onStateChange: (isRecording) => {
-              plugin.app.workspace.trigger("voice-type:state-change", {
+              const payload = {
                 state: isRecording ? "recording" : "idle",
                 language: lang,
-              });
-              options.onStateChange?.(isRecording ? "recording" : "idle");
+              };
+              plugin.app.workspace.trigger("avak:state-change", payload);
+              plugin.app.workspace.trigger("voice-type:state-change", payload);
+              options.onStateChange?.(payload.state);
             },
-            onVolume: () => {},
-            onDurationTick: () => {},
+            onVolume: (rms) => options.onVolume?.(rms),
+            onDurationTick: (sec) => options.onDurationTick?.(sec),
             onTranscriptUpdate: (committed, partial) => {
               const text = [committed, partial].filter(Boolean).join(" ").trim();
-              options.onTranscript?.(text);
+              plugin.app.workspace.trigger("avak:transcript", { text, committed, partial, language: lang });
+              options.onTranscript?.(text, { committed, partial });
             },
             onError: (msg) => options.onError?.(msg),
           },
@@ -2823,11 +4013,50 @@ class AvakPlugin extends Plugin {
       },
 
       stopRecording: async (options = {}) => {
-        return plugin.recognition.stop({ audioFolder: options.audioFolder || plugin.settings.audioSaveFolder });
+        const result = await plugin.recognition.stop({
+          audioFolder: options.audioFolder || plugin.settings.audioSaveFolder,
+        });
+        if (result?.text) {
+          plugin.app.workspace.trigger("avak:complete", result);
+        }
+        return result;
       },
 
       cancelRecording: async () => {
         await plugin.recognition.cancel();
+      },
+
+      toggleRecording: async (options = {}) => {
+        if (plugin.recognition.isRecording) {
+          return plugin.api.stopRecording(options);
+        }
+        await plugin.api.startRecording(options);
+        return null;
+      },
+
+      dictate: (options = {}) => {
+        return new Promise((resolve) => {
+          const modal = new AvakDictationModal(plugin.app, plugin, options, resolve);
+          modal.open();
+        });
+      },
+
+      attachToInput: (inputEl, options = {}) => {
+        return attachAvakToInput(plugin, inputEl, options);
+      },
+
+      openRecorder: (options = {}) => {
+        plugin.toggleOrOpenRecorder(options);
+      },
+
+      closeRecorder: async () => {
+        if (plugin.inlineRecorder) {
+          await plugin.inlineRecorder.dismiss();
+        }
+      },
+
+      openFileTranscriber: () => {
+        plugin.openFileTranscriber();
       },
 
       transcribeFile: async (file, options = {}) => {
@@ -2835,16 +4064,38 @@ class AvakPlugin extends Plugin {
         const lang = options.language || plugin.settings.language;
         const range = options.range || null;
         return plugin.recognition.transcribeFile(file, lang, range, {
-          onStatus: () => {},
-          onDownloadProgress: () => {},
+          onStatus: (s) => options.onStatus?.(s),
+          onDownloadProgress: (p) => options.onDownloadProgress?.(p),
           onFileProgress: (p) => options.onProgress?.(p),
-          onTranscriptUpdate: () => {},
+          onTranscriptUpdate: (committed, partial) => {
+            const text = [committed, partial].filter(Boolean).join(" ").trim();
+            options.onTranscript?.(text, { committed, partial });
+          },
           onError: (msg) => options.onError?.(msg),
         });
       },
 
+      transcribeVaultFile: async (fileOrPath, options = {}) => {
+        const tfile =
+          typeof fileOrPath === "string"
+            ? plugin.app.vault.getAbstractFileByPath(normalizePath(fileOrPath))
+            : fileOrPath;
+        if (!tfile || typeof plugin.app.vault.readBinary !== "function") {
+          throw new Error("Vault audio file not found.");
+        }
+        const buffer = await plugin.app.vault.readBinary(tfile);
+        const file = new File([buffer], tfile.name || "audio.wav");
+        return plugin.api.transcribeFile(file, options);
+      },
+
       cancelFileTranscription: () => {
         plugin.recognition.cancelFileTranscription();
+      },
+
+      on: (eventName, callback) => {
+        const fullName = eventName.startsWith("avak:") ? eventName : `avak:${eventName}`;
+        const ref = plugin.app.workspace.on(fullName, callback);
+        return () => plugin.app.workspace.offref(ref);
       },
 
       releaseMemory: async () => {
@@ -2852,20 +4103,19 @@ class AvakPlugin extends Plugin {
       },
 
       insertAtCursor: (text) => {
-        const target = captureEditorTarget(plugin.app);
+        const target = captureEditorTarget(plugin.app, {
+          workEverywhere: plugin.settings.workEverywhere !== false,
+          fallbackDomEl: plugin.lastFocusedDomEl,
+        });
         return insertAtCapturedTarget(target, text, plugin.settings.uiLanguage, plugin.app);
       },
     };
   }
 
-  toggleOrOpenRecorder() {
+  openFloatingMicForTarget(target) {
     this.syncRecognitionConfig();
-    if (this.inlineRecorder?.isListening) {
-      this.inlineRecorder.confirmRecording();
-      return;
-    }
-    const target = captureEditorTarget(this.app);
-    this.inlineRecorder?.close();
+    if (this.inlineRecorder) return;
+    const directMode = this.settings.directInsertMode !== false;
     this.inlineRecorder = new InlineRecorderUI(
       this.app,
       this.recognition,
@@ -2875,19 +4125,59 @@ class AvakPlugin extends Plugin {
       {
         recordAudio: this.settings.recordMeetingAudio,
         audioFolder: this.settings.audioSaveFolder,
-        directMode: this.settings.directInsertMode !== false,
+        directMode,
+        workEverywhere: this.settings.workEverywhere !== false,
         micPosition: this.settings.micButtonPosition || "cursor",
+        onDismiss: () => {
+          this.inlineRecorder = null;
+        },
       }
     );
     this.inlineRecorder.open();
-    if (this.settings.directInsertMode !== false && target.editor) {
+  }
+
+  toggleOrOpenRecorder(options = {}) {
+    this.syncRecognitionConfig();
+    if (this.inlineRecorder?.isListening) {
+      this.inlineRecorder.confirmRecording();
+      return;
+    }
+    const workEverywhere = this.settings.workEverywhere !== false;
+    const target = captureEditorTarget(this.app, {
+      workEverywhere,
+      fallbackDomEl: this.lastFocusedDomEl,
+    });
+    this.inlineRecorder?.close();
+    const directMode = options.directMode ?? (this.settings.directInsertMode !== false);
+    this.inlineRecorder = new InlineRecorderUI(
+      this.app,
+      this.recognition,
+      target,
+      options.language || this.settings.language,
+      this.settings.uiLanguage,
+      {
+        recordAudio: options.recordAudio ?? this.settings.recordMeetingAudio,
+        audioFolder: this.settings.audioSaveFolder,
+        directMode,
+        workEverywhere,
+        micPosition: options.micPosition || this.settings.micButtonPosition || "cursor",
+        onDismiss: () => {
+          this.inlineRecorder = null;
+        },
+      }
+    );
+    this.inlineRecorder.open();
+    if ((options.autoStart ?? directMode) && (target.editor || target.domEl)) {
       this.inlineRecorder.startRecording();
     }
   }
 
   openFileTranscriber() {
     this.syncRecognitionConfig();
-    const target = captureEditorTarget(this.app);
+    const target = captureEditorTarget(this.app, {
+      workEverywhere: this.settings.workEverywhere !== false,
+      fallbackDomEl: this.lastFocusedDomEl,
+    });
     new AudioFileTranscriptionModal(
       this.app,
       this.recognition,
@@ -2907,6 +4197,22 @@ class AvakPlugin extends Plugin {
     if (typeof saved.directInsertMode !== "boolean" && typeof saved.confirmBeforeInsert === "boolean") {
       this.settings.directInsertMode = !saved.confirmBeforeInsert;
     }
+    let needsSave = false;
+    if (!saved.migratedAvakFolder) {
+      if (!saved.transcriptSaveFolder || saved.transcriptSaveFolder === "Voice Transcripts") {
+        this.settings.transcriptSaveFolder = "Avak";
+        needsSave = true;
+      }
+      if (!saved.audioSaveFolder || saved.audioSaveFolder === "Voice Recordings") {
+        this.settings.audioSaveFolder = "Avak/Audio";
+        needsSave = true;
+      }
+      this.settings.migratedAvakFolder = true;
+      needsSave = true;
+    }
+    if (needsSave) {
+      await this.saveData(this.settings);
+    }
   }
 
   async saveSettings() {
@@ -2923,6 +4229,7 @@ class AvakPlugin extends Plugin {
       }
     }
     if (this.engine) await this.engine.dispose();
+    if (window.AvakAPI === this.api) delete window.AvakAPI;
     if (window.AvakPlugins) delete window.AvakPlugins["avak"];
     if (window.VoiceTypePlugins) delete window.VoiceTypePlugins["voice-type"];
   }
