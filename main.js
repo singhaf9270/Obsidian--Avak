@@ -1,11 +1,13 @@
 /*
- * Avak for Obsidian (v1.0.7)
+ * Avak for Obsidian (v1.0.8)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
 "use strict";
 
 const {
+  Component,
+  MarkdownRenderer,
   MarkdownView,
   Modal,
   Notice,
@@ -13,8 +15,17 @@ const {
   PluginSettingTab,
   Setting,
   normalizePath,
+  requestUrl,
   setIcon,
 } = require("obsidian");
+
+const AVAK_GITHUB_REPO = "singhaf9270/Obsidian--Avak";
+const AVAK_RAW_BASE = `https://raw.githubusercontent.com/${AVAK_GITHUB_REPO}/main`;
+const AVAK_CHANGELOG_RAW_FA = `${AVAK_RAW_BASE}/CHANGELOG-FA.md`;
+const AVAK_CHANGELOG_RAW_EN = `${AVAK_RAW_BASE}/CHANGELOG.md`;
+const AVAK_RELEASES_PAGE_URL = `https://github.com/${AVAK_GITHUB_REPO}/releases`;
+const AVAK_GUIDE_URL_EN = `https://github.com/${AVAK_GITHUB_REPO}/blob/main/README.md`;
+const AVAK_GUIDE_URL_FA = `https://github.com/${AVAK_GITHUB_REPO}/blob/main/README-FA.md`;
 
 // ============================================================================
 // 1. AudioCapture (Web Audio API + Inline AudioWorklet -> 16kHz Mono Float32)
@@ -27,8 +38,22 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.targetRate = (options.processorOptions && options.processorOptions.targetRate) || 16000;
-    this.buffer = [];
     this.chunkSize = 1600;
+    this.ringSize = 4096;
+    this.ring = new Float32Array(this.ringSize);
+    this.writePos = 0;
+    this.readPos = 0;
+    this.buffered = 0;
+  }
+
+  pushSample(sample) {
+    this.ring[this.writePos] = sample;
+    this.writePos = (this.writePos + 1) % this.ringSize;
+    if (this.buffered < this.ringSize) {
+      this.buffered++;
+    } else {
+      this.readPos = (this.readPos + 1) % this.ringSize;
+    }
   }
 
   process(inputs) {
@@ -48,7 +73,7 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
 
     if (Math.abs(ratio - 1) < 0.001) {
       for (let i = 0; i < channel.length; i++) {
-        this.buffer.push(channel[i]);
+        this.pushSample(channel[i]);
       }
     } else {
       const outLen = Math.floor(channel.length / ratio);
@@ -57,13 +82,19 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
         const idx0 = Math.floor(idx);
         const idx1 = Math.min(idx0 + 1, channel.length - 1);
         const frac = idx - idx0;
-        const sample = channel[idx0] * (1 - frac) + channel[idx1] * frac;
-        this.buffer.push(sample);
+        this.pushSample(channel[idx0] * (1 - frac) + channel[idx1] * frac);
       }
     }
 
-    while (this.buffer.length >= this.chunkSize) {
-      const chunk = new Float32Array(this.buffer.splice(0, this.chunkSize));
+    while (this.buffered >= this.chunkSize) {
+      const chunk = new Float32Array(this.chunkSize);
+      const firstPart = Math.min(this.chunkSize, this.ringSize - this.readPos);
+      chunk.set(this.ring.subarray(this.readPos, this.readPos + firstPart), 0);
+      if (firstPart < this.chunkSize) {
+        chunk.set(this.ring.subarray(0, this.chunkSize - firstPart), firstPart);
+      }
+      this.readPos = (this.readPos + this.chunkSize) % this.ringSize;
+      this.buffered -= this.chunkSize;
       this.port.postMessage({ type: "pcm", pcm: chunk, rms }, [chunk.buffer]);
     }
 
@@ -1485,6 +1516,103 @@ class DOMInputIntegration {
 // ============================================================================
 
 
+
+const PERF_BENCHMARK_KEY = "avak:last-benchmark";
+
+function saveLastBenchmark(report) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(PERF_BENCHMARK_KEY, JSON.stringify(report));
+  } catch (_) {}
+}
+
+function loadLastBenchmark() {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(PERF_BENCHMARK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+class PerformanceTracker {
+  constructor(meta = {}) {
+    this.meta = meta;
+    this.startedAt = performance.now();
+    this.decodeStart = 0;
+    this.decodeMs = 0;
+    this.transcribeStart = 0;
+    this.transcribeMs = 0;
+    this.chunkCount = 0;
+    this.totalChunkMs = 0;
+    this.maxChunkMs = 0;
+    this.yieldMsTotal = 0;
+    this.peakHeapMb = this.readHeapMb();
+  }
+
+  readHeapMb() {
+    try {
+      const mem = performance && performance.memory;
+      if (mem && Number.isFinite(mem.usedJSHeapSize)) {
+        return Number((mem.usedJSHeapSize / 1048576).toFixed(1));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  sampleHeap() {
+    const cur = this.readHeapMb();
+    if (cur !== null && (this.peakHeapMb === null || cur > this.peakHeapMb)) {
+      this.peakHeapMb = cur;
+    }
+  }
+
+  startDecode() { this.decodeStart = performance.now(); }
+  endDecode() {
+    if (this.decodeStart) this.decodeMs = Math.round(performance.now() - this.decodeStart);
+    this.sampleHeap();
+  }
+
+  startTranscribe() { this.transcribeStart = performance.now(); }
+  recordChunk(ms, yieldMs = 0) {
+    this.chunkCount++;
+    this.totalChunkMs += ms;
+    if (ms > this.maxChunkMs) this.maxChunkMs = ms;
+    this.yieldMsTotal += yieldMs;
+    if (this.chunkCount % 20 === 0) this.sampleHeap();
+  }
+
+  finish(audioDurationSec) {
+    const now = performance.now();
+    this.transcribeMs = this.transcribeStart ? Math.round(now - this.transcribeStart) : 0;
+    const totalMs = Math.round(now - this.startedAt);
+    this.sampleHeap();
+    const safeDur = Math.max(0.1, Number(audioDurationSec) || 0.1);
+    const rtf = Number(((totalMs / 1000) / safeDur).toFixed(3));
+    const report = {
+      fileName: this.meta.fileName || "audio",
+      processingMode: this.meta.processingMode || "performance",
+      resampler: this.meta.resampler || "native",
+      audioDurationSec: Math.round(safeDur),
+      decodeMs: this.decodeMs,
+      transcribeMs: this.transcribeMs,
+      totalMs,
+      rtf,
+      chunkCount: this.chunkCount,
+      avgChunkMs: this.chunkCount ? Number((this.totalChunkMs / this.chunkCount).toFixed(1)) : 0,
+      maxChunkMs: Math.round(this.maxChunkMs),
+      yieldMsTotal: Math.round(this.yieldMsTotal),
+      peakHeapMb: this.peakHeapMb,
+      savedAt: Date.now(),
+    };
+    saveLastBenchmark(report);
+    return report;
+  }
+}
+
 const FILE_CHECKPOINT_KEY = "avak:last-file-checkpoint";
 
 function saveFileCheckpoint(data) {
@@ -1872,6 +2000,10 @@ class RecognitionManager {
 
     const abort = { cancelled: false };
     this.transcribeAbort = abort;
+    const perf = new PerformanceTracker({
+      fileName: file.name || "audio",
+      processingMode: this.settings?.processingMode || "performance",
+    });
 
     const fa = this.uiLanguage === "fa";
     const ui = getUiText(this.uiLanguage || "fa");
@@ -1914,6 +2046,7 @@ class RecognitionManager {
       if (abort.cancelled) throw new Error("cancelled");
 
       stage = "decoding";
+      perf.startDecode();
       persistCheckpoint("in_progress");
       callbacks?.onStatus?.(fa ? "در حال آماده‌سازی فایل صوتی…" : "Preparing audio file…");
 
@@ -1965,51 +2098,82 @@ class RecognitionManager {
 
       const channelCount = Math.max(1, decoded.numberOfChannels);
       const sliceLength = Math.max(1, endSample - startSample);
-      const rawMono = new Float32Array(sliceLength);
-      if (channelCount === 1) {
-        rawMono.set(decoded.getChannelData(0).subarray(startSample, endSample));
-      } else {
-        const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
-        for (let i = 0; i < sliceLength; i++) {
-          let sample = 0;
-          const srcIdx = startSample + i;
-          for (let ch = 0; ch < channelCount; ch++) sample += channels[ch][srcIdx];
-          rawMono[i] = sample / channelCount;
+      const needsResample = Math.abs(srcRate - TARGET_SAMPLE_RATE) > 1;
+      let monoData = null;
+
+      // روش بهینه: استفاده از OfflineAudioContext برای Resample و میکس مونو با موتور بومی خارج از Main Thread
+      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (OfflineCtx && (needsResample || channelCount > 1)) {
+        try {
+          const targetOutLen = Math.max(1, Math.ceil((sliceLength / srcRate) * TARGET_SAMPLE_RATE));
+          const offlineCtx = new OfflineCtx(1, targetOutLen, TARGET_SAMPLE_RATE);
+          const srcNode = offlineCtx.createBufferSource();
+          srcNode.buffer = decoded;
+          srcNode.connect(offlineCtx.destination);
+          srcNode.start(0, startSample / srcRate, sliceLength / srcRate);
+          const rendered = await offlineCtx.startRendering();
+          monoData = new Float32Array(rendered.getChannelData(0));
+          perf.meta.resampler = "OfflineAudioContext";
+        } catch (_) {
+          monoData = null;
         }
-        channels.length = 0;
       }
 
-      // تبدیل دقیق به 16kHz در صورتی که مرورگر با نرخ دیگری دیکود کرده باشد
-      let monoData = rawMono;
-      if (Math.abs(srcRate - TARGET_SAMPLE_RATE) > 1) {
-        const ratio = srcRate / TARGET_SAMPLE_RATE;
-        const outLen = Math.max(1, Math.floor(sliceLength / ratio));
-        monoData = new Float32Array(outLen);
-        for (let i = 0; i < outLen; i++) {
-          const idx = i * ratio;
-          const idx0 = Math.floor(idx);
-          const idx1 = Math.min(idx0 + 1, sliceLength - 1);
-          const frac = idx - idx0;
-          monoData[i] = rawMono[idx0] * (1 - frac) + rawMono[idx1] * frac;
+      // فال‌بک تک‌پاسه بدون ساخت آرایه واسط rawMono (کاهش مصرف RAM)
+      if (!monoData) {
+        perf.meta.resampler = needsResample ? "single-pass-linear" : "direct-copy";
+        if (!needsResample && channelCount === 1) {
+          monoData = new Float32Array(sliceLength);
+          monoData.set(decoded.getChannelData(0).subarray(startSample, endSample));
+        } else {
+          const ratio = srcRate / TARGET_SAMPLE_RATE;
+          const outLen = Math.max(1, Math.floor(sliceLength / ratio));
+          monoData = new Float32Array(outLen);
+          const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
+          const invCh = 1 / channelCount;
+          if (!needsResample) {
+            for (let i = 0; i < outLen; i++) {
+              const srcIdx = startSample + i;
+              let sum = 0;
+              for (let ch = 0; ch < channelCount; ch++) sum += channels[ch][srcIdx];
+              monoData[i] = sum * invCh;
+            }
+          } else {
+            for (let i = 0; i < outLen; i++) {
+              const idx = i * ratio;
+              const idx0 = startSample + Math.floor(idx);
+              const idx1 = Math.min(idx0 + 1, endSample - 1);
+              const frac = idx - Math.floor(idx);
+              let s0 = 0;
+              let s1 = 0;
+              for (let ch = 0; ch < channelCount; ch++) {
+                s0 += channels[ch][idx0];
+                s1 += channels[ch][idx1];
+              }
+              monoData[i] = (s0 * (1 - frac) + s1 * frac) * invCh;
+            }
+          }
+          channels.length = 0;
         }
       }
+
       const outLength = monoData.length;
 
       // آزادسازی فوری بافر استریو و AudioContext پیش از شروع پردازش
-      if (monoData !== rawMono) {
-        rawMono.fill(0);
-      }
       decoded = null;
       try { await decodeContext.close(); } catch (_) {}
       decodeContext = null;
+      perf.endDecode();
 
       const chunkSize = 8000;
       const SEGMENT_SECONDS = 180; // تقسیم فایل‌های طولانی به بخش‌های ۳ دقیقه‌ای برای جلوگیری از پر شدن رم WASM
       const segmentSamples = SEGMENT_SECONDS * TARGET_SAMPLE_RATE;
       const totalSegments = Math.max(1, Math.ceil(outLength / segmentSamples));
       const totalSeconds = Math.max(1, Math.round(outLength / TARGET_SAMPLE_RATE));
+      const isBalancedMode = (this.settings?.processingMode || "performance") === "balanced";
 
       stage = "transcribing";
+      perf.startTranscribe();
       persistCheckpoint("in_progress");
 
       let chunkIndex = 0;
@@ -2067,7 +2231,16 @@ class RecognitionManager {
 
           const count = Math.min(chunkSize, segEnd - offset);
           const chunk = monoData.slice(offset, offset + count);
+          const t0 = performance.now();
           await this.engine.pushAudioChunkAndWait(chunk, 60000);
+          const chunkMs = performance.now() - t0;
+
+          let yieldMs = 0;
+          if (isBalancedMode && chunkMs > 5) {
+            yieldMs = Math.min(25, Math.round(chunkMs * 0.35));
+            await new Promise((r) => window.setTimeout(r, yieldMs));
+          }
+          perf.recordChunk(chunkMs, yieldMs);
 
           const processedSamples = Math.min(outLength, offset + count);
           const processedSeconds = Math.min(totalSeconds, Math.round(processedSamples / TARGET_SAMPLE_RATE));
@@ -2081,12 +2254,14 @@ class RecognitionManager {
             currentPositionSec: lastPositionSec,
             rangeStartSec: effectiveRangeStartSec,
             rangeEndSec: effectiveRangeEndSec,
+            segmentIndex: segIdx + 1,
+            totalSegments,
           });
           const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
           callbacks?.onTranscriptUpdate?.(combinedCommitted, partialText);
 
-          // ذخیره منظم وضعیت برای بازیابی در صورت کرش ناگهانی برنامه
-          if (++chunkIndex % 6 === 0) {
+          // ذخیره منظم وضعیت هر ۱۵ ثانیه صوت (۳۰ چانک) برای کاهش سربار I/O روی موبایل
+          if (++chunkIndex % 30 === 0) {
             persistCheckpoint("in_progress");
           }
         }
@@ -2130,6 +2305,7 @@ class RecognitionManager {
       const baseName = file.name.replace(/\.[^.]+$/, "");
       const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language);
 
+      perf.finish(totalSeconds);
       clearFileCheckpoint();
 
       callbacks?.onTranscriptUpdate?.(transcript, "");
@@ -2262,6 +2438,7 @@ const DEFAULT_SETTINGS = {
   workEverywhere: true,
   autoShowMicOnFocus: true,
   autoUnloadOnIdleMobile: false,
+  processingMode: "performance",
   idleUnloadMinutes: 2,
   recordMeetingAudio: false,
   audioSaveFolder: "Avak/Audio",
@@ -2273,6 +2450,7 @@ const DEFAULT_SETTINGS = {
   enableFrontmatter: true,
   frontmatterTemplate: DEFAULT_FRONTMATTER_TEMPLATE,
   migratedAvakFolder: true,
+  lastSeenVersion: "",
 };
 
 const UI_TEXT = {
@@ -2374,7 +2552,48 @@ class AvakSettingTab extends PluginSettingTab {
     const t = getUiText(this.plugin.settings.uiLanguage);
     const fa = this.plugin.settings.uiLanguage === "fa";
     containerEl.setAttribute("dir", fa ? "rtl" : "ltr");
-    containerEl.createEl("h2", { text: t.settings });
+    const settingsHeader = containerEl.createDiv({ cls: "vt-settings-header" });
+    const titleGroup = settingsHeader.createDiv({ cls: "vt-settings-title-group" });
+    titleGroup.createEl("h2", { text: t.settings, cls: "vt-settings-title" });
+    if (this.plugin.manifest?.version) {
+      titleGroup.createSpan({
+        text: `v${this.plugin.manifest.version}`,
+        cls: "vt-settings-version",
+        attr: { dir: "ltr" },
+      });
+    }
+
+    const headerActions = settingsHeader.createDiv({ cls: "vt-settings-header-actions" });
+
+    const updatesBtn = headerActions.createEl("button", {
+      type: "button",
+      cls: "vt-header-pill-btn",
+      attr: {
+        title: fa ? "مشاهده تغییرات و آپدیت‌های جدید" : "View What's New & Releases",
+        "aria-label": fa ? "آپدیت‌ها" : "Updates",
+      },
+    });
+    const updatesIcon = updatesBtn.createSpan({ cls: "vt-header-pill-icon" });
+    setIcon(updatesIcon, "sparkles");
+    updatesBtn.createSpan({ text: fa ? "آپدیت‌ها" : "Updates" });
+    updatesBtn.addEventListener("click", () => {
+      this.plugin.openWhatsNewModal({ isAutoPopup: false });
+    });
+
+    const guideUrl = fa ? AVAK_GUIDE_URL_FA : AVAK_GUIDE_URL_EN;
+    const guideBtn = headerActions.createEl("a", {
+      cls: "vt-header-pill-btn",
+      attr: {
+        href: guideUrl,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        title: fa ? "آموزش کامل استفاده از Avak" : "Full Avak User Guide",
+        "aria-label": fa ? "آموزش" : "Guide",
+      },
+    });
+    const guideIcon = guideBtn.createSpan({ cls: "vt-header-pill-icon" });
+    setIcon(guideIcon, "book-open");
+    guideBtn.createSpan({ text: fa ? "آموزش" : "Guide" });
 
     new Setting(containerEl).setName(t.uiLanguage).addDropdown((dropdown) =>
       dropdown.addOption("fa", "فارسی").addOption("en", "English")
@@ -2474,6 +2693,21 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
+    new Setting(containerEl)
+      .setName(fa ? "حالت پردازش فایل صوتی" : "Audio file processing mode")
+      .setDesc(fa
+        ? "Performance: حداکثر سرعت تبدیل. Balanced: مدیریت تطبیقی سرعت برای کاهش فشار پیوسته CPU و حرارت در فایل‌های طولانی."
+        : "Performance: maximum transcription speed. Balanced: adaptive pacing to reduce sustained CPU load and heat on long files.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("performance", fa ? "سریع (Performance)" : "Performance")
+          .addOption("balanced", fa ? "متعادل (Balanced)" : "Balanced")
+          .setValue(this.plugin.settings.processingMode || "performance")
+          .onChange(async (value) => {
+            this.plugin.settings.processingMode = value;
+            await this.plugin.saveSettings();
+          })
+      );
     new Setting(containerEl).setName(t.idleUnload).setDesc(t.idleUnloadDesc).addText((text) =>
       text.setValue(String(this.plugin.settings.idleUnloadMinutes ?? 2)).onChange(async (value) => {
         const parsed = Math.max(0, Math.min(120, parseInt(value || "2", 10) || 0));
@@ -2684,6 +2918,26 @@ class AvakSettingTab extends PluginSettingTab {
           this.display();
         })
       );
+    }
+    const lastBench = loadLastBenchmark();
+    if (lastBench) {
+      containerEl.createEl("h3", { text: fa ? "گزارش عملکرد آخرین تبدیل (Benchmark)" : "Last Transcription Benchmark" });
+      const benchBox = containerEl.createDiv({ cls: "vt-bench-box" });
+      const rows = [
+        [fa ? "فایل" : "File", `${lastBench.fileName} (${formatSecondsClock(lastBench.audioDurationSec)})`],
+        [fa ? "حالت / Resampler" : "Mode / Resampler", `${lastBench.processingMode} · ${lastBench.resampler}`],
+        [fa ? "زمان کل / نسبت RTF" : "Total time / RTF", `${(lastBench.totalMs / 1000).toFixed(2)}s · RTF ${lastBench.rtf}x`],
+        [fa ? "زمان دیکود" : "Decode time", `${lastBench.decodeMs} ms`],
+        [fa ? "میانگین / حداکثر هر چانک" : "Avg / Max chunk", `${lastBench.avgChunkMs} ms / ${lastBench.maxChunkMs} ms (${lastBench.chunkCount} chunks)`],
+      ];
+      if (lastBench.peakHeapMb !== null && lastBench.peakHeapMb !== undefined) {
+        rows.push([fa ? "اوج مصرف JS Heap" : "Peak JS Heap", `${lastBench.peakHeapMb} MB`]);
+      }
+      for (const [k, v] of rows) {
+        const row = benchBox.createDiv({ cls: "vt-bench-row" });
+        row.createSpan({ text: k, cls: "vt-bench-key" });
+        row.createSpan({ text: v, cls: "vt-bench-val", attr: { dir: "ltr" } });
+      }
     }
     renderCreatorSupport(containerEl, this.plugin.settings.uiLanguage || "fa");
   }
@@ -5037,6 +5291,449 @@ function attachAvakToInput(plugin, inputEl, options = {}) {
   };
 }
 
+
+function compareSemver(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function parseChangelogMarkdown(rawMd) {
+  const cleaned = String(rawMd || "")
+    .replace(/^---[\s\S]*?---\s*/, "")
+    .trim();
+  if (!cleaned) return [];
+
+  const lines = cleaned.split(/\r?\n/);
+  const entries = [];
+  let current = null;
+
+  for (const line of lines) {
+    // Match headings like: ## [1.0.8] - 1405/09/16  OR  ## v1.0.8 — 2026-12-07  OR  ## 1.0.8
+    const h2Match = line.match(/^##\s+\[?v?([0-9]+(?:\.[0-9]+)+)\]?(?:\s*[-—–|·]\s*(.+))?$/i);
+    if (h2Match) {
+      if (current) {
+        current.body = current.lines.join("\n").trim();
+        entries.push(current);
+      }
+      current = {
+        version: h2Match[1].trim(),
+        date: (h2Match[2] || "").trim(),
+        lines: [],
+      };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+
+  if (current) {
+    current.body = current.lines.join("\n").trim();
+    entries.push(current);
+  }
+
+  if (!entries.length && cleaned) {
+    entries.push({ version: "", date: "", body: cleaned });
+  }
+  return entries;
+}
+
+function parseChangelogSections(bodyMd) {
+  const lines = String(bodyMd || "").split(/\r?\n/);
+  const sections = [];
+  let current = null;
+  let hasStructured = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || /^---+$/.test(line)) continue;
+
+    const h3 = line.match(/^###\s+(.+)$/);
+    if (h3) {
+      hasStructured = true;
+      current = { title: h3[1].trim(), items: [] };
+      sections.push(current);
+      continue;
+    }
+
+    const bullet = line.match(/^[-*+]\s+(.+)$/);
+    if (bullet) {
+      hasStructured = true;
+      if (!current) {
+        current = { title: "", items: [] };
+        sections.push(current);
+      }
+      const content = bullet[1].trim();
+      const boldSplit = content.match(/^\*\*(.+?)\*\*\s*[:：]?\s*(.*)$/);
+      if (boldSplit) {
+        current.items.push({
+          title: boldSplit[1].replace(/[:：]+$/, "").trim(),
+          desc: boldSplit[2].trim(),
+        });
+      } else {
+        current.items.push({ title: "", desc: content });
+      }
+    } else if (current && current.items.length > 0) {
+      const last = current.items[current.items.length - 1];
+      last.desc = last.desc ? `${last.desc} ${line}` : line;
+    }
+  }
+
+  return hasStructured && sections.some((s) => s.items.length > 0) ? sections : null;
+}
+
+function classifyChangelogSection(title) {
+  const t = String(title || "").toLowerCase();
+  if (/جدید|امکانات|new|feature|✨/.test(t)) return { type: "feature", icon: "sparkles" };
+  if (/سرعت|بهینه|عملکرد|perf|speed|optim|⚡/.test(t)) return { type: "perf", icon: "zap" };
+  if (/اصلاح|باگ|رفع|fix|bug|🛠/.test(t)) return { type: "fix", icon: "wrench" };
+  return { type: "general", icon: "check-circle" };
+}
+
+function appendFormattedInlineText(el, text) {
+  const str = String(text || "");
+  const parts = str.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      el.createEl("code", { text: part.slice(1, -1), cls: "vt-wn-inline-code", attr: { dir: "ltr" } });
+    } else if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      el.createEl("strong", { text: part.slice(2, -2) });
+    } else {
+      el.appendText(part);
+    }
+  }
+}
+
+async function fetchAvakChangelog(uiLanguage = "fa", forceRefresh = false) {
+  const isFa = uiLanguage === "fa";
+  const primaryUrl = isFa ? AVAK_CHANGELOG_RAW_FA : AVAK_CHANGELOG_RAW_EN;
+  const fallbackUrl = isFa ? AVAK_CHANGELOG_RAW_EN : AVAK_CHANGELOG_RAW_FA;
+  const cacheBust = forceRefresh ? `?t=${Date.now()}` : "";
+
+  const fetchText = async (url) => {
+    if (typeof requestUrl === "function") {
+      const res = await requestUrl({ url: url + cacheBust, method: "GET", throw: false });
+      if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+      return res.text;
+    }
+    const res = await fetch(url + cacheBust);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  };
+
+  let markdown = "";
+  try {
+    markdown = await fetchText(primaryUrl);
+  } catch (_) {
+    markdown = await fetchText(fallbackUrl);
+  }
+  return parseChangelogMarkdown(markdown);
+}
+
+class AvakWhatsNewModal extends Modal {
+  constructor(app, plugin, options = {}) {
+    super(app);
+    this.plugin = plugin;
+    this.options = options;
+    this.uiLanguage = plugin.settings?.uiLanguage || "fa";
+    this.fa = this.uiLanguage === "fa";
+    this.renderComponent = null;
+    this.entries = [];
+    this.selectedIndex = 0;
+  }
+
+  onOpen() {
+    const fa = this.fa;
+    const { contentEl, modalEl } = this;
+
+    // تنظیم مستقیم پوسته اصلی مودال ابسیدین برای حذف اسکرول دوتایی و نمایش عریض و حرفه‌ای
+    modalEl.addClass("vt-wn-shell");
+    modalEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    contentEl.empty();
+    contentEl.addClass("vt-wn-container");
+    contentEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    this.renderComponent = new Component();
+    this.renderComponent.load();
+
+    const currentVer = this.plugin.manifest?.version || "";
+    const isFreshInstall = Boolean(this.options.isFreshInstall);
+    const isAutoPopup = Boolean(this.options.isAutoPopup);
+
+    // هدر مدرن و مینیمال
+    const header = contentEl.createDiv({ cls: "vt-wn-header" });
+    const headerLeft = header.createDiv({ cls: "vt-wn-header-left" });
+    const logoBadge = headerLeft.createDiv({ cls: "vt-wn-logo-badge" });
+    setIcon(logoBadge, "sparkles");
+
+    const titleWrap = headerLeft.createDiv({ cls: "vt-wn-title-wrap" });
+    const heading = isAutoPopup
+      ? (isFreshInstall
+          ? (fa ? "به افزونه آواک خوش آمدید" : "Welcome to Avak")
+          : (fa ? `آواک به نسخه ${currentVer} به‌روزرسانی شد` : `Avak updated to v${currentVer}`))
+      : (fa ? "تازه‌ها و تاریخچه تغییرات آواک" : "What's New in Avak");
+    titleWrap.createEl("div", { text: heading, cls: "vt-wn-title" });
+    titleWrap.createEl("div", {
+      text: fa
+        ? "تایپ صوتی و تبدیل فایل‌های صوتی به متن ۱۰۰٪ آفلاین"
+        : "100% offline live dictation & audio transcription",
+      cls: "vt-wn-subtitle",
+    });
+
+    const headerRight = header.createDiv({ cls: "vt-wn-header-right" });
+    const refreshBtn = headerRight.createEl("button", {
+      type: "button",
+      cls: "vt-wn-icon-btn",
+      attr: { title: fa ? "بروزرسانی از گیت‌هاب" : "Refresh from GitHub", "aria-label": fa ? "بروزرسانی" : "Refresh" },
+    });
+    setIcon(refreshBtn, "refresh-cw");
+    refreshBtn.addEventListener("click", () => this.loadChangelog(true));
+
+    // بنر اطلاع‌رسانی در صورت وجود نسخه جدیدتر
+    this.updateNoticeEl = contentEl.createDiv({ cls: "vt-wn-update-banner" });
+    this.updateNoticeEl.hide();
+
+    // نوار انتخاب نسخه (تب‌های مینیمال)
+    this.tabsEl = contentEl.createDiv({ cls: "vt-wn-tabs" });
+    this.tabsEl.hide();
+
+    // بدنه اصلی محتوا (تنها ناحیه اسکرول‌پذیر در صورت طولانی بودن متن)
+    this.bodyEl = contentEl.createDiv({ cls: "vt-wn-body" });
+
+    // فوتر تمیز
+    const footer = contentEl.createDiv({ cls: "vt-wn-footer" });
+    const linksGroup = footer.createDiv({ cls: "vt-wn-links" });
+
+    const guideLink = linksGroup.createEl("a", {
+      cls: "vt-wn-footer-link",
+      attr: {
+        href: fa ? AVAK_GUIDE_URL_FA : AVAK_GUIDE_URL_EN,
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+    });
+    const guideIcon = guideLink.createSpan({ cls: "vt-wn-link-icon" });
+    setIcon(guideIcon, "book-open");
+    guideLink.createSpan({ text: fa ? "آموزش کامل" : "User Guide" });
+
+    const relLink = linksGroup.createEl("a", {
+      cls: "vt-wn-footer-link",
+      attr: {
+        href: AVAK_RELEASES_PAGE_URL,
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+    });
+    const relIcon = relLink.createSpan({ cls: "vt-wn-link-icon" });
+    setIcon(relIcon, "external-link");
+    relLink.createSpan({ text: fa ? "صفحه ریلیزها" : "Releases" });
+
+    const closeBtn = footer.createEl("button", {
+      type: "button",
+      text: fa ? "متوجه شدم" : "Got it",
+      cls: "mod-cta vt-wn-close-btn",
+    });
+    closeBtn.addEventListener("click", () => this.close());
+
+    this.loadChangelog(false);
+  }
+
+  async loadChangelog(forceRefresh = false) {
+    const fa = this.fa;
+    const currentVer = this.plugin.manifest?.version || "";
+    const cacheKey = `changelog:${this.uiLanguage}`;
+    this.bodyEl.empty();
+    this.tabsEl.empty();
+    this.tabsEl.hide();
+    this.updateNoticeEl.hide();
+
+    const loadingEl = this.bodyEl.createDiv({ cls: "vt-wn-state" });
+    const spinner = loadingEl.createSpan({ cls: "vt-whatsnew-spinner" });
+    setIcon(spinner, "loader");
+    loadingEl.createSpan({ text: fa ? "در حال دریافت لیست تغییرات…" : "Loading changelog…" });
+
+    try {
+      let entries = !forceRefresh && this.plugin._changelogCache?.[cacheKey]
+        ? this.plugin._changelogCache[cacheKey]
+        : null;
+      if (!entries) {
+        entries = await fetchAvakChangelog(this.uiLanguage, forceRefresh);
+        if (!this.plugin._changelogCache) this.plugin._changelogCache = {};
+        this.plugin._changelogCache[cacheKey] = entries;
+      }
+
+      this.entries = entries;
+      this.selectedIndex = 0;
+
+      if (!entries.length) {
+        this.bodyEl.empty();
+        this.bodyEl.createDiv({
+          cls: "vt-wn-state",
+          text: fa ? "اطلاعاتی در فایل تغییرات یافت نشد." : "No changelog entries found.",
+        });
+        return;
+      }
+
+      const latestVer = entries[0]?.version || "";
+      if (currentVer && latestVer && compareSemver(latestVer, currentVer) > 0) {
+        this.updateNoticeEl.empty();
+        this.updateNoticeEl.createSpan({
+          text: fa
+            ? `نسخه جدیدتر (v${latestVer}) در گیت‌هاب منتشر شده است.`
+            : `A newer version (v${latestVer}) is available on GitHub.`,
+        });
+        this.updateNoticeEl.createEl("a", {
+          text: fa ? "دریافت آپدیت ↗" : "Download ↗",
+          cls: "vt-wn-update-link",
+          attr: {
+            href: AVAK_RELEASES_PAGE_URL,
+            target: "_blank",
+            rel: "noopener noreferrer",
+          },
+        });
+        this.updateNoticeEl.show();
+      }
+
+      this.renderVersionTabs();
+      await this.renderSelectedEntry();
+    } catch (_) {
+      this.bodyEl.empty();
+      const errWrap = this.bodyEl.createDiv({ cls: "vt-wn-state is-error" });
+      errWrap.createDiv({
+        text: fa
+          ? "فایل تغییرات از گیت‌هاب بارگذاری نشد. اتصال اینترنت را بررسی کنید."
+          : "Could not load changelog from GitHub. Please check your internet connection.",
+      });
+      const retryBtn = errWrap.createEl("button", {
+        type: "button",
+        text: fa ? "تلاش مجدد" : "Retry",
+        cls: "vt-mini-btn",
+      });
+      retryBtn.addEventListener("click", () => this.loadChangelog(true));
+    }
+  }
+
+  renderVersionTabs() {
+    const fa = this.fa;
+    const currentVer = this.plugin.manifest?.version || "";
+    this.tabsEl.empty();
+
+    if (this.entries.length <= 1) {
+      this.tabsEl.hide();
+      return;
+    }
+
+    this.entries.forEach((item, idx) => {
+      const btn = this.tabsEl.createEl("button", {
+        type: "button",
+        cls: "vt-wn-tab" + (idx === this.selectedIndex ? " is-active" : ""),
+      });
+      btn.createSpan({
+        text: item.version ? `v${item.version}` : (fa ? "تغییرات" : "Changelog"),
+        cls: "vt-wn-tab-ver",
+        attr: { dir: "ltr" },
+      });
+      if (idx === 0) {
+        btn.createSpan({ text: fa ? "جدید" : "New", cls: "vt-wn-tab-dot" });
+      } else if (currentVer && item.version && compareSemver(item.version, currentVer) === 0) {
+        btn.createSpan({ text: fa ? "فعلی" : "Current", cls: "vt-wn-tab-dot is-current" });
+      }
+      btn.addEventListener("click", () => {
+        if (this.selectedIndex === idx) return;
+        this.selectedIndex = idx;
+        this.renderVersionTabs();
+        this.renderSelectedEntry();
+      });
+    });
+
+    this.tabsEl.show();
+  }
+
+  async renderSelectedEntry() {
+    const fa = this.fa;
+    const currentVer = this.plugin.manifest?.version || "";
+    const item = this.entries[this.selectedIndex];
+    this.bodyEl.empty();
+    if (!item) return;
+
+    const isLatest = this.selectedIndex === 0;
+    const isInstalled = Boolean(currentVer && item.version && compareSemver(item.version, currentVer) === 0);
+
+    // نوار متادیتای نسخه انتخاب‌شده
+    const metaBar = this.bodyEl.createDiv({ cls: "vt-wn-meta-bar" });
+    const metaLeft = metaBar.createDiv({ cls: "vt-wn-meta-left" });
+    if (item.version) {
+      metaLeft.createSpan({ text: `v${item.version}`, cls: "vt-wn-meta-ver", attr: { dir: "ltr" } });
+    }
+    if (isLatest) {
+      metaLeft.createSpan({ text: fa ? "جدیدترین نسخه" : "Latest Release", cls: "vt-release-pill is-latest" });
+    }
+    if (isInstalled) {
+      metaLeft.createSpan({ text: fa ? "نصب‌شده" : "Installed", cls: "vt-release-pill is-installed" });
+    }
+    if (item.date) {
+      metaBar.createSpan({ text: item.date, cls: "vt-wn-meta-date" });
+    }
+
+    // رندر ساختاریافته و شکیل بخش‌ها
+    const sections = parseChangelogSections(item.body);
+    if (sections) {
+      const grid = this.bodyEl.createDiv({ cls: "vt-wn-sections" });
+      for (const sec of sections) {
+        const { type, icon } = classifyChangelogSection(sec.title);
+        const card = grid.createDiv({ cls: `vt-wn-sec-card is-${type}` });
+
+        if (sec.title) {
+          const cleanTitle = sec.title.replace(/^[✨⚡🛠🚀🐛🔧]+\s*/, "").trim();
+          const secHead = card.createDiv({ cls: "vt-wn-sec-head" });
+          const iconEl = secHead.createSpan({ cls: "vt-wn-sec-icon" });
+          setIcon(iconEl, icon);
+          secHead.createSpan({ text: cleanTitle, cls: "vt-wn-sec-title" });
+        }
+
+        const list = card.createDiv({ cls: "vt-wn-sec-list" });
+        for (const row of sec.items) {
+          const itemEl = list.createDiv({ cls: "vt-wn-item" });
+          itemEl.createSpan({ cls: "vt-wn-item-bullet" });
+          const textWrap = itemEl.createDiv({ cls: "vt-wn-item-text" });
+          if (row.title) {
+            textWrap.createSpan({ text: row.title, cls: "vt-wn-item-title" });
+            if (row.desc) {
+              const descEl = textWrap.createDiv({ cls: "vt-wn-item-desc" });
+              appendFormattedInlineText(descEl, row.desc);
+            }
+          } else {
+            const descEl = textWrap.createDiv({ cls: "vt-wn-item-desc" });
+            appendFormattedInlineText(descEl, row.desc);
+          }
+        }
+      }
+    } else if (item.body) {
+      const fallbackWrap = this.bodyEl.createDiv({ cls: "vt-wn-markdown-fallback markdown-rendered" });
+      if (MarkdownRenderer && typeof MarkdownRenderer.render === "function") {
+        await MarkdownRenderer.render(this.app, item.body, fallbackWrap, "", this.renderComponent);
+      } else {
+        fallbackWrap.createEl("pre", { text: item.body });
+      }
+    }
+  }
+
+  onClose() {
+    this.modalEl.removeClass("vt-wn-shell");
+    if (this.renderComponent) {
+      this.renderComponent.unload();
+      this.renderComponent = null;
+    }
+    this.contentEl.empty();
+  }
+}
+
 // ============================================================================
 // 8. Plugin Entry Point
 // ============================================================================
@@ -5096,7 +5793,36 @@ class AvakPlugin extends Plugin {
       callback: () => this.openFileTranscriber(),
     });
 
+    this.addCommand({
+      id: "show-avak-whats-new",
+      name: this.settings.uiLanguage === "fa" ? "مشاهده تازه‌ها و آپدیت‌های Avak" : "Show Avak What's New & Updates",
+      callback: () => this.openWhatsNewModal({ isAutoPopup: false }),
+    });
+
     this.addSettingTab(new AvakSettingTab(this.app, this));
+
+    this.app.workspace.onLayoutReady(() => {
+      this.checkAndShowWhatsNewOnUpdate();
+    });
+  }
+
+  async checkAndShowWhatsNewOnUpdate() {
+    const currentVersion = this.manifest?.version || "";
+    if (!currentVersion) return;
+    const lastSeen = this.settings?.lastSeenVersion || "";
+    if (lastSeen === currentVersion) return;
+
+    const isFreshInstall = !lastSeen;
+    this.settings.lastSeenVersion = currentVersion;
+    await this.saveSettings();
+
+    window.setTimeout(() => {
+      this.openWhatsNewModal({ isAutoPopup: true, isFreshInstall });
+    }, 900);
+  }
+
+  openWhatsNewModal(options = {}) {
+    new AvakWhatsNewModal(this.app, this, options).open();
   }
 
   syncRecognitionConfig() {
@@ -5450,9 +6176,12 @@ class AvakPlugin extends Plugin {
           fill.style.width = `${progress.percent}%`;
           const curClock = formatSecondsClock(progress.currentPositionSec ?? progress.processedSeconds);
           const endClock = formatSecondsClock(progress.rangeEndSec ?? progress.totalSeconds);
+          const segPrefix = progress.totalSegments > 1
+            ? (fa ? `بخش ${progress.segmentIndex}/${progress.totalSegments} · ` : `Part ${progress.segmentIndex}/${progress.totalSegments} · `)
+            : "";
           statusEl.textContent = fa
-            ? `تبدیل تا ${curClock} از ${endClock} (${progress.percent}٪)`
-            : `${curClock} / ${endClock} (${progress.percent}%)`;
+            ? `${segPrefix}${curClock} از ${endClock} (${progress.percent}٪)`
+            : `${segPrefix}${curClock} / ${endClock} (${progress.percent}%)`;
         },
         onTranscriptUpdate: () => {},
         onError: (msg, crashInfo) => {
