@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.0.6)
+ * Avak for Obsidian (v1.0.2)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -257,7 +257,7 @@ function getDateTokens(app, date = new Date(), options = {}) {
   }
 
   const jalaliDateRaw = `${jy}-${pad(jm)}-${pad(jd)}`;
-  const useJalali = options.calendarType === "jalali";
+  const useJalali = options.calendarType !== "gregorian";
   const activeDateRaw = useJalali ? jalaliDateRaw : gregorianDate;
 
   const formatNum = (val) => {
@@ -316,7 +316,7 @@ function buildFrontmatterBlock(app, settings, meta = {}) {
   if (!template) return "";
 
   const tokens = getDateTokens(app, meta.date || new Date(), {
-    calendarType: settings?.calendarType || "gregorian",
+    calendarType: settings?.calendarType || "jalali",
     usePersianNumbers: Boolean(settings?.usePersianNumbers),
     hijriBasis: settings?.hijriBasis || "iran",
   });
@@ -891,6 +891,9 @@ class TinyAsrEngine {
     this.pendingReject = null;
     this.pendingTimer = null;
     this.loadedModelKey = null;
+    this.isLivePushing = false;
+    this.liveQueue = [];
+    this.liveQueuedSamples = 0;
   }
 
   get state() {
@@ -920,7 +923,12 @@ class TinyAsrEngine {
         this._state = "ready";
         this.resolvePending();
       } else if (data.type === "pushed") {
-        this.resolvePending();
+        if (this.pendingResolve) {
+          this.resolvePending();
+        } else {
+          this.isLivePushing = false;
+          this.flushLiveQueue();
+        }
       } else if (data.type === "event" && data.event) {
         for (const listener of this.listeners) listener(data.event);
       } else if (data.type === "error") {
@@ -952,17 +960,56 @@ class TinyAsrEngine {
     this.loadedModelKey = modelKey;
   }
 
+  clearLiveQueue() {
+    this.liveQueue.length = 0;
+    this.liveQueuedSamples = 0;
+    this.isLivePushing = false;
+  }
+
   async startStream(language) {
     if (this._state !== "ready") throw new Error("TinyASR engine is not loaded.");
+    this.clearLiveQueue();
     const langParam = language === "en-fa" ? "fa,en" : language;
     await this.sendAndWait({ type: "start", lang: langParam });
   }
 
   pushAudioChunk(pcm16kMono) {
     if (this._state !== "listening" || !this.worker) return;
-    this.worker.postMessage({ type: "push", pcm: pcm16kMono }, [pcm16kMono.buffer]);
+    // Cap queued live audio to 1.2s so slow mobile CPUs don't build up latency
+    const MAX_QUEUED_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 1.2);
+    if (this.liveQueuedSamples + pcm16kMono.length > MAX_QUEUED_SAMPLES) {
+      while (this.liveQueue.length > 0 && this.liveQueuedSamples + pcm16kMono.length > MAX_QUEUED_SAMPLES) {
+        const dropped = this.liveQueue.shift();
+        this.liveQueuedSamples -= dropped.length;
+      }
+    }
+    this.liveQueue.push(pcm16kMono);
+    this.liveQueuedSamples += pcm16kMono.length;
+    if (!this.isLivePushing) {
+      this.flushLiveQueue();
+    }
   }
-async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
+
+  flushLiveQueue() {
+    if (this._state !== "listening" || !this.worker || this.isLivePushing || this.liveQueue.length === 0) return;
+    let merged;
+    if (this.liveQueue.length === 1) {
+      merged = this.liveQueue.shift();
+    } else {
+      merged = new Float32Array(this.liveQueuedSamples);
+      let offset = 0;
+      for (const part of this.liveQueue) {
+        merged.set(part, offset);
+        offset += part.length;
+      }
+      this.liveQueue.length = 0;
+    }
+    this.liveQueuedSamples = 0;
+    this.isLivePushing = true;
+    this.worker.postMessage({ type: "push", pcm: merged, ack: true }, [merged.buffer]);
+  }
+
+  async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
     if (this._state !== "listening" || !this.worker) return;
     await this.sendAndWait(
       { type: "push", pcm: pcm16kMono, ack: true },
@@ -970,7 +1017,9 @@ async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
       timeoutMs
     );
   }
-  async stopStream(timeoutMs = 5000) {
+
+  async stopStream(timeoutMs = 2500) {
+    this.clearLiveQueue();
     if (!this.worker) {
       this._state = "unloaded";
       return;
@@ -993,6 +1042,7 @@ async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
   }
 
   async dispose() {
+    this.clearLiveQueue();
     this.clearPendingTimer();
     this.rejectPending(new Error("Engine disposed"));
     if (this.worker) {
@@ -1434,6 +1484,40 @@ class DOMInputIntegration {
 // 5. RecognitionManager (Disk-backed Transcripts + Low RAM Footprint)
 // ============================================================================
 
+
+const FILE_CHECKPOINT_KEY = "avak:last-file-checkpoint";
+
+function saveFileCheckpoint(data) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const payload = { ...data };
+    if (typeof payload.transcript === "string" && payload.transcript.length > 180000) {
+      payload.transcript = payload.transcript.slice(-180000);
+      payload.transcriptTruncated = true;
+    }
+    localStorage.setItem(FILE_CHECKPOINT_KEY, JSON.stringify(payload));
+  } catch (_) {}
+}
+
+function loadFileCheckpoint() {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(FILE_CHECKPOINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearFileCheckpoint() {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(FILE_CHECKPOINT_KEY);
+  } catch (_) {}
+}
+
 class RecognitionManager {
   constructor(engine, modelManager, app = null) {
     this.app = app;
@@ -1452,7 +1536,7 @@ class RecognitionManager {
     this.uiLanguage = "fa";
     this.activeLanguage = "fa";
     this.settings = null;
-    this.autoUnloadOnIdleMobile = true;
+    this.autoUnloadOnIdleMobile = false;
     this.idleDisposeMinutes = 2;
     this.committedChunks = [];
     this.currentPartial = "";
@@ -1522,7 +1606,7 @@ class RecognitionManager {
 
     const now = new Date();
     const tokens = getDateTokens(this.app, now, {
-      calendarType: this.settings?.calendarType || "gregorian",
+      calendarType: this.settings?.calendarType || "jalali",
       usePersianNumbers: false,
       hijriBasis: this.settings?.hijriBasis || "iran",
     });
@@ -1688,7 +1772,7 @@ class RecognitionManager {
     chunksToSave.length = 0;
 
     const tokens = getDateTokens(this.app, new Date(), {
-      calendarType: this.settings?.calendarType || "gregorian",
+      calendarType: this.settings?.calendarType || "jalali",
       usePersianNumbers: false,
       hijriBasis: this.settings?.hijriBasis || "iran",
     });
@@ -1731,7 +1815,7 @@ class RecognitionManager {
 
       if (this.engine.state === "listening") {
         this.callbacks?.onStatus?.(ui.finalizing);
-        await this.engine.stopStream(4000);
+        await this.engine.stopStream(2500);
       }
 
       if (this.unsubscribeEngine) {
@@ -1789,40 +1873,49 @@ class RecognitionManager {
     const abort = { cancelled: false };
     this.transcribeAbort = abort;
 
+    const fa = this.uiLanguage === "fa";
     const ui = getUiText(this.uiLanguage || "fa");
     let decodeContext = null;
     let streamStarted = false;
 
+    let transcriptSoFar = "";
+    let currentSegCommitted = "";
+    let partialText = "";
+    let stage = "loading";
+    let fileDurationSec = 0;
+    let effectiveRangeStartSec = (range && Number.isFinite(range.start)) ? Math.max(0, Math.floor(range.start)) : 0;
+    let effectiveRangeEndSec = (range && Number.isFinite(range.end) && range.end !== Infinity) ? Math.max(0, Math.floor(range.end)) : 0;
+    let lastPositionSec = effectiveRangeStartSec;
+    let lastPercent = 0;
+
+    const persistCheckpoint = (status, extra = {}) => {
+      const combined = stripFeedTrailingPeriods([transcriptSoFar, currentSegCommitted, partialText].filter(Boolean).join(" ").trim());
+      saveFileCheckpoint({
+        status,
+        stage,
+        fileName: file.name || "audio",
+        fileSize: file.size || 0,
+        fileDuration: fileDurationSec,
+        rangeStart: effectiveRangeStartSec,
+        rangeEnd: effectiveRangeEndSec,
+        lastPositionSec,
+        percent: lastPercent,
+        language,
+        transcript: combined,
+        savedAt: Date.now(),
+        ...extra,
+      });
+    };
+
     try {
+      persistCheckpoint("in_progress");
+
       await this.ensureEngineReady(language, callbacks);
       if (abort.cancelled) throw new Error("cancelled");
 
-      await this.engine.startStream(language);
-      streamStarted = true;
-
-      let transcriptSoFar = "";
-      let partialText = "";
-      let commitCount = 0;
-      let partialCount = 0;
-
-      this.unsubscribeEngine = this.engine.onResult((event) => {
-        if (event.type === "partial") {
-          partialText = event.text;
-          if (++partialCount % 25 === 0) callbacks?.onTranscriptUpdate?.(transcriptSoFar, partialText);
-        } else if (event.type === "commit") {
-          if (event.text) transcriptSoFar = transcriptSoFar ? `${transcriptSoFar} ${event.text}` : event.text;
-          partialText = "";
-          if (++commitCount % 4 === 0) callbacks?.onTranscriptUpdate?.(transcriptSoFar, "");
-        } else if (event.type === "replace") {
-          transcriptSoFar = event.text || "";
-          partialText = "";
-          callbacks?.onTranscriptUpdate?.(transcriptSoFar, "");
-        } else if (event.type === "error") {
-          callbacks?.onError?.(event.errorMessage || "TinyASR error.");
-        }
-      });
-
-      callbacks?.onStatus?.(this.uiLanguage === "fa" ? "در حال آماده‌سازی فایل صوتی…" : "Preparing audio file…");
+      stage = "decoding";
+      persistCheckpoint("in_progress");
+      callbacks?.onStatus?.(fa ? "در حال آماده‌سازی فایل صوتی…" : "Preparing audio file…");
 
       let bytes = await file.arrayBuffer();
       if (abort.cancelled) { bytes = null; throw new Error("cancelled"); }
@@ -1834,7 +1927,7 @@ class RecognitionManager {
         decoded = await decodeContext.decodeAudioData(bytes);
       } catch (_) {
         bytes = null;
-        throw new Error(this.uiLanguage === "fa"
+        throw new Error(fa
           ? "فرمت فایل پشتیبانی نمی‌شود یا فایل صوتی خراب است. از WAV، MP3، M4A، AAC، OGG یا WebM استفاده کن."
           : "Unsupported or damaged audio file. Try WAV, MP3, M4A, AAC, OGG, or WebM.");
       }
@@ -1842,74 +1935,205 @@ class RecognitionManager {
 
       if (abort.cancelled) { decoded = null; throw new Error("cancelled"); }
 
+      const srcRate = decoded.sampleRate || TARGET_SAMPLE_RATE;
+      fileDurationSec = Math.max(1, Math.floor(decoded.duration || (decoded.length / srcRate)));
       let startSample = 0;
       let endSample = decoded.length;
-      if (range && Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start) {
-        startSample = Math.max(0, Math.min(decoded.length, Math.floor(range.start * TARGET_SAMPLE_RATE)));
-        endSample = Math.max(startSample + 1, Math.min(decoded.length, Math.floor(range.end * TARGET_SAMPLE_RATE)));
+      effectiveRangeStartSec = 0;
+      effectiveRangeEndSec = fileDurationSec;
+
+      if (range && Number.isFinite(range.start)) {
+        const rangeStartSec = Math.max(0, range.start);
+        const rangeEndSec = (Number.isFinite(range.end) && range.end !== Infinity)
+          ? Math.min(decoded.duration, range.end)
+          : decoded.duration;
+        if (rangeStartSec >= decoded.duration) {
+          throw new Error(
+            fa
+              ? "زمان شروع بازه از طول فایل صوتی بیشتر است."
+              : "Range start time exceeds the audio file duration."
+          );
+        }
+        if (rangeEndSec > rangeStartSec) {
+          startSample = Math.max(0, Math.min(decoded.length - 1, Math.floor(rangeStartSec * srcRate)));
+          endSample = Math.max(startSample + 1, Math.min(decoded.length, Math.floor(rangeEndSec * srcRate)));
+          effectiveRangeStartSec = Math.floor(rangeStartSec);
+          effectiveRangeEndSec = Math.max(effectiveRangeStartSec + 1, Math.floor(rangeEndSec));
+        }
       }
+      lastPositionSec = effectiveRangeStartSec;
 
       const channelCount = Math.max(1, decoded.numberOfChannels);
-      const outLength = Math.max(1, endSample - startSample);
-      const monoData = new Float32Array(outLength);
+      const sliceLength = Math.max(1, endSample - startSample);
+      const rawMono = new Float32Array(sliceLength);
       if (channelCount === 1) {
-        monoData.set(decoded.getChannelData(0).subarray(startSample, endSample));
+        rawMono.set(decoded.getChannelData(0).subarray(startSample, endSample));
       } else {
         const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
-        for (let i = 0; i < outLength; i++) {
+        for (let i = 0; i < sliceLength; i++) {
           let sample = 0;
           const srcIdx = startSample + i;
           for (let ch = 0; ch < channelCount; ch++) sample += channels[ch][srcIdx];
-          monoData[i] = sample / channelCount;
+          rawMono[i] = sample / channelCount;
         }
         channels.length = 0;
       }
 
+      // تبدیل دقیق به 16kHz در صورتی که مرورگر با نرخ دیگری دیکود کرده باشد
+      let monoData = rawMono;
+      if (Math.abs(srcRate - TARGET_SAMPLE_RATE) > 1) {
+        const ratio = srcRate / TARGET_SAMPLE_RATE;
+        const outLen = Math.max(1, Math.floor(sliceLength / ratio));
+        monoData = new Float32Array(outLen);
+        for (let i = 0; i < outLen; i++) {
+          const idx = i * ratio;
+          const idx0 = Math.floor(idx);
+          const idx1 = Math.min(idx0 + 1, sliceLength - 1);
+          const frac = idx - idx0;
+          monoData[i] = rawMono[idx0] * (1 - frac) + rawMono[idx1] * frac;
+        }
+      }
+      const outLength = monoData.length;
+
       // آزادسازی فوری بافر استریو و AudioContext پیش از شروع پردازش
+      if (monoData !== rawMono) {
+        rawMono.fill(0);
+      }
       decoded = null;
       try { await decodeContext.close(); } catch (_) {}
       decodeContext = null;
 
       const chunkSize = 8000;
+      const SEGMENT_SECONDS = 180; // تقسیم فایل‌های طولانی به بخش‌های ۳ دقیقه‌ای برای جلوگیری از پر شدن رم WASM
+      const segmentSamples = SEGMENT_SECONDS * TARGET_SAMPLE_RATE;
+      const totalSegments = Math.max(1, Math.ceil(outLength / segmentSamples));
       const totalSeconds = Math.max(1, Math.round(outLength / TARGET_SAMPLE_RATE));
 
-      callbacks?.onStatus?.(this.uiLanguage === "fa" ? "در حال تبدیل فایل به متن…" : "Transcribing audio file…");
+      stage = "transcribing";
+      persistCheckpoint("in_progress");
 
-      for (let offset = 0; offset < outLength; offset += chunkSize) {
-        if (abort.cancelled || this.engine.state !== "listening") {
-          throw new Error("cancelled");
+      let chunkIndex = 0;
+
+      for (let segIdx = 0; segIdx < totalSegments; segIdx++) {
+        if (abort.cancelled) throw new Error("cancelled");
+
+        const segStart = segIdx * segmentSamples;
+        const segEnd = Math.min(outLength, segStart + segmentSamples);
+
+        callbacks?.onStatus?.(
+          totalSegments > 1
+            ? (fa
+                ? `در حال تبدیل بخش ${segIdx + 1} از ${totalSegments}…`
+                : `Transcribing part ${segIdx + 1} of ${totalSegments}…`)
+            : (fa ? "در حال تبدیل فایل به متن…" : "Transcribing audio file…")
+        );
+
+        currentSegCommitted = "";
+        partialText = "";
+        let segCommitCount = 0;
+        let segPartialCount = 0;
+
+        await this.engine.startStream(language);
+        streamStarted = true;
+
+        this.unsubscribeEngine = this.engine.onResult((event) => {
+          if (event.type === "partial") {
+            partialText = event.text;
+            if (++segPartialCount % 25 === 0) {
+              const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
+              callbacks?.onTranscriptUpdate?.(combinedCommitted, partialText);
+            }
+          } else if (event.type === "commit") {
+            if (event.text) currentSegCommitted = currentSegCommitted ? `${currentSegCommitted} ${event.text}` : event.text;
+            partialText = "";
+            if (++segCommitCount % 4 === 0) {
+              const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
+              callbacks?.onTranscriptUpdate?.(combinedCommitted, "");
+            }
+          } else if (event.type === "replace") {
+            currentSegCommitted = event.text || "";
+            partialText = "";
+            const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
+            callbacks?.onTranscriptUpdate?.(combinedCommitted, "");
+          } else if (event.type === "error") {
+            callbacks?.onError?.(event.errorMessage || "TinyASR error.");
+          }
+        });
+
+        for (let offset = segStart; offset < segEnd; offset += chunkSize) {
+          if (abort.cancelled || this.engine.state !== "listening") {
+            throw new Error("cancelled");
+          }
+
+          const count = Math.min(chunkSize, segEnd - offset);
+          const chunk = monoData.slice(offset, offset + count);
+          await this.engine.pushAudioChunkAndWait(chunk, 60000);
+
+          const processedSamples = Math.min(outLength, offset + count);
+          const processedSeconds = Math.min(totalSeconds, Math.round(processedSamples / TARGET_SAMPLE_RATE));
+          lastPercent = Math.min(100, Math.round((processedSamples / outLength) * 100));
+          lastPositionSec = Math.min(effectiveRangeEndSec, effectiveRangeStartSec + processedSeconds);
+
+          callbacks?.onFileProgress?.({
+            percent: lastPercent,
+            processedSeconds,
+            totalSeconds,
+            currentPositionSec: lastPositionSec,
+            rangeStartSec: effectiveRangeStartSec,
+            rangeEndSec: effectiveRangeEndSec,
+          });
+          const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
+          callbacks?.onTranscriptUpdate?.(combinedCommitted, partialText);
+
+          // ذخیره منظم وضعیت برای بازیابی در صورت کرش ناگهانی برنامه
+          if (++chunkIndex % 6 === 0) {
+            persistCheckpoint("in_progress");
+          }
         }
 
-        const count = Math.min(chunkSize, outLength - offset);
-        const chunk = monoData.slice(offset, offset + count);
-        await this.engine.pushAudioChunkAndWait(chunk, 60000);
+        if (abort.cancelled || this.engine.state !== "listening") throw new Error("cancelled");
 
-        const processedSamples = Math.min(outLength, offset + count);
-        const processedSeconds = Math.min(totalSeconds, Math.round(processedSamples / TARGET_SAMPLE_RATE));
-        callbacks?.onFileProgress?.({
-          percent: Math.min(100, Math.round((processedSamples / outLength) * 100)),
-          processedSeconds,
-          totalSeconds,
-        });
-        callbacks?.onTranscriptUpdate?.(transcriptSoFar, partialText);
+        if (segIdx + 1 === totalSegments) {
+          stage = "finalizing";
+          persistCheckpoint("in_progress");
+          callbacks?.onStatus?.(ui.finalizing);
+        }
+
+        // بستن سشن این بخش برای آزادسازی کامل حافظه WASM
+        await this.engine.stopStream(15000);
+        streamStarted = false;
+        if (this.unsubscribeEngine) {
+          this.unsubscribeEngine();
+          this.unsubscribeEngine = null;
+        }
+
+        const segFinal = stripFeedTrailingPeriods([currentSegCommitted, partialText].filter(Boolean).join(" ").trim());
+        if (segFinal) {
+          transcriptSoFar = transcriptSoFar ? `${transcriptSoFar} ${segFinal}` : segFinal;
+        }
+        currentSegCommitted = "";
+        partialText = "";
+        persistCheckpoint("in_progress");
+
+        // مکث کوتاه برای تنفس UI و آزادسازی حافظه بین بخش‌ها
+        if (segIdx + 1 < totalSegments) {
+          await new Promise((r) => window.setTimeout(r, 40));
+        }
       }
 
-      if (abort.cancelled || this.engine.state !== "listening") throw new Error("cancelled");
-
-      callbacks?.onStatus?.(ui.finalizing);
-      await this.engine.stopStream(15000);
-      streamStarted = false;
-      if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
-
-      const transcript = stripFeedTrailingPeriods([transcriptSoFar, partialText].filter(Boolean).join(" ").trim());
+      monoData = null;
+      const transcript = stripFeedTrailingPeriods(transcriptSoFar);
       transcriptSoFar = "";
+      currentSegCommitted = "";
       partialText = "";
 
       const baseName = file.name.replace(/\.[^.]+$/, "");
       const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language);
 
+      clearFileCheckpoint();
+
       callbacks?.onTranscriptUpdate?.(transcript, "");
-      callbacks?.onStatus?.(this.uiLanguage === "fa" ? "تبدیل فایل تمام شد" : "File transcription complete");
+      callbacks?.onStatus?.(fa ? "تبدیل فایل تمام شد" : "File transcription complete");
       callbacks?.onComplete?.(transcript, savedNotePath);
 
       if (this.autoUnloadOnIdleMobile && this.isMobileDevice()) {
@@ -1923,12 +2147,67 @@ class RecognitionManager {
         try { await this.engine.stopStream(1500); } catch (_) {}
       }
       if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
+
       const message = error instanceof Error ? error.message : String(error);
-      if (message === "cancelled") {
-        callbacks?.onError?.(this.uiLanguage === "fa" ? "تبدیل فایل لغو شد." : "File transcription cancelled.");
-      } else {
-        callbacks?.onError?.(message);
+      const isCancelled = message === "cancelled";
+      const partialTranscript = stripFeedTrailingPeriods(
+        [transcriptSoFar, currentSegCommitted, partialText].filter(Boolean).join(" ").trim()
+      );
+
+      let savedPartialPath = null;
+      if (partialTranscript) {
+        const baseName = (file.name || "audio").replace(/\.[^.]+$/, "");
+        const stamp = formatSecondsClock(lastPositionSec).replace(/:/g, "-");
+        savedPartialPath = await this.saveTranscriptToVault(
+          partialTranscript,
+          `${baseName}_until_${stamp}`,
+          language
+        );
       }
+
+      const crashInfo = {
+        status: isCancelled ? "stopped" : "crashed",
+        isCancelled,
+        stage,
+        fileName: file.name || "audio",
+        fileSize: file.size || 0,
+        fileDuration: fileDurationSec,
+        rangeStart: effectiveRangeStartSec,
+        rangeEnd: effectiveRangeEndSec,
+        lastPositionSec,
+        percent: lastPercent,
+        transcript: partialTranscript,
+        savedNotePath: savedPartialPath,
+        errorMessage: isCancelled ? "" : message,
+      };
+
+      persistCheckpoint(crashInfo.status, {
+        savedNotePath: savedPartialPath,
+        errorMessage: crashInfo.errorMessage,
+      });
+
+      if (partialTranscript) {
+        callbacks?.onTranscriptUpdate?.(partialTranscript, "");
+      }
+
+      const posLabel = formatSecondsClock(lastPositionSec);
+      const endLabel = effectiveRangeEndSec > 0 ? formatSecondsClock(effectiveRangeEndSec) : "";
+      let userMessage;
+      if (isCancelled) {
+        userMessage = fa
+          ? `تبدیل فایل در زمان ${posLabel}${endLabel ? ` از ${endLabel}` : ""} (${lastPercent}٪) متوقف شد.`
+          : `Transcription stopped at ${posLabel}${endLabel ? ` / ${endLabel}` : ""} (${lastPercent}%).`;
+      } else if (stage === "decoding" || stage === "loading") {
+        userMessage = fa
+          ? `خطا در مرحله آماده‌سازی/دیکود فایل (${message}).`
+          : `Failed while preparing/decoding file (${message}).`;
+      } else {
+        userMessage = fa
+          ? `تبدیل در زمان ${posLabel}${endLabel ? ` از ${endLabel}` : ""} (${lastPercent}٪) دچار خطا/کرش شد: ${message}`
+          : `Transcription crashed at ${posLabel}${endLabel ? ` / ${endLabel}` : ""} (${lastPercent}%): ${message}`;
+      }
+
+      callbacks?.onError?.(userMessage, crashInfo);
       throw error;
     } finally {
       this.transcribeAbort = null;
@@ -1975,19 +2254,20 @@ class RecognitionManager {
 // ============================================================================
 
 const DEFAULT_SETTINGS = {
-  language: "en",
-  uiLanguage: "en",
+  language: "fa",
+  uiLanguage: "fa",
   directInsertMode: true,
+  fileDirectInsertMode: true,
   micButtonPosition: "cursor",
   workEverywhere: true,
   autoShowMicOnFocus: true,
-  autoUnloadOnIdleMobile: true,
+  autoUnloadOnIdleMobile: false,
   idleUnloadMinutes: 2,
   recordMeetingAudio: false,
   audioSaveFolder: "Avak/Audio",
   autoSaveTranscripts: true,
   transcriptSaveFolder: "Avak",
-  calendarType: "gregorian",
+  calendarType: "jalali",
   usePersianNumbers: false,
   hijriBasis: "iran",
   enableFrontmatter: true,
@@ -2003,6 +2283,8 @@ const UI_TEXT = {
     recognitionDesc: "مدل زبان انتخابی فقط هنگام اولین استفاده دانلود می‌شود و بعداً آفلاین در دسترس است.",
     directInsert: "تایپ مستقیم در یادداشت (بدون باکس تأیید)",
     directInsertDesc: "روشن (پیش‌فرض): با زدن آیکون ضبط، متن مستقیم در محل نشانگر نوشته می‌شود و با زدن دوباره متوقف می‌گردد. خاموش: باکس پیش‌نمایش و تأیید باز می‌شود.",
+    fileDirectInsert: "درج مستقیم متن فایل صوتی در یادداشت (بدون نیاز به تأیید)",
+    fileDirectInsertDesc: "روشن (پیش‌فرض): پس از پایان تبدیل فایل صوتی، متن خودکار در محل نشانگر یادداشت فعال درج می‌شود و پنجره بسته می‌گردد. خاموش: متن در کادر پیش‌نمایش می‌ماند تا خودتان تأیید و منتقل کنید.",
     micPosition: "محل دکمهٔ ضبط",
     micPositionDesc: "تعیین کنید دکمهٔ میکروفون کنار نشانگر متن شناور باشد یا در گوشهٔ پایین صفحه ثابت بماند.",
     micPosCursor: "شناور کنار نشانگر متن",
@@ -2043,6 +2325,8 @@ const UI_TEXT = {
     recognitionDesc: "The selected language pack downloads only on first use and is then available offline.",
     directInsert: "Direct dictation into note (no confirmation box)",
     directInsertDesc: "On (default): clicking the mic icon types directly at the cursor and clicking again stops it. Off: shows a preview and confirmation bar before inserting.",
+    fileDirectInsert: "Auto-insert audio file transcript into note (no confirmation)",
+    fileDirectInsertDesc: "On (default): automatically inserts the transcribed text into the active note and closes the modal when finished. Off: keeps the text in the preview box for manual confirmation.",
     micPosition: "Record button position",
     micPositionDesc: "Choose whether the mic button floats near the text cursor or stays fixed in a bottom corner.",
     micPosCursor: "Floating near cursor",
@@ -2118,6 +2402,12 @@ class AvakSettingTab extends PluginSettingTab {
         if (this.plugin.inlineRecorder) {
           this.plugin.inlineRecorder.directMode = value;
         }
+        await this.plugin.saveSettings();
+      })
+    );
+    new Setting(containerEl).setName(t.fileDirectInsert).setDesc(t.fileDirectInsertDesc).addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.fileDirectInsertMode !== false).onChange(async (value) => {
+        this.plugin.settings.fileDirectInsertMode = value;
         await this.plugin.saveSettings();
       })
     );
@@ -2229,7 +2519,7 @@ class AvakSettingTab extends PluginSettingTab {
         dropdown
           .addOption("jalali", fa ? "شمسی (تقویم فارسی)" : "Jalali (Persian)")
           .addOption("gregorian", fa ? "میلادی" : "Gregorian")
-          .setValue(this.plugin.settings.calendarType || "gregorian")
+          .setValue(this.plugin.settings.calendarType || "jalali")
           .onChange(async (value) => {
             this.plugin.settings.calendarType = value;
             await this.plugin.saveSettings();
@@ -2403,35 +2693,144 @@ class AvakSettingTab extends PluginSettingTab {
 // 7. UI helpers
 // ============================================================================
 
-function resolveActiveMarkdownEditor(app) {
+function resolveActiveMarkdownView(app) {
   const view = app?.workspace?.getActiveViewOfType?.(MarkdownView);
-  if (view && view.editor) return view.editor;
+  if (view && view.editor) return view;
   const leaves = app?.workspace?.getLeavesOfType?.("markdown") || [];
   for (const leaf of leaves) {
-    if (leaf?.view?.editor) return leaf.view.editor;
+    if (leaf?.view?.editor) return leaf.view;
   }
   return null;
+}
+
+function resolveActiveMarkdownEditor(app) {
+  return resolveActiveMarkdownView(app)?.editor || null;
 }
 
 function captureEditorTarget(app, options = {}) {
   const workEverywhere = options.workEverywhere !== false;
   const activeEl = document.activeElement;
   if (workEverywhere && isEditableDomElement(activeEl)) {
-    return { type: "dom", domEl: activeEl, editor: null, from: null, to: null };
+    return { type: "dom", domEl: activeEl, editor: null, from: null, to: null, filePath: null, fileName: null };
   }
-  const editor = resolveActiveMarkdownEditor(app);
+  const view = resolveActiveMarkdownView(app);
+  const editor = view?.editor || null;
+  const filePath = view?.file?.path || null;
+  const fileName = view?.file?.basename || null;
   if (activeEl && activeEl.closest?.(".cm-content") && editor) {
     const from = clampEditorPos(editor, editor.getCursor("from"));
     const to = clampEditorPos(editor, editor.getCursor("to"));
-    return { type: "editor", domEl: null, editor, from, to };
+    return { type: "editor", domEl: null, editor, from, to, filePath, fileName };
   }
   if (workEverywhere && options.fallbackDomEl && options.fallbackDomEl.isConnected && isEditableDomElement(options.fallbackDomEl)) {
-    return { type: "dom", domEl: options.fallbackDomEl, editor: null, from: null, to: null };
+    return { type: "dom", domEl: options.fallbackDomEl, editor: null, from: null, to: null, filePath: null, fileName: null };
   }
-  if (!editor) return { type: "none", domEl: null, editor: null, from: null, to: null };
+  if (!editor) return { type: "none", domEl: null, editor: null, from: null, to: null, filePath: null, fileName: null };
   const from = clampEditorPos(editor, editor.getCursor("from"));
   const to = clampEditorPos(editor, editor.getCursor("to"));
-  return { type: "editor", domEl: null, editor, from, to };
+  return { type: "editor", domEl: null, editor, from, to, filePath, fileName };
+}
+
+function insertTextIntoMarkdownString(content, text, from, to) {
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.split(/\r?\n/);
+  if (from && Number.isFinite(from.line) && from.line >= 0 && from.line < lines.length) {
+    const lineIdx = Math.floor(from.line);
+    const lineStr = lines[lineIdx];
+    const ch = Math.max(0, Math.min(lineStr.length, Math.floor(from.ch || 0)));
+    const toLine = (to && Number.isFinite(to.line))
+      ? Math.max(lineIdx, Math.min(lines.length - 1, Math.floor(to.line)))
+      : lineIdx;
+    const toCh = (to && Number.isFinite(to.ch))
+      ? Math.max(0, Math.min(lines[toLine].length, Math.floor(to.ch)))
+      : ch;
+    const samePos = lineIdx === toLine && ch === toCh;
+    const before = lineStr.slice(0, ch);
+    const after = lines[toLine].slice(toCh);
+    let prefix = "";
+    let suffix = "";
+    if (samePos) {
+      const prev = before.length > 0 ? before.charAt(before.length - 1) : "";
+      const next = after.length > 0 ? after.charAt(0) : "";
+      if (prev && !/\s/.test(prev) && !/[([{«“‘]/.test(prev)) prefix = " ";
+      if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
+    }
+    lines.splice(lineIdx, toLine - lineIdx + 1, `${before}${prefix}${text}${suffix}${after}`);
+    return lines.join(eol);
+  }
+  const trimmed = content.trimEnd();
+  return trimmed ? `${trimmed}${eol}${eol}${text}${eol}` : `${text}${eol}`;
+}
+
+async function insertIntoPinnedTarget(app, target, rawText) {
+  const text = stripFeedTrailingPeriods(rawText);
+  if (!text || !target) return { inserted: false, targetName: "" };
+
+  // ۱) اگر یادداشت مقصد مشخص است، بدون مزاحمت برای کار فعلی کاربر، دقیقاً در همان یادداشت درج کن
+  if (target.filePath && app) {
+    const targetName = target.fileName || target.filePath;
+    const leaves = app.workspace?.getLeavesOfType?.("markdown") || [];
+    const matchingLeaf = leaves.find((leaf) => leaf?.view?.file?.path === target.filePath && leaf?.view?.editor);
+
+    if (matchingLeaf) {
+      const editor = matchingLeaf.view.editor;
+      const { from, to } = normalizeEditorRange(editor, target.from, target.to || target.from);
+      const samePosition = from.line === to.line && from.ch === to.ch;
+
+      let prefix = "";
+      let suffix = "";
+      if (samePosition) {
+        const line = editor.getLine(from.line) || "";
+        const previous = from.ch > 0 ? line.charAt(from.ch - 1) : "";
+        const next = line.charAt(from.ch) || "";
+        if (previous && !/\s/.test(previous) && !/[([{«“‘]/.test(previous)) prefix = " ";
+        if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
+      }
+
+      const insertion = `${prefix}${text}${suffix}`;
+      if (safeReplaceRange(editor, insertion, from, to)) {
+        const lines = insertion.split("\n");
+        const nextCursor = lines.length === 1
+          ? { line: from.line, ch: from.ch + insertion.length }
+          : { line: from.line + lines.length - 1, ch: lines[lines.length - 1].length };
+        const clampedCursor = clampEditorPos(editor, nextCursor);
+        target.from = clampedCursor;
+        target.to = clampedCursor;
+
+        // فقط اگر کاربر هنوز در همین یادداشت است مکان‌نما را جابجا کن تا مزاحم کارش در تب‌های دیگر نشود
+        const activeView = app.workspace?.getActiveViewOfType?.(MarkdownView);
+        if (activeView === matchingLeaf.view) {
+          try { editor.setCursor(clampedCursor); } catch (_) {}
+        }
+        return { inserted: true, targetName };
+      }
+    }
+
+    // اگر کاربر تب یادداشت را بسته یا به یادداشت دیگری رفته، مستقیم روی فایل در پس‌زمینه درج کن
+    const tfile = app.vault?.getAbstractFileByPath?.(target.filePath);
+    if (tfile) {
+      try {
+        if (typeof app.vault.process === "function") {
+          await app.vault.process(tfile, (content) => insertTextIntoMarkdownString(content, text, target.from, target.to));
+        } else {
+          const content = await app.vault.read(tfile);
+          const updated = insertTextIntoMarkdownString(content, text, target.from, target.to);
+          await app.vault.modify(tfile, updated);
+        }
+        return { inserted: true, targetName: target.fileName || tfile.basename || target.filePath };
+      } catch (_) {}
+    }
+  }
+
+  // ۲) اگر هدف یک فیلد متنی متصل در DOM بود
+  if (target.type === "dom" && target.domEl && target.domEl.isConnected) {
+    const domInt = new DOMInputIntegration();
+    domInt.applySessionText(target.domEl, text);
+    domInt.finalizeSession(target.domEl);
+    return { inserted: true, targetName: "" };
+  }
+
+  return { inserted: false, targetName: "" };
 }
 
 function refreshEditorTarget(target, app, options = {}) {
@@ -2524,23 +2923,42 @@ function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null) 
   return true;
 }
 
+function normalizeDigitsToWestern(str) {
+  return String(str || "")
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
 function parseTimeTokenToSeconds(raw) {
-  const s = String(raw || "").trim();
+  const s = normalizeDigitsToWestern(raw).trim().replace(/[؛،]/g, ":");
   if (!s) return NaN;
   if (/^\d+(\.\d+)?$/.test(s)) return Math.max(0, Math.floor(parseFloat(s)));
-  const parts = s.split(":").map((p) => parseInt(p.trim(), 10));
+  const parts = s.split(":").map((p) => {
+    const t = p.trim();
+    return /^\d+(\.\d+)?$/.test(t) ? parseFloat(t) : NaN;
+  });
   if (parts.some((n) => !Number.isFinite(n) || n < 0)) return NaN;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return Math.floor(parts[0] * 60 + parts[1]);
+  if (parts.length === 3) return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
   return NaN;
+}
+
+function formatSecondsClock(sec) {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function formatSecondsReadable(sec, fa = true) {
   const s = Math.max(0, Math.floor(sec));
   const m = Math.floor(s / 60);
-  const rem = s % 60;
   if (m === 0) return fa ? `${s} ثانیه` : `${s}s`;
-  return `${m}:${String(rem).padStart(2, "0")}`;
+  return formatSecondsClock(s);
 }
 
 function isRtlText(text, fallbackFa = true) {
@@ -2573,6 +2991,8 @@ class InlineRecorderUI {
     this.previewTextEl = null;
     this.timerEl = null;
     this.statusEl = null;
+    this.downloadBar = null;
+    this.didDownloadAssets = false;
     this.rafId = null;
     this.isCloseMode = false;
     this.longPressTimer = null;
@@ -2919,6 +3339,65 @@ class InlineRecorderUI {
     this.previewPanel.style.bottom = `${baseBottom + 58}px`;
   }
 
+  showDownloadBar(label, percent = null, loadedBytes = 0, totalBytes = 0) {
+    if (!this.downloadBar) {
+      const bar = document.createElement("div");
+      bar.className = "vt-download-bar";
+      bar.setAttribute("dir", this.fa ? "rtl" : "ltr");
+
+      const top = document.createElement("div");
+      top.className = "vt-download-bar-top";
+
+      const title = document.createElement("span");
+      title.className = "vt-download-bar-title";
+
+      const meta = document.createElement("span");
+      meta.className = "vt-download-bar-meta";
+
+      top.append(title, meta);
+
+      const track = document.createElement("div");
+      track.className = "vt-download-bar-track";
+      const fill = document.createElement("div");
+      fill.className = "vt-download-bar-fill";
+      track.appendChild(fill);
+
+      bar.append(top, track);
+      document.body.appendChild(bar);
+      this.downloadBar = bar;
+    }
+
+    const titleEl = this.downloadBar.querySelector(".vt-download-bar-title");
+    const metaEl = this.downloadBar.querySelector(".vt-download-bar-meta");
+    const fillEl = this.downloadBar.querySelector(".vt-download-bar-fill");
+
+    if (titleEl) titleEl.textContent = label;
+    if (percent === null) {
+      if (metaEl) metaEl.textContent = "";
+      if (fillEl) {
+        fillEl.classList.add("is-indeterminate");
+        fillEl.style.width = "30%";
+      }
+    } else {
+      const loadedMb = (loadedBytes / 1048576).toFixed(1);
+      const totalMb = (totalBytes / 1048576).toFixed(1);
+      if (metaEl) {
+        metaEl.textContent = totalBytes > 0 ? `${loadedMb}/${totalMb} MB (${percent}%)` : `${percent}%`;
+      }
+      if (fillEl) {
+        fillEl.classList.remove("is-indeterminate");
+        fillEl.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+      }
+    }
+  }
+
+  hideDownloadBar() {
+    if (this.downloadBar) {
+      this.downloadBar.remove();
+      this.downloadBar = null;
+    }
+  }
+
   removeMicButton() {
     this.micButton?.remove();
     this.micButton = null;
@@ -3036,17 +3515,39 @@ class InlineRecorderUI {
             }
           },
           onDownloadProgress: (progress) => {
-            if (!progress) return;
-            const label = this.fa ? "دریافت مدل" : "Downloading model";
-            const msg = `${label} ${progress.percent}%`;
-            if (this.directMode) {
-              if (this.micButton) this.micButton.title = msg;
-            } else if (this.statusEl) {
-              this.statusEl.textContent = msg;
+            if (!progress) {
+              if (this.didDownloadAssets) {
+                this.showDownloadBar(
+                  this.fa ? "در حال بارگذاری موتور تشخیص…" : "Loading recognition engine…",
+                  null
+                );
+              }
+              return;
+            }
+            this.didDownloadAssets = true;
+            const asset = Object.values(TINYASR_ASSETS).find((item) => item.label === progress.assetLabel);
+            const assetLabel = this.fa && asset?.labelFa ? asset.labelFa : progress.assetLabel;
+            const title = this.fa
+              ? `در حال دانلود فایل‌های تبدیل متن: ${assetLabel}`
+              : `Downloading speech files: ${assetLabel}`;
+            this.showDownloadBar(title, progress.percent, progress.loadedBytes, progress.totalBytes);
+            if (!this.directMode && this.statusEl) {
+              this.statusEl.textContent = `${this.fa ? "دریافت مدل" : "Downloading"} ${progress.percent}%`;
             }
           },
           onStateChange: (listening) => {
             this.isListening = listening;
+            if (listening) {
+              this.hideDownloadBar();
+              if (this.didDownloadAssets) {
+                this.didDownloadAssets = false;
+                new Notice(
+                  this.fa
+                    ? "فایل‌های تبدیل متن با موفقیت نصب شدند و آماده استفاده آفلاین هستند."
+                    : "Speech files installed and ready for offline use."
+                );
+              }
+            }
             if (this.directMode) {
               this.updateMicButtonVisual(this.micButton, listening ? "recording" : "idle");
             } else if (this.toolbar) {
@@ -3064,7 +3565,7 @@ class InlineRecorderUI {
           onTranscriptUpdate: (committed, partial) => {
             this.currentTranscript = stripFeedTrailingPeriods([committed, partial].filter(Boolean).join(" ").trim());
             if (this.directMode) {
-              this.scheduleReposition();
+              if (this.micPosition === "cursor") this.scheduleReposition();
             } else if (this.previewTextEl) {
               const text = this.currentTranscript;
               this.previewTextEl.textContent = text || (this.fa ? "در حال شنیدن…" : "Listening…");
@@ -3082,6 +3583,8 @@ class InlineRecorderUI {
         this.statusEl.textContent = this.fa ? "در حال ضبط" : "Recording";
       }
     } catch (error) {
+      this.hideDownloadBar();
+      this.didDownloadAssets = false;
       const message = error instanceof Error ? error.message : String(error);
       new Notice(message);
       this.removeToolbar();
@@ -3204,6 +3707,7 @@ class InlineRecorderUI {
       window.visualViewport.removeEventListener("resize", this.viewportListener);
       window.visualViewport.removeEventListener("scroll", this.viewportListener);
     }
+    this.hideDownloadBar();
     this.removeMicButton();
     this.removeToolbar();
   }
@@ -3220,6 +3724,15 @@ class AudioFileTranscriptionModal extends Modal {
     this.file = null;
     this.isBusy = false;
     this.selectedRange = null;
+    this.fileDuration = 0;
+    this.rangeStart = 0;
+    this.rangeEnd = 0;
+    this.previewAudio = null;
+    this.previewUrl = null;
+    this.isPreviewPlaying = false;
+    this.dragState = null;
+    this.activeCheckpoint = null;
+    this.crashPositionSec = null;
   }
 
   onOpen() {
@@ -3234,6 +3747,12 @@ class AudioFileTranscriptionModal extends Modal {
     identity.createEl("div", { text: fa ? "تبدیل فایل صوتی" : "Transcribe audio", cls: "vt-title" });
     const badges = header.createDiv({ cls: "vt-badges" });
     badges.createSpan({ text: LANGUAGE_LABELS[this.language]?.[fa ? 0 : 1] || this.language, cls: "vt-badge" });
+    badges.createSpan({
+      text: this.options.autoInsertToNote
+        ? (fa ? "درج مستقیم" : "Auto-insert")
+        : (fa ? "با تأیید" : "Manual"),
+      cls: "vt-badge",
+    });
     badges.createSpan({ text: fa ? "آفلاین" : "Offline", cls: "vt-badge vt-badge-offline" });
 
     const bodyScroll = contentEl.createDiv({ cls: "vt-file-body" });
@@ -3277,37 +3796,102 @@ class AudioFileTranscriptionModal extends Modal {
       if (file) this.setSelectedFile(file);
     });
 
+    // --- بنر گزارش کرش / بازیابی نقطه توقف ---
+    this.checkpointBannerEl = bodyScroll.createDiv({ cls: "vt-crash-banner" });
+    this.checkpointBannerEl.hide();
+
+    // --- پنل انتخاب بازه با نوار لغزان تعاملی ---
     this.rangeEl = bodyScroll.createDiv({ cls: "vt-range-panel" });
     this.rangeEl.hide();
 
-    const rangeRow = this.rangeEl.createDiv({ cls: "vt-range-row" });
-    this.rangeStartInput = rangeRow.createEl("input", {
-      type: "text",
-      attr: { placeholder: fa ? "شروع (05:00)" : "Start (05:00)" },
+    const rangeHeader = this.rangeEl.createDiv({ cls: "vt-range-header" });
+    rangeHeader.createSpan({
+      text: fa ? "بازه زمانی تبدیل" : "Time range",
+      cls: "vt-section-label",
     });
-    this.rangeStartInput.addClass("vt-range-input");
 
-    rangeRow.createSpan({ text: fa ? "تا" : "to", cls: "vt-range-sep" });
-
-    this.rangeEndInput = rangeRow.createEl("input", {
-      type: "text",
-      attr: { placeholder: fa ? "پایان (10:00)" : "End (10:00)" },
-    });
-    this.rangeEndInput.addClass("vt-range-input");
-
-    this.rangeApplyBtn = rangeRow.createEl("button", {
+    const rangeHeaderMeta = rangeHeader.createDiv({ cls: "vt-range-header-meta" });
+    this.rangeDurationBadge = rangeHeaderMeta.createSpan({ cls: "vt-range-badge" });
+    this.rangeClearBtn = rangeHeaderMeta.createEl("button", {
       type: "button",
-      text: fa ? "اعمال" : "Apply",
-      cls: "vt-range-apply",
-    });
-    this.rangeApplyBtn.addEventListener("click", () => this.applyRange());
-
-    this.rangeClearBtn = rangeRow.createEl("button", {
-      type: "button",
-      text: fa ? "همه" : "All",
-      cls: "vt-range-clear",
+      text: fa ? "کل فایل" : "Full file",
+      cls: "vt-mini-btn vt-range-clear",
     });
     this.rangeClearBtn.addEventListener("click", () => this.clearRange());
+
+    // نوار لغزان دوطرفه با پشتیبانی از کشیدن دستگیره‌ها، کشیدن کل بازه و کلیک روی نوار
+    this.sliderSection = this.rangeEl.createDiv({ cls: "vt-range-slider-section", attr: { dir: "ltr" } });
+    this.sliderTrackWrap = this.sliderSection.createDiv({ cls: "vt-range-slider-wrap" });
+    this.sliderTrack = this.sliderTrackWrap.createDiv({ cls: "vt-range-track" });
+    this.sliderFill = this.sliderTrack.createDiv({
+      cls: "vt-range-fill",
+      attr: { title: fa ? "برای جابجایی کل بازه بکشید" : "Drag to shift range" },
+    });
+    this.sliderCrashMarker = this.sliderTrack.createDiv({
+      cls: "vt-range-crash-marker",
+      attr: { title: fa ? "نقطه آخرین توقف / کرش" : "Last crash/stop position" },
+    });
+    this.sliderCrashMarker.hide();
+    this.sliderPlayhead = this.sliderTrack.createDiv({ cls: "vt-range-playhead" });
+    this.sliderPlayhead.hide();
+
+    this.startHandle = this.sliderTrackWrap.createDiv({
+      cls: "vt-range-handle vt-range-handle-start",
+      attr: { role: "slider", tabindex: "0", "aria-label": fa ? "شروع بازه" : "Range start" },
+    });
+    this.startTooltip = this.startHandle.createSpan({ cls: "vt-range-tooltip", text: "00:00" });
+
+    this.endHandle = this.sliderTrackWrap.createDiv({
+      cls: "vt-range-handle vt-range-handle-end",
+      attr: { role: "slider", tabindex: "0", "aria-label": fa ? "پایان بازه" : "Range end" },
+    });
+    this.endTooltip = this.endHandle.createSpan({ cls: "vt-range-tooltip", text: "00:00" });
+
+    const sliderScale = this.sliderSection.createDiv({ cls: "vt-range-scale" });
+    this.scaleStartEl = sliderScale.createSpan({ text: "00:00" });
+    this.scaleMidEl = sliderScale.createSpan({ cls: "vt-range-scale-mid" });
+    this.scaleEndEl = sliderScale.createSpan({ text: "00:00" });
+
+    this.bindSliderEvents();
+
+    // ردیف پخش پیش‌نمایش و کادرهای شروع / پایان
+    const rangeRow = this.rangeEl.createDiv({ cls: "vt-range-row" });
+
+    this.previewPlayBtn = rangeRow.createEl("button", {
+      type: "button",
+      cls: "vt-range-play-btn",
+      attr: { title: fa ? "پخش بازه انتخابی" : "Preview selected range" },
+    });
+    setIcon(this.previewPlayBtn, "play");
+    this.previewPlayBtn.addEventListener("click", () => this.togglePreviewPlayback());
+
+    const startGroup = rangeRow.createDiv({ cls: "vt-range-field" });
+    startGroup.createSpan({ text: fa ? "از" : "From", cls: "vt-range-sep" });
+    this.rangeStartInput = startGroup.createEl("input", {
+      type: "text",
+      cls: "vt-range-input",
+      attr: { dir: "ltr", placeholder: "00:00" },
+    });
+
+    const endGroup = rangeRow.createDiv({ cls: "vt-range-field" });
+    endGroup.createSpan({ text: fa ? "تا" : "To", cls: "vt-range-sep" });
+    this.rangeEndInput = endGroup.createEl("input", {
+      type: "text",
+      cls: "vt-range-input",
+      attr: { dir: "ltr", placeholder: "05:00" },
+    });
+
+    const onInputCommit = () => this.syncRangeFromInputs(false);
+    const onInputKeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        this.syncRangeFromInputs(true);
+      }
+    };
+    this.rangeStartInput.addEventListener("change", onInputCommit);
+    this.rangeEndInput.addEventListener("change", onInputCommit);
+    this.rangeStartInput.addEventListener("keydown", onInputKeydown);
+    this.rangeEndInput.addEventListener("keydown", onInputKeydown);
 
     this.rangeInfoEl = this.rangeEl.createDiv({ cls: "vt-range-info" });
 
@@ -3326,6 +3910,7 @@ class AudioFileTranscriptionModal extends Modal {
     this.errorEl.hide();
 
     const preview = bodyScroll.createDiv({ cls: "vt-live-preview" });
+    this.previewSection = preview;
     const previewTop = preview.createDiv({ cls: "vt-preview-top" });
     previewTop.createSpan({ cls: "vt-section-label", text: fa ? "متن تبدیل‌شده" : "Transcript" });
 
@@ -3350,7 +3935,9 @@ class AudioFileTranscriptionModal extends Modal {
       cls: "vt-single-transcript-box",
       attr: {
         dir: "auto",
-        placeholder: fa ? "متن تبدیل‌شده اینجا نمایش داده می‌شود و در پوشه یادداشت‌ها هم ذخیره می‌گردد…" : "Transcribed text appears here and is saved to your vault…",
+        placeholder: fa
+          ? "متن تبدیل‌شده اینجا نمایش داده می‌شود و در پوشه یادداشت‌ها هم ذخیره می‌گردد…"
+          : "Transcribed text appears here and is saved to your vault…",
       },
     });
     this.transcriptInput.addEventListener("input", () => {
@@ -3381,6 +3968,547 @@ class AudioFileTranscriptionModal extends Modal {
     });
     this.transcribeBtn.disabled = true;
     this.transcribeBtn.addEventListener("click", () => this.transcribeSelectedFile());
+
+    // در حالت درج مستقیم، کادر پیش‌نمایش و دکمه توقف داخل مودال مخفی می‌شوند
+    if (this.options.autoInsertToNote && typeof this.options.onStartBackground === "function") {
+      this.previewSection.hide();
+      this.stopBtn.hide();
+    }
+
+    // بررسی وجود تبدیل ناتمام یا کرش قبلی
+    const existingCp = loadFileCheckpoint();
+    if (existingCp) {
+      this.activeCheckpoint = existingCp;
+      this.renderCheckpointBanner(existingCp);
+    }
+  }
+
+  isCheckpointMatchingFile(cp, file) {
+    if (!cp || !file) return false;
+    return cp.fileName === file.name && (!cp.fileSize || cp.fileSize === file.size);
+  }
+
+  renderCheckpointBanner(cp) {
+    if (!this.checkpointBannerEl) return;
+    if (!cp) {
+      this.checkpointBannerEl.empty();
+      this.checkpointBannerEl.hide();
+      return;
+    }
+
+    const fa = this.uiLanguage === "fa";
+    this.checkpointBannerEl.empty();
+
+    const posSec = Math.max(0, Number(cp.lastPositionSec) || 0);
+    const posClock = formatSecondsClock(posSec);
+    const endSec = Number(cp.rangeEnd) || Number(cp.fileDuration) || 0;
+    const endClock = endSec > 0 ? formatSecondsClock(endSec) : "";
+    const pct = Number.isFinite(cp.percent) ? cp.percent : 0;
+
+    let titleText;
+    if (cp.status === "in_progress") {
+      titleText = fa
+        ? "تبدیل قبلی به‌طور ناگهانی کرش کرد"
+        : "Previous transcription crashed unexpectedly";
+    } else if (cp.status === "stopped") {
+      titleText = fa ? "آخرین تبدیل متوقف شد" : "Last transcription was stopped";
+    } else {
+      titleText = fa ? "آخرین تبدیل با خطا متوقف شد" : "Last transcription failed";
+    }
+
+    let detailText;
+    if (cp.stage === "decoding" || cp.stage === "loading") {
+      detailText = fa
+        ? `فایل «${cp.fileName || "—"}» در مرحله آماده‌سازی/دیکود متوقف شد (پیش از شروع تبدیل).`
+        : `File "${cp.fileName || "—"}" stopped while decoding (before transcription started).`;
+    } else {
+      detailText = fa
+        ? `فایل «${cp.fileName || "—"}» تا زمان ${posClock}${endClock ? ` از ${endClock}` : ""} (${pct}٪) تبدیل شده بود.`
+        : `File "${cp.fileName || "—"}" was transcribed up to ${posClock}${endClock ? ` / ${endClock}` : ""} (${pct}%).`;
+    }
+
+    const top = this.checkpointBannerEl.createDiv({ cls: "vt-crash-banner-top" });
+    top.createSpan({ text: titleText, cls: "vt-crash-banner-title" });
+    const dismissBtn = top.createEl("button", {
+      type: "button",
+      cls: "vt-crash-dismiss",
+      attr: { title: fa ? "پاک کردن این گزارش" : "Dismiss" },
+    });
+    setIcon(dismissBtn, "x");
+    dismissBtn.addEventListener("click", () => {
+      clearFileCheckpoint();
+      this.activeCheckpoint = null;
+      this.crashPositionSec = null;
+      this.updateCrashMarker();
+      this.renderCheckpointBanner(null);
+    });
+
+    this.checkpointBannerEl.createDiv({ text: detailText, cls: "vt-crash-banner-desc" });
+
+    if (cp.savedNotePath) {
+      this.checkpointBannerEl.createDiv({
+        text: fa ? `ذخیره‌شده در: ${cp.savedNotePath}` : `Saved partial note: ${cp.savedNotePath}`,
+        cls: "vt-crash-banner-note",
+      });
+    }
+
+    const actions = this.checkpointBannerEl.createDiv({ cls: "vt-crash-banner-actions" });
+
+    if (cp.transcript) {
+      const loadTextBtn = actions.createEl("button", {
+        type: "button",
+        text: fa ? "بازیابی متن قبلی" : "Restore partial text",
+        cls: "vt-mini-btn",
+      });
+      loadTextBtn.addEventListener("click", () => {
+        if (this.previewSection) this.previewSection.show();
+        this.transcriptInput.value = cp.transcript;
+        this.transferBtn.disabled = false;
+        this.copyBtn.disabled = false;
+        new Notice(fa ? "متن تبدیل‌شده تا نقطه توقف بازیابی شد." : "Partial transcript restored.");
+      });
+    }
+
+    const canResumePos = posSec > 0 && cp.stage !== "decoding" && cp.stage !== "loading";
+    if (canResumePos) {
+      const matchesCurrent = this.isCheckpointMatchingFile(cp, this.file);
+      const resumeBtn = actions.createEl("button", {
+        type: "button",
+        text: matchesCurrent
+          ? (fa ? `ادامه از ${posClock}` : `Resume from ${posClock}`)
+          : (fa ? `شروع از ${posClock} (پس از انتخاب فایل)` : `Resume at ${posClock} (select file)`),
+        cls: "mod-cta vt-mini-btn",
+      });
+      resumeBtn.addEventListener("click", () => {
+        if (!this.file) {
+          this.fileInput.click();
+          return;
+        }
+        this.applyResumeFromPosition(posSec, endSec);
+      });
+    }
+
+    this.checkpointBannerEl.show();
+  }
+
+  applyResumeFromPosition(posSec, endSec = 0) {
+    const fa = this.uiLanguage === "fa";
+    const dur = this.fileDuration;
+    if (dur > 0) {
+      const nextStart = Math.max(0, Math.min(dur - 1, Math.floor(posSec)));
+      const nextEnd = endSec > nextStart ? Math.min(dur, Math.floor(endSec)) : dur;
+      this.rangeStart = nextStart;
+      this.rangeEnd = Math.max(nextStart + 1, nextEnd);
+      this.updateRangeUI(true);
+    } else {
+      this.rangeStartInput.value = formatSecondsClock(posSec);
+      this.rangeEndInput.value = endSec > posSec ? formatSecondsClock(endSec) : "";
+      this.syncRangeFromInputs(false);
+    }
+    new Notice(
+      fa
+        ? `بازه از ${formatSecondsClock(posSec)} تنظیم شد. «تبدیل به متن» را بزن.`
+        : `Range set from ${formatSecondsClock(posSec)}. Click Transcribe to continue.`
+    );
+  }
+
+  updateCrashMarker() {
+    if (!this.sliderCrashMarker) return;
+    if (this.fileDuration > 0 && Number.isFinite(this.crashPositionSec) && this.crashPositionSec > 0) {
+      const pct = Math.max(0, Math.min(100, (this.crashPositionSec / this.fileDuration) * 100));
+      this.sliderCrashMarker.style.left = `${pct}%`;
+      this.sliderCrashMarker.show();
+    } else {
+      this.sliderCrashMarker.hide();
+    }
+  }
+
+  bindSliderEvents() {
+    const clientXToSeconds = (clientX) => {
+      const rect = this.sliderTrack.getBoundingClientRect();
+      if (!rect.width || this.fileDuration <= 0) return 0;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return Math.round(ratio * this.fileDuration);
+    };
+
+    const startDrag = (mode, e) => {
+      if (this.fileDuration <= 0 || this.isBusy) return;
+      if (e.button !== undefined && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const pointerSec = clientXToSeconds(e.clientX);
+      const minGap = this.fileDuration >= 2 ? 1 : 0;
+
+      if (mode === "track") {
+        const distStart = Math.abs(pointerSec - this.rangeStart);
+        const distEnd = Math.abs(pointerSec - this.rangeEnd);
+        mode = distStart <= distEnd ? "start" : "end";
+      }
+
+      this.dragState = {
+        mode,
+        pointerId: e.pointerId,
+        originSec: pointerSec,
+        initStart: this.rangeStart,
+        initEnd: this.rangeEnd,
+        minGap,
+      };
+
+      this.sliderTrackWrap.classList.add("is-dragging");
+      this.startHandle.classList.toggle("is-active", mode === "start");
+      this.endHandle.classList.toggle("is-active", mode === "end");
+
+      try { this.sliderTrackWrap.setPointerCapture(e.pointerId); } catch (_) {}
+      applyDrag(e.clientX);
+    };
+
+    const applyDrag = (clientX) => {
+      if (!this.dragState || this.fileDuration <= 0) return;
+      const sec = clientXToSeconds(clientX);
+      const { mode, originSec, initStart, initEnd, minGap } = this.dragState;
+
+      if (mode === "start") {
+        this.rangeStart = Math.max(0, Math.min(this.rangeEnd - minGap, sec));
+        if (this.previewAudio && (this.previewAudio.currentTime < this.rangeStart || this.previewAudio.currentTime > this.rangeEnd)) {
+          try { this.previewAudio.currentTime = this.rangeStart; } catch (_) {}
+        }
+      } else if (mode === "end") {
+        this.rangeEnd = Math.min(this.fileDuration, Math.max(this.rangeStart + minGap, sec));
+        if (this.previewAudio && this.isPreviewPlaying && this.previewAudio.currentTime >= this.rangeEnd) {
+          this.stopPreviewPlayback();
+        }
+      } else if (mode === "window") {
+        const span = initEnd - initStart;
+        const delta = sec - originSec;
+        const nextStart = Math.max(0, Math.min(this.fileDuration - span, initStart + delta));
+        this.rangeStart = nextStart;
+        this.rangeEnd = nextStart + span;
+      }
+
+      this.updateRangeUI(true);
+    };
+
+    const endDrag = (e) => {
+      if (!this.dragState) return;
+      try {
+        if (e && e.pointerId !== undefined) this.sliderTrackWrap.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+      this.dragState = null;
+      this.sliderTrackWrap.classList.remove("is-dragging");
+      this.startHandle.classList.remove("is-active");
+      this.endHandle.classList.remove("is-active");
+    };
+
+    this.startHandle.addEventListener("pointerdown", (e) => startDrag("start", e));
+    this.endHandle.addEventListener("pointerdown", (e) => startDrag("end", e));
+    this.sliderFill.addEventListener("pointerdown", (e) => {
+      const isFull = this.rangeStart <= 0 && this.rangeEnd >= this.fileDuration;
+      startDrag(isFull ? "track" : "window", e);
+    });
+    this.sliderTrackWrap.addEventListener("pointerdown", (e) => {
+      if (e.target === this.startHandle || e.target === this.endHandle || e.target === this.sliderFill) return;
+      startDrag("track", e);
+    });
+
+    this.sliderTrackWrap.addEventListener("pointermove", (e) => {
+      if (!this.dragState) return;
+      applyDrag(e.clientX);
+    });
+    this.sliderTrackWrap.addEventListener("pointerup", endDrag);
+    this.sliderTrackWrap.addEventListener("pointercancel", endDrag);
+
+    // پشتیبانی از کلیدهای جهت‌نما برای تنظیم دقیق ثانیه‌به‌ثانیه
+    const onHandleKeydown = (which, e) => {
+      if (this.fileDuration <= 0 || this.isBusy) return;
+      const step = e.shiftKey ? 10 : 1;
+      const minGap = this.fileDuration >= 2 ? 1 : 0;
+      let delta = 0;
+      if (e.key === "ArrowRight" || e.key === "ArrowUp") delta = step;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowDown") delta = -step;
+      else return;
+      e.preventDefault();
+      if (which === "start") {
+        this.rangeStart = Math.max(0, Math.min(this.rangeEnd - minGap, this.rangeStart + delta));
+      } else {
+        this.rangeEnd = Math.min(this.fileDuration, Math.max(this.rangeStart + minGap, this.rangeEnd + delta));
+      }
+      this.updateRangeUI(true);
+    };
+    this.startHandle.addEventListener("keydown", (e) => onHandleKeydown("start", e));
+    this.endHandle.addEventListener("keydown", (e) => onHandleKeydown("end", e));
+  }
+
+  cleanupPreviewAudio() {
+    this.stopPreviewPlayback();
+    if (this.previewAudio) {
+      try {
+        this.previewAudio.pause();
+        this.previewAudio.removeAttribute("src");
+        this.previewAudio.load();
+      } catch (_) {}
+      this.previewAudio = null;
+    }
+    if (this.previewUrl) {
+      try { URL.revokeObjectURL(this.previewUrl); } catch (_) {}
+      this.previewUrl = null;
+    }
+  }
+
+  stopPreviewPlayback() {
+    this.isPreviewPlaying = false;
+    if (this.previewAudio) {
+      try { this.previewAudio.pause(); } catch (_) {}
+    }
+    if (this.previewPlayBtn) {
+      this.previewPlayBtn.classList.remove("is-playing");
+      this.previewPlayBtn.empty();
+      setIcon(this.previewPlayBtn, "play");
+    }
+    if (this.sliderPlayhead) this.sliderPlayhead.hide();
+  }
+
+  togglePreviewPlayback() {
+    if (!this.previewAudio || this.fileDuration <= 0) return;
+    if (this.isPreviewPlaying) {
+      this.stopPreviewPlayback();
+      return;
+    }
+    this.syncRangeFromInputs(false);
+    const cur = this.previewAudio.currentTime || 0;
+    if (cur < this.rangeStart || cur >= this.rangeEnd - 0.15) {
+      try { this.previewAudio.currentTime = this.rangeStart; } catch (_) {}
+    }
+    this.previewAudio.play().then(() => {
+      this.isPreviewPlaying = true;
+      if (this.previewPlayBtn) {
+        this.previewPlayBtn.classList.add("is-playing");
+        this.previewPlayBtn.empty();
+        setIcon(this.previewPlayBtn, "pause");
+      }
+      if (this.sliderPlayhead) {
+        const pct = Math.max(0, Math.min(100, ((this.previewAudio.currentTime || this.rangeStart) / this.fileDuration) * 100));
+        this.sliderPlayhead.style.left = `${pct}%`;
+        this.sliderPlayhead.show();
+      }
+    }).catch(() => {
+      this.stopPreviewPlayback();
+    });
+  }
+
+  loadAudioMetadata(file) {
+    this.cleanupPreviewAudio();
+    this.fileDuration = 0;
+    this.rangeStart = 0;
+    this.rangeEnd = 0;
+    this.selectedRange = null;
+
+    if (!file) return;
+    const fa = this.uiLanguage === "fa";
+
+    this.sliderSection.hide();
+    this.previewPlayBtn.disabled = true;
+    this.rangeDurationBadge.setText(fa ? "در حال خواندن مدت فایل…" : "Reading duration…");
+
+    const url = URL.createObjectURL(file);
+    this.previewUrl = url;
+    const audio = new Audio();
+    audio.preload = "metadata";
+    audio.src = url;
+    this.previewAudio = audio;
+
+    audio.addEventListener("loadedmetadata", () => {
+      if (this.previewAudio !== audio) return;
+      const dur = audio.duration;
+      if (!Number.isFinite(dur) || dur <= 0) {
+        this.rangeDurationBadge.setText(fa ? "ورود دستی بازه" : "Manual range");
+        this.updateRangeUI(false);
+        return;
+      }
+      this.fileDuration = Math.max(1, Math.floor(dur));
+      this.rangeStart = 0;
+      this.rangeEnd = this.fileDuration;
+
+      this.scaleStartEl.setText("00:00");
+      this.scaleMidEl.setText(formatSecondsClock(Math.floor(this.fileDuration / 2)));
+      this.scaleEndEl.setText(formatSecondsClock(this.fileDuration));
+
+      this.sliderSection.show();
+      this.previewPlayBtn.disabled = false;
+      this.updateRangeUI(true);
+      this.updateCrashMarker();
+    });
+
+    audio.addEventListener("timeupdate", () => {
+      if (this.previewAudio !== audio || !this.isPreviewPlaying || this.fileDuration <= 0) return;
+      const cur = audio.currentTime || 0;
+      const pct = Math.max(0, Math.min(100, (cur / this.fileDuration) * 100));
+      if (this.sliderPlayhead) this.sliderPlayhead.style.left = `${pct}%`;
+      if (cur >= this.rangeEnd) {
+        this.stopPreviewPlayback();
+        try { audio.currentTime = this.rangeStart; } catch (_) {}
+      }
+    });
+
+    audio.addEventListener("ended", () => {
+      if (this.previewAudio === audio) this.stopPreviewPlayback();
+    });
+
+    audio.addEventListener("error", () => {
+      if (this.previewAudio !== audio) return;
+      this.sliderSection.hide();
+      this.previewPlayBtn.disabled = true;
+      this.rangeDurationBadge.setText(fa ? "ورود دستی بازه" : "Manual range");
+      this.updateRangeUI(false);
+    });
+  }
+
+  updateRangeUI(syncInputs = true) {
+    const fa = this.uiLanguage === "fa";
+    const dur = this.fileDuration;
+
+    if (dur > 0) {
+      const start = Math.max(0, Math.min(dur, this.rangeStart));
+      const end = Math.max(start, Math.min(dur, this.rangeEnd));
+      const isFull = start <= 0 && end >= dur;
+
+      this.selectedRange = isFull ? null : { start, end };
+
+      const leftPct = (start / dur) * 100;
+      const rightPct = (end / dur) * 100;
+      this.sliderFill.style.left = `${leftPct}%`;
+      this.sliderFill.style.width = `${Math.max(0, rightPct - leftPct)}%`;
+      this.sliderFill.classList.toggle("is-draggable", !isFull);
+
+      this.startHandle.style.left = `${leftPct}%`;
+      this.endHandle.style.left = `${rightPct}%`;
+      this.startHandle.style.zIndex = start > dur * 0.85 ? "4" : "3";
+      this.endHandle.style.zIndex = "3";
+
+      const startClock = formatSecondsClock(start);
+      const endClock = formatSecondsClock(end);
+      this.startTooltip.setText(startClock);
+      this.endTooltip.setText(endClock);
+      this.startHandle.setAttribute("aria-valuenow", String(start));
+      this.endHandle.setAttribute("aria-valuenow", String(end));
+
+      if (syncInputs) {
+        this.rangeStartInput.value = startClock;
+        this.rangeEndInput.value = endClock;
+      }
+
+      const spanSec = Math.max(0, end - start);
+      if (isFull) {
+        this.rangeDurationBadge.setText(
+          fa ? `کل فایل · ${formatSecondsClock(dur)}` : `Full · ${formatSecondsClock(dur)}`
+        );
+        this.rangeClearBtn.disabled = true;
+      } else {
+        this.rangeDurationBadge.setText(
+          fa
+            ? `${startClock} تا ${endClock} (مدت ${formatSecondsClock(spanSec)})`
+            : `${startClock}–${endClock} (${formatSecondsClock(spanSec)})`
+        );
+        this.rangeClearBtn.disabled = false;
+      }
+
+      const largeWarning = this.file && this.file.size > 40 * 1024 * 1024
+        ? (fa ? " · فایل حجیم است؛ انتخاب بازه کوتاه‌تر پیشنهاد می‌شود." : " · Large file; a shorter range is recommended.")
+        : "";
+      this.rangeInfoEl.setText(
+        (fa
+          ? "دستگیره‌ها یا بخش رنگی را بکشید، یا روی نوار کلیک کنید · ▶ فقط بازه انتخابی را پخش می‌کند."
+          : "Drag handles or the highlighted bar, or click track · ▶ previews selected range.") + largeWarning
+      );
+    } else {
+      const hasRange = Boolean(this.selectedRange);
+      this.rangeClearBtn.disabled = !hasRange;
+      this.rangeInfoEl.setText(
+        hasRange
+          ? (fa
+              ? `بازه: ${formatSecondsClock(this.selectedRange.start)} تا ${formatSecondsClock(this.selectedRange.end)}`
+              : `Range: ${formatSecondsClock(this.selectedRange.start)} to ${formatSecondsClock(this.selectedRange.end)}`)
+          : (fa
+              ? "زمان شروع و پایان را بنویسید (مثلاً 01:30 تا 04:00) — خالی = کل فایل"
+              : "Type start and end (e.g., 01:30 to 04:00) — empty = full file")
+      );
+    }
+  }
+
+  syncRangeFromInputs(showError = false) {
+    const fa = this.uiLanguage === "fa";
+    const startRaw = this.rangeStartInput.value.trim();
+    const endRaw = this.rangeEndInput.value.trim();
+
+    if (!startRaw && !endRaw) {
+      this.clearRange();
+      return true;
+    }
+
+    let start = startRaw ? parseTimeTokenToSeconds(startRaw) : 0;
+    let end = endRaw ? parseTimeTokenToSeconds(endRaw) : (this.fileDuration > 0 ? this.fileDuration : NaN);
+
+    if (this.fileDuration > 0) {
+      if (!Number.isFinite(start)) start = this.rangeStart;
+      if (!Number.isFinite(end)) end = this.rangeEnd;
+      start = Math.max(0, Math.min(this.fileDuration - 1, start));
+      end = Math.max(start + 1, Math.min(this.fileDuration, end));
+      this.rangeStart = start;
+      this.rangeEnd = end;
+      this.updateRangeUI(true);
+      return true;
+    }
+
+    if (!Number.isFinite(start) || (endRaw && (!Number.isFinite(end) || end <= start))) {
+      if (showError) {
+        new Notice(fa ? "بازه معتبر نیست (مثلاً 01:30 تا 04:00)." : "Invalid range (e.g., 01:30 to 04:00).");
+      }
+      return false;
+    }
+
+    this.selectedRange = Number.isFinite(end) ? { start, end } : { start, end: Infinity };
+    this.updateRangeUI(false);
+    return true;
+  }
+
+  clearRange() {
+    this.stopPreviewPlayback();
+    if (this.fileDuration > 0) {
+      this.rangeStart = 0;
+      this.rangeEnd = this.fileDuration;
+      this.selectedRange = null;
+      this.updateRangeUI(true);
+    } else {
+      this.selectedRange = null;
+      this.rangeStartInput.value = "";
+      this.rangeEndInput.value = "";
+      this.updateRangeUI(false);
+    }
+  }
+
+  setSelectedFile(file) {
+    this.file = file;
+    this.selectedRange = null;
+    const fa = this.uiLanguage === "fa";
+    const sizeMb = file ? (file.size / 1048576).toFixed(1) : "0";
+    this.fileNameEl.setText(
+      file ? `${file.name} · ${sizeMb} MB` : (fa ? "فایلی انتخاب نشده" : "No file selected")
+    );
+    this.fileNameEl.classList.toggle("is-selected", Boolean(file));
+    this.transcribeBtn.disabled = !file || this.isBusy;
+
+    this.rangeEl.show();
+    this.rangeStartInput.value = "";
+    this.rangeEndInput.value = "";
+
+    if (this.activeCheckpoint && this.isCheckpointMatchingFile(this.activeCheckpoint, file)) {
+      this.crashPositionSec = Number(this.activeCheckpoint.lastPositionSec) || null;
+      this.renderCheckpointBanner(this.activeCheckpoint);
+    } else {
+      this.crashPositionSec = null;
+    }
+
+    this.loadAudioMetadata(file);
   }
 
   async transferTextToNote() {
@@ -3419,63 +4547,29 @@ class AudioFileTranscriptionModal extends Modal {
     this.chooseBtn.disabled = false;
     this.transcribeBtn.disabled = !this.file;
     this.progressFillEl.removeClass("is-indeterminate");
-    this.progressContainerEl.hide();
     this.statusEl.setText(fa ? "متوقف شد" : "Stopped");
     const hasText = Boolean(this.transcriptInput.value.trim());
     this.transferBtn.disabled = !hasText;
     this.copyBtn.disabled = !hasText;
   }
 
-  setSelectedFile(file) {
-    this.file = file;
-    this.selectedRange = null;
-    const fa = this.uiLanguage === "fa";
-    const sizeMb = file ? (file.size / 1048576).toFixed(1) : "0";
-    this.fileNameEl.setText(
-      file ? `${file.name} · ${sizeMb} MB` : (fa ? "فایلی انتخاب نشده" : "No file selected")
-    );
-    this.fileNameEl.classList.toggle("is-selected", Boolean(file));
-    this.transcribeBtn.disabled = !file || this.isBusy;
-
-    this.rangeEl.show();
-    this.rangeStartInput.value = "";
-    this.rangeEndInput.value = "";
-
-    const largeWarning = file && file.size > 40 * 1024 * 1024
-      ? (fa ? " · هشدار: فایل حجیم است؛ در موبایل ممکن است RAM زیادی مصرف شود." : " · Warning: Large file may use high RAM on mobile.")
-      : "";
-    this.rangeInfoEl.setText(
-      (fa ? "بازه دلخواه (مثلاً 05:00 تا 10:00) — خالی = کل فایل" : "Optional range (e.g., 05:00 to 10:00) — empty = full file") + largeWarning
-    );
-  }
-
-  applyRange() {
-    const fa = this.uiLanguage === "fa";
-    if (!this.file) return;
-    const start = parseTimeTokenToSeconds(this.rangeStartInput.value);
-    const end = parseTimeTokenToSeconds(this.rangeEndInput.value);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      new Notice(fa ? "بازه معتبر نیست (مثلاً 05:00 تا 10:00)." : "Invalid range (e.g., 05:00 to 10:00).");
-      return;
-    }
-    this.selectedRange = { start, end };
-    this.rangeInfoEl.setText(
-      fa
-        ? `بازه: ${formatSecondsReadable(start, true)} تا ${formatSecondsReadable(end, true)}`
-        : `Range: ${formatSecondsReadable(start, false)} to ${formatSecondsReadable(end, false)}`
-    );
-  }
-
-  clearRange() {
-    const fa = this.uiLanguage === "fa";
-    this.selectedRange = null;
-    this.rangeStartInput.value = "";
-    this.rangeEndInput.value = "";
-    this.rangeInfoEl.setText(fa ? "کل فایل پردازش می‌شود." : "Full file will be transcribed.");
-  }
-
   async transcribeSelectedFile() {
     if (!this.file || this.isBusy) return;
+    this.stopPreviewPlayback();
+    if (!this.syncRangeFromInputs(true)) return;
+
+    // در حالت درج مستقیم: مودال فوراً بسته می‌شود و تبدیل با نوار شناور کوچک در پس‌زمینه ادامه می‌یابد
+    if (this.options.autoInsertToNote && typeof this.options.onStartBackground === "function") {
+      const fileToRun = this.file;
+      const rangeToRun = this.selectedRange ? { ...this.selectedRange } : null;
+      const langToRun = this.language;
+      const targetToRun = this.target;
+      const onStartBg = this.options.onStartBackground;
+      this.close();
+      onStartBg(fileToRun, langToRun, rangeToRun, targetToRun);
+      return;
+    }
+
     this.isBusy = true;
     this.transcribeBtn.disabled = true;
     this.chooseBtn.disabled = true;
@@ -3484,6 +4578,9 @@ class AudioFileTranscriptionModal extends Modal {
     this.copyBtn.disabled = true;
     this.errorEl.hide();
     this.savedNoteBadge.hide();
+    this.renderCheckpointBanner(null);
+    this.crashPositionSec = null;
+    this.updateCrashMarker();
     this.transcriptInput.value = "";
     const fa = this.uiLanguage === "fa";
 
@@ -3491,6 +4588,9 @@ class AudioFileTranscriptionModal extends Modal {
     this.progressFillEl.addClass("is-indeterminate");
     this.progressFillEl.style.width = "0%";
     this.progressContainerEl.show();
+
+    let failedWithCrash = false;
+    let completedSavedPath = null;
 
     try {
       await this.recognition.transcribeFile(this.file, this.language, this.selectedRange, {
@@ -3508,10 +4608,12 @@ class AudioFileTranscriptionModal extends Modal {
         },
         onFileProgress: (progress) => {
           this.progressFillEl.removeClass("is-indeterminate");
+          const curClock = formatSecondsClock(progress.currentPositionSec ?? progress.processedSeconds);
+          const endClock = formatSecondsClock(progress.rangeEndSec ?? progress.totalSeconds);
           this.progressLabelEl.setText(
             fa
-              ? `${progress.processedSeconds} از ${progress.totalSeconds} ثانیه (${progress.percent}%)`
-              : `${progress.processedSeconds}s / ${progress.totalSeconds}s (${progress.percent}%)`
+              ? `تبدیل تا ${curClock} از ${endClock} (${progress.percent}٪)`
+              : `Transcribed to ${curClock} / ${endClock} (${progress.percent}%)`
           );
           this.progressFillEl.style.width = `${progress.percent}%`;
           this.progressContainerEl.show();
@@ -3521,31 +4623,74 @@ class AudioFileTranscriptionModal extends Modal {
           this.transcriptInput.value = text;
           this.transcriptInput.scrollTop = this.transcriptInput.scrollHeight;
         },
-        onError: (message) => {
-          if (this.errorEl) { this.errorEl.setText(message); this.errorEl.show(); }
+        onError: (message, crashInfo) => {
+          failedWithCrash = true;
+          if (this.errorEl) {
+            this.errorEl.setText(message);
+            this.errorEl.show();
+          }
+          if (crashInfo) {
+            this.activeCheckpoint = crashInfo;
+            this.crashPositionSec = Number(crashInfo.lastPositionSec) || null;
+            this.updateCrashMarker();
+            this.renderCheckpointBanner(crashInfo);
+            if (crashInfo.savedNotePath && this.savedNoteBadge) {
+              this.savedNoteBadge.setText(
+                fa ? `متن ناقص ذخیره شد: ${crashInfo.savedNotePath}` : `Partial saved: ${crashInfo.savedNotePath}`
+              );
+              this.savedNoteBadge.show();
+            }
+          }
         },
         onComplete: (text, savedNotePath) => {
           this.transcriptInput.value = text;
+          completedSavedPath = savedNotePath || null;
+          this.activeCheckpoint = null;
+          this.crashPositionSec = null;
+          this.updateCrashMarker();
+          this.renderCheckpointBanner(null);
           if (savedNotePath) {
             this.savedNoteBadge.setText(fa ? `ذخیره شد: ${savedNotePath}` : `Saved: ${savedNotePath}`);
             this.savedNoteBadge.show();
           }
         },
       });
-      const hasText = Boolean(this.transcriptInput.value.trim());
+      const finalValue = this.transcriptInput.value.trim();
+      const hasText = Boolean(finalValue);
       this.transferBtn.disabled = !hasText;
       this.copyBtn.disabled = !hasText;
       this.statusEl.setText(hasText ? (fa ? "تکمیل شد" : "Complete") : (fa ? "متنی یافت نشد" : "No speech detected"));
-      if (hasText && this.options.autoInsertToNote && (this.target?.editor || this.target?.domEl)) {
-        await this.transferTextToNote();
+      if (hasText && this.options.autoInsertToNote) {
+        const inserted = insertAtCapturedTarget(this.target, finalValue, this.uiLanguage, this.app);
+        if (inserted) {
+          const notes = [fa ? "متن مستقیم به یادداشت منتقل شد" : "Transcript inserted into note"];
+          if (completedSavedPath) {
+            notes.push(fa ? `ذخیره در ${completedSavedPath}` : `Saved to ${completedSavedPath}`);
+          }
+          new Notice(notes.join(" · "));
+          this.close();
+          return;
+        } else {
+          new Notice(
+            fa
+              ? "یادداشت فعالی باز نبود؛ متن در کادر پیش‌نمایش باقی ماند."
+              : "No active note found; transcript kept in preview box."
+          );
+        }
       }
     } catch (error) {
+      failedWithCrash = true;
       const message = error instanceof Error ? error.message : String(error);
-      if (message !== "cancelled" && this.errorEl) {
+      if (message !== "cancelled" && this.errorEl && !this.errorEl.textContent) {
         this.errorEl.setText(message);
         this.errorEl.show();
       }
-      this.statusEl.setText(fa ? "متوقف / خطا" : "Stopped / Failed");
+      const posClock = Number.isFinite(this.crashPositionSec) ? formatSecondsClock(this.crashPositionSec) : "";
+      this.statusEl.setText(
+        posClock
+          ? (fa ? `متوقف در ${posClock}` : `Stopped at ${posClock}`)
+          : (fa ? "متوقف / خطا" : "Stopped / Failed")
+      );
       const hasText = Boolean(this.transcriptInput.value.trim());
       this.transferBtn.disabled = !hasText;
       this.copyBtn.disabled = !hasText;
@@ -3555,11 +4700,12 @@ class AudioFileTranscriptionModal extends Modal {
       if (this.transcribeBtn) this.transcribeBtn.disabled = !this.file;
       if (this.stopBtn) this.stopBtn.disabled = true;
       if (this.progressFillEl) this.progressFillEl.removeClass("is-indeterminate");
-      if (this.progressContainerEl) this.progressContainerEl.hide();
+      if (this.progressContainerEl && !failedWithCrash) this.progressContainerEl.hide();
     }
   }
 
   onClose() {
+    this.cleanupPreviewAudio();
     if (this.isBusy) this.recognition.cancelFileTranscription();
     if (this.transcriptInput) this.transcriptInput.value = "";
     this.file = null;
@@ -3983,7 +5129,7 @@ class AvakPlugin extends Plugin {
         getApi: () => getPersianCalendarApi(plugin.app),
         getDateTokens: (date = new Date(), opts = {}) =>
           getDateTokens(plugin.app, date, {
-            calendarType: opts.calendarType || plugin.settings.calendarType || "gregorian",
+            calendarType: opts.calendarType || plugin.settings.calendarType || "jalali",
             usePersianNumbers: opts.usePersianNumbers ?? Boolean(plugin.settings.usePersianNumbers),
             hijriBasis: opts.hijriBasis || plugin.settings.hijriBasis || "iran",
           }),
@@ -4199,9 +5345,14 @@ class AvakPlugin extends Plugin {
 
   openFileTranscriber() {
     this.syncRecognitionConfig();
+    const fa = this.settings.uiLanguage === "fa";
+    if (this.fileProgressBarEl) {
+      new Notice(fa ? "تبدیل فایل دیگری در حال اجراست. ابتدا آن را متوقف کن." : "Another file transcription is already running.");
+      return;
+    }
     const target = captureEditorTarget(this.app, {
-      workEverywhere: this.settings.workEverywhere !== false,
-      fallbackDomEl: this.lastFocusedDomEl,
+      workEverywhere: false,
+      fallbackDomEl: null,
     });
     new AudioFileTranscriptionModal(
       this.app,
@@ -4211,9 +5362,160 @@ class AvakPlugin extends Plugin {
       this.settings.uiLanguage,
       {
         audioFolder: this.settings.audioSaveFolder,
-        autoInsertToNote: this.settings.directInsertMode !== false,
+        autoInsertToNote: this.settings.fileDirectInsertMode !== false,
+        onStartBackground: (file, lang, range, capturedTarget) => {
+          this.startBackgroundFileTranscription(file, lang, range, capturedTarget);
+        },
       }
     ).open();
+  }
+
+  removeFileProgressBar() {
+    if (this.fileProgressBarEl) {
+      this.fileProgressBarEl.remove();
+      this.fileProgressBarEl = null;
+    }
+  }
+
+  async startBackgroundFileTranscription(file, language, range, target) {
+    this.removeFileProgressBar();
+    const fa = this.settings.uiLanguage === "fa";
+    const pinnedNoteName = target?.fileName || "";
+
+    const bar = document.createElement("div");
+    bar.className = "vt-file-quickbar";
+    bar.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    const info = document.createElement("div");
+    info.className = "vt-file-quickbar-info";
+
+    const topLine = document.createElement("div");
+    topLine.className = "vt-file-quickbar-top";
+
+    const statusEl = document.createElement("div");
+    statusEl.className = "vt-file-quickbar-status";
+    statusEl.textContent = fa ? "آماده‌سازی فایل صوتی…" : "Preparing audio file…";
+    topLine.appendChild(statusEl);
+
+    if (pinnedNoteName) {
+      const targetPill = document.createElement("span");
+      targetPill.className = "vt-file-quickbar-target";
+      targetPill.textContent = `→ ${pinnedNoteName}`;
+      targetPill.title = fa ? `متن در یادداشت «${pinnedNoteName}» درج می‌شود` : `Will insert into "${pinnedNoteName}"`;
+      topLine.appendChild(targetPill);
+    }
+
+    const track = document.createElement("div");
+    track.className = "vt-file-quickbar-track";
+    const fill = document.createElement("div");
+    fill.className = "vt-file-quickbar-fill is-indeterminate";
+    track.appendChild(fill);
+
+    info.append(topLine, track);
+
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "vt-file-quickbar-stop";
+    stopBtn.title = fa ? "توقف تبدیل" : "Stop transcription";
+    stopBtn.setAttribute("aria-label", stopBtn.title);
+    setIcon(stopBtn, "square");
+    stopBtn.addEventListener("click", () => {
+      stopBtn.disabled = true;
+      statusEl.textContent = fa ? "در حال توقف…" : "Stopping…";
+      this.recognition.cancelFileTranscription();
+    });
+
+    bar.append(info, stopBtn);
+    document.body.appendChild(bar);
+    this.fileProgressBarEl = bar;
+
+    let completedSavedPath = null;
+    let finalTranscript = "";
+    let lastCrashInfo = null;
+
+    try {
+      finalTranscript = await this.recognition.transcribeFile(file, language, range, {
+        onStatus: (status) => {
+          if (statusEl) statusEl.textContent = status;
+        },
+        onDownloadProgress: (progress) => {
+          if (!progress) return;
+          fill.classList.remove("is-indeterminate");
+          fill.style.width = `${progress.percent}%`;
+          const label = fa ? "دریافت مدل" : "Downloading";
+          statusEl.textContent = `${label} (${progress.percent}%)`;
+        },
+        onFileProgress: (progress) => {
+          fill.classList.remove("is-indeterminate");
+          fill.style.width = `${progress.percent}%`;
+          const curClock = formatSecondsClock(progress.currentPositionSec ?? progress.processedSeconds);
+          const endClock = formatSecondsClock(progress.rangeEndSec ?? progress.totalSeconds);
+          statusEl.textContent = fa
+            ? `تبدیل تا ${curClock} از ${endClock} (${progress.percent}٪)`
+            : `${curClock} / ${endClock} (${progress.percent}%)`;
+        },
+        onTranscriptUpdate: () => {},
+        onError: (msg, crashInfo) => {
+          lastCrashInfo = crashInfo || null;
+          if (!crashInfo?.isCancelled) {
+            new Notice(msg, 7000);
+          }
+        },
+        onComplete: (text, savedNotePath) => {
+          finalTranscript = text || "";
+          completedSavedPath = savedNotePath || null;
+        },
+      });
+
+      const cleanText = String(finalTranscript || "").trim();
+      if (!cleanText) {
+        new Notice(fa ? "متنی در فایل صوتی تشخیص داده نشد." : "No speech detected in audio file.");
+      } else {
+        const res = await insertIntoPinnedTarget(this.app, target, cleanText);
+        const notes = [];
+        if (res.inserted) {
+          notes.push(
+            res.targetName
+              ? (fa ? `متن در «${res.targetName}» درج شد` : `Inserted into "${res.targetName}"`)
+              : (fa ? "متن فایل به یادداشت منتقل شد" : "Transcript inserted into note")
+          );
+        } else {
+          try {
+            await navigator.clipboard.writeText(cleanText);
+            notes.push(fa ? "یادداشتی برای درج انتخاب نبود؛ متن کپی شد" : "No target note; copied to clipboard");
+          } catch (_) {
+            notes.push(fa ? "یادداشتی برای درج متن پیدا نشد" : "No target note found");
+          }
+        }
+        if (completedSavedPath) {
+          notes.push(fa ? `بکاپ: ${completedSavedPath}` : `Backup: ${completedSavedPath}`);
+        }
+        new Notice(notes.join(" · "), 6000);
+      }
+    } catch (error) {
+      const partialText = String(lastCrashInfo?.transcript || "").trim();
+      if (partialText) {
+        const res = await insertIntoPinnedTarget(this.app, target, partialText);
+        const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
+        const notes = [];
+        if (res.inserted) {
+          notes.push(
+            res.targetName
+              ? (fa ? `متن تا ${posClock} در «${res.targetName}» درج شد` : `Partial up to ${posClock} inserted into "${res.targetName}"`)
+              : (fa ? `متن تا ${posClock} به یادداشت منتقل شد` : `Partial transcript up to ${posClock} inserted`)
+          );
+        }
+        if (lastCrashInfo?.savedNotePath) {
+          notes.push(fa ? `ذخیره در ${lastCrashInfo.savedNotePath}` : `Saved to ${lastCrashInfo.savedNotePath}`);
+        }
+        if (notes.length) new Notice(notes.join(" · "), 7000);
+      } else if (lastCrashInfo?.isCancelled) {
+        const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
+        new Notice(fa ? `تبدیل در ${posClock} متوقف شد.` : `Transcription stopped at ${posClock}.`);
+      }
+    } finally {
+      this.removeFileProgressBar();
+    }
   }
 
   async loadSettings() {
@@ -4247,6 +5549,7 @@ class AvakPlugin extends Plugin {
 
   async onunload() {
     this.inlineRecorder?.close();
+    this.removeFileProgressBar();
     if (this.recognition) {
       this.recognition.cancelFileTranscription();
       if (this.recognition.isRecording) {
@@ -4260,7 +5563,7 @@ class AvakPlugin extends Plugin {
   }
 }
 
-function renderCreatorSupport(container, language = "en") {
+function renderCreatorSupport(container, language) {
   const fa = language === "fa";
   const doc = container.ownerDocument;
   function el(parent, tag, cls, text) {
@@ -4331,3 +5634,4 @@ function renderCreatorSupport(container, language = "en") {
 }
 
 module.exports = AvakPlugin;
+/* nosourcemap */
