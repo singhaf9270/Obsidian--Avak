@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.0.8)
+ * Avak for Obsidian (v1.0.9)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -26,6 +26,187 @@ const AVAK_CHANGELOG_RAW_EN = `${AVAK_RAW_BASE}/CHANGELOG.md`;
 const AVAK_RELEASES_PAGE_URL = `https://github.com/${AVAK_GITHUB_REPO}/releases`;
 const AVAK_GUIDE_URL_EN = `https://github.com/${AVAK_GITHUB_REPO}/blob/main/README.md`;
 const AVAK_GUIDE_URL_FA = `https://github.com/${AVAK_GITHUB_REPO}/blob/main/README-FA.md`;
+
+// ============================================================================
+// 0.5. Styled Notices & Cross-Vault Session Coordinator
+// ============================================================================
+
+function avakNotice(message, options = {}) {
+  const text = String(message || "").trim();
+  if (!text) return null;
+  const duration = typeof options === "number" ? options : (options.duration ?? 4500);
+  const explicitType = typeof options === "object" ? options.type : null;
+
+  let type = explicitType;
+  if (!type) {
+    if (/خطا|کرش|نشد|نبود|معتبر نیست|پشتیبانی نمی‌شود|error|fail|crash|invalid|not found|unsupported/i.test(text)) {
+      type = "error";
+    } else if (/متوقف|لغو|حذف|هشدار|stop|cancel|delete|pause/i.test(text)) {
+      type = "warning";
+    } else if (/موفقیت|تکمیل|منتقل شد|درج شد|ذخیره|کپی شد|نصب شدند|complete|saved|copied|inserted|installed|transferred/i.test(text)) {
+      type = "success";
+    } else {
+      type = "info";
+    }
+  }
+
+  const iconMap = {
+    success: "check-circle-2",
+    error: "alert-circle",
+    warning: "alert-triangle",
+    info: "sparkles",
+  };
+
+  const frag = document.createDocumentFragment();
+  const wrap = document.createElement("div");
+  wrap.className = `vt-notice is-${type}`;
+  wrap.setAttribute("dir", isRtlText(text, true) ? "rtl" : "ltr");
+
+  const iconEl = document.createElement("span");
+  iconEl.className = "vt-notice-icon";
+  setIcon(iconEl, iconMap[type] || "sparkles");
+
+  const textEl = document.createElement("span");
+  textEl.className = "vt-notice-text";
+  textEl.textContent = text;
+
+  wrap.append(iconEl, textEl);
+  frag.appendChild(wrap);
+  return new Notice(frag, duration);
+}
+
+const AVAK_SESSION_LOCK_KEY = "avak:active-session-lock";
+const AVAK_STOP_SIGNAL_KEY = "avak:remote-stop-signal";
+const AVAK_LOCK_TTL_MS = 12000;
+
+class CrossVaultCoordinator {
+  constructor(app, onRemoteStop) {
+    this.app = app;
+    this.onRemoteStop = onRemoteStop;
+    this.instanceId = `avak-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    this.vaultName = app?.vault?.getName?.() || "Obsidian";
+    this.activeKind = null;
+    this.heartbeatId = null;
+    this.channel = null;
+
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        this.channel = new BroadcastChannel("avak-vault-sync");
+        this.channel.onmessage = (ev) => this.handleMessage(ev?.data);
+      }
+    } catch (_) {
+      this.channel = null;
+    }
+
+    this.boundStorage = (ev) => {
+      if (!ev || ev.key !== AVAK_STOP_SIGNAL_KEY || !ev.newValue) return;
+      try {
+        const msg = JSON.parse(ev.newValue);
+        this.handleMessage(msg);
+      } catch (_) {}
+    };
+    window.addEventListener("storage", this.boundStorage);
+  }
+
+  handleMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "stop-request" && msg.targetInstanceId === this.instanceId) {
+      this.onRemoteStop?.(msg.fromVault || "");
+    }
+  }
+
+  readRemoteLock() {
+    try {
+      if (typeof localStorage === "undefined") return null;
+      const raw = localStorage.getItem(AVAK_SESSION_LOCK_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !data.instanceId || data.instanceId === this.instanceId) return null;
+      if (Date.now() - (Number(data.updatedAt) || 0) > AVAK_LOCK_TTL_MS) return null;
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  writeLock(kind) {
+    try {
+      if (typeof localStorage === "undefined") return;
+      localStorage.setItem(
+        AVAK_SESSION_LOCK_KEY,
+        JSON.stringify({
+          instanceId: this.instanceId,
+          vaultName: this.vaultName,
+          kind,
+          updatedAt: Date.now(),
+        })
+      );
+    } catch (_) {}
+  }
+
+  clearLockIfOwned() {
+    try {
+      if (typeof localStorage === "undefined") return;
+      const raw = localStorage.getItem(AVAK_SESSION_LOCK_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (data && data.instanceId === this.instanceId) {
+        localStorage.removeItem(AVAK_SESSION_LOCK_KEY);
+      }
+    } catch (_) {}
+  }
+
+  markActive(kind) {
+    this.activeKind = kind;
+    this.writeLock(kind);
+    if (this.heartbeatId !== null) window.clearInterval(this.heartbeatId);
+    this.heartbeatId = window.setInterval(() => {
+      if (this.activeKind) this.writeLock(this.activeKind);
+    }, 4000);
+  }
+
+  markIdle() {
+    this.activeKind = null;
+    if (this.heartbeatId !== null) {
+      window.clearInterval(this.heartbeatId);
+      this.heartbeatId = null;
+    }
+    this.clearLockIfOwned();
+  }
+
+  async requestRemoteStop(remoteLock) {
+    if (!remoteLock?.instanceId) return;
+    const payload = {
+      type: "stop-request",
+      targetInstanceId: remoteLock.instanceId,
+      fromVault: this.vaultName,
+      ts: Date.now(),
+    };
+    try { this.channel?.postMessage(payload); } catch (_) {}
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(AVAK_STOP_SIGNAL_KEY, JSON.stringify(payload));
+      }
+    } catch (_) {}
+
+    // Wait up to 900ms for the other vault to release its lock
+    for (let i = 0; i < 9; i++) {
+      await new Promise((r) => window.setTimeout(r, 100));
+      const cur = this.readRemoteLock();
+      if (!cur || cur.instanceId !== remoteLock.instanceId) break;
+    }
+  }
+
+  dispose() {
+    this.markIdle();
+    window.removeEventListener("storage", this.boundStorage);
+    if (this.channel) {
+      try { this.channel.close(); } catch (_) {}
+      this.channel = null;
+    }
+  }
+}
+
 
 // ============================================================================
 // 1. AudioCapture (Web Audio API + Inline AudioWorklet -> 16kHz Mono Float32)
@@ -376,10 +557,31 @@ class AudioCapture {
     this.fallbackNode = null;
     this.workletUrl = null;
     this.active = false;
+    this.paused = false;
   }
 
   get isCapturing() {
     return this.active;
+  }
+
+  get isPaused() {
+    return this.paused;
+  }
+
+  async pause() {
+    if (!this.active || this.paused) return;
+    this.paused = true;
+    if (this.context && this.context.state === "running") {
+      try { await this.context.suspend(); } catch (_) {}
+    }
+  }
+
+  async resume() {
+    if (!this.active || !this.paused) return;
+    if (this.context && this.context.state === "suspended") {
+      try { await this.context.resume(); } catch (_) {}
+    }
+    this.paused = false;
   }
 
   async start(callbacks) {
@@ -414,6 +616,7 @@ class AudioCapture {
         this.setupScriptProcessorFallback(callbacks);
       }
 
+      this.paused = false;
       this.active = true;
     } catch (err) {
       await this.stop();
@@ -435,7 +638,7 @@ class AudioCapture {
     });
 
     this.workletNode.port.onmessage = (event) => {
-      if (!this.active) return;
+      if (!this.active || this.paused) return;
       const data = event.data;
       if (data && data.type === "pcm" && data.pcm instanceof Float32Array) {
         callbacks.onVolumeLevel?.(typeof data.rms === "number" ? data.rms : 0);
@@ -457,7 +660,7 @@ class AudioCapture {
     const ratio = this.context.sampleRate / TARGET_SAMPLE_RATE;
 
     this.fallbackNode.onaudioprocess = (event) => {
-      if (!this.active) return;
+      if (!this.active || this.paused) return;
       const input = event.inputBuffer.getChannelData(0);
 
       let sumSq = 0;
@@ -485,6 +688,7 @@ class AudioCapture {
 
   async stop() {
     this.active = false;
+    this.paused = false;
 
     if (this.workletNode) {
       this.workletNode.port.onmessage = null;
@@ -1656,6 +1860,11 @@ class RecognitionManager {
     this.domIntegration = new DOMInputIntegration();
     this.timerId = null;
     this.startedAt = 0;
+    this.isPaused = false;
+    this.pausedAt = 0;
+    this.pausedTotalMs = 0;
+    this.filePaused = false;
+    this._filePauseResolvers = [];
     this.unsubscribeEngine = null;
     this.targetEditor = null;
     this.targetDomEl = null;
@@ -1708,8 +1917,66 @@ class RecognitionManager {
     }, this.idleDisposeMs);
   }
 
+  get isFilePaused() {
+    return this.filePaused;
+  }
+
+  pauseFileTranscription() {
+    if (!this.transcribeAbort || this.filePaused) return;
+    this.filePaused = true;
+  }
+
+  resumeFileTranscription() {
+    if (!this.filePaused) return;
+    this.filePaused = false;
+    const resolvers = this._filePauseResolvers.splice(0);
+    for (const r of resolvers) r();
+  }
+
+  toggleFilePause() {
+    if (this.filePaused) this.resumeFileTranscription();
+    else this.pauseFileTranscription();
+    return this.filePaused;
+  }
+
+  async waitIfFilePaused(abort) {
+    while (this.filePaused && !abort?.cancelled) {
+      await new Promise((resolve) => this._filePauseResolvers.push(resolve));
+    }
+  }
+
+  async pauseRecording() {
+    if (!this.isRecording || this.isPaused) return;
+    this.isPaused = true;
+    this.pausedAt = Date.now();
+    await this.audio.pause();
+    const fa = this.uiLanguage === "fa";
+    this.callbacks?.onStatus?.(fa ? "توقف موقت" : "Paused");
+    this.callbacks?.onPauseChange?.(true);
+  }
+
+  async resumeRecording() {
+    if (!this.isRecording || !this.isPaused) return;
+    if (this.pausedAt) {
+      this.pausedTotalMs += Math.max(0, Date.now() - this.pausedAt);
+      this.pausedAt = 0;
+    }
+    this.isPaused = false;
+    await this.audio.resume();
+    const ui = getUiText(this.uiLanguage || "fa");
+    this.callbacks?.onStatus?.(ui.listening);
+    this.callbacks?.onPauseChange?.(false);
+  }
+
+  async togglePauseRecording() {
+    if (this.isPaused) await this.resumeRecording();
+    else await this.pauseRecording();
+    return this.isPaused;
+  }
+
   cancelFileTranscription() {
     if (this.transcribeAbort) this.transcribeAbort.cancelled = true;
+    this.resumeFileTranscription();
     this.engine.forceReset().catch(() => {});
   }
 
@@ -1876,12 +2143,17 @@ class RecognitionManager {
       throw error;
     }
 
+    this.isPaused = false;
+    this.pausedAt = 0;
+    this.pausedTotalMs = 0;
     this.startedAt = Date.now();
     this.timerId = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - this.startedAt) / 1000);
+      const activePause = this.isPaused && this.pausedAt ? Math.max(0, Date.now() - this.pausedAt) : 0;
+      const elapsed = Math.max(0, Math.floor((Date.now() - this.startedAt - this.pausedTotalMs - activePause) / 1000));
       callbacks?.onDurationTick?.(elapsed);
     }, 500);
 
+    this.coordinator?.markActive("live");
     callbacks?.onStatus?.(ui.listening);
     callbacks?.onStateChange?.(true);
   }
@@ -1939,6 +2211,9 @@ class RecognitionManager {
     const ui = getUiText(this.uiLanguage || "fa");
 
     try {
+      this.isPaused = false;
+      this.pausedAt = 0;
+      this.pausedTotalMs = 0;
       await this.audio.stop();
 
       if (this.engine.state === "listening") {
@@ -1963,6 +2238,7 @@ class RecognitionManager {
 
       this.clearInMemoryBuffers();
 
+      this.coordinator?.markIdle();
       this.callbacks?.onStatus?.(ui.stopped);
       this.callbacks?.onStateChange?.(false);
 
@@ -2000,6 +2276,7 @@ class RecognitionManager {
 
     const abort = { cancelled: false };
     this.transcribeAbort = abort;
+    this.coordinator?.markActive("file");
     const perf = new PerformanceTracker({
       fileName: file.name || "audio",
       processingMode: this.settings?.processingMode || "performance",
@@ -2170,8 +2447,8 @@ class RecognitionManager {
       const segmentSamples = SEGMENT_SECONDS * TARGET_SAMPLE_RATE;
       const totalSegments = Math.max(1, Math.ceil(outLength / segmentSamples));
       const totalSeconds = Math.max(1, Math.round(outLength / TARGET_SAMPLE_RATE));
-      const isBalancedMode = (this.settings?.processingMode || "performance") === "balanced";
 
+      this.filePaused = false;
       stage = "transcribing";
       perf.startTranscribe();
       persistCheckpoint("in_progress");
@@ -2179,10 +2456,17 @@ class RecognitionManager {
       let chunkIndex = 0;
 
       for (let segIdx = 0; segIdx < totalSegments; segIdx++) {
+        await this.waitIfFilePaused(abort);
         if (abort.cancelled) throw new Error("cancelled");
 
         const segStart = segIdx * segmentSamples;
         const segEnd = Math.min(outLength, segStart + segmentSamples);
+
+        // اطمینان از آماده بودن موتور پیش از شروع هر بخش (رفع باگ توقف در دقیقه ۳ در صورت ریست شدن Worker)
+        if (this.engine.state !== "ready") {
+          await this.ensureEngineReady(language, callbacks);
+          if (abort.cancelled) throw new Error("cancelled");
+        }
 
         callbacks?.onStatus?.(
           totalSegments > 1
@@ -2208,9 +2492,13 @@ class RecognitionManager {
               callbacks?.onTranscriptUpdate?.(combinedCommitted, partialText);
             }
           } else if (event.type === "commit") {
-            if (event.text) currentSegCommitted = currentSegCommitted ? `${currentSegCommitted} ${event.text}` : event.text;
+            const cleanCommit = stripFeedTrailingPeriods(event.text);
+            if (cleanCommit) {
+              currentSegCommitted = currentSegCommitted ? `${currentSegCommitted} ${cleanCommit}` : cleanCommit;
+              callbacks?.onCommitChunk?.(cleanCommit);
+            }
             partialText = "";
-            if (++segCommitCount % 4 === 0) {
+            if (++segCommitCount % 2 === 0) {
               const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
               callbacks?.onTranscriptUpdate?.(combinedCommitted, "");
             }
@@ -2225,8 +2513,16 @@ class RecognitionManager {
         });
 
         for (let offset = segStart; offset < segEnd; offset += chunkSize) {
-          if (abort.cancelled || this.engine.state !== "listening") {
+          await this.waitIfFilePaused(abort);
+          if (abort.cancelled) {
             throw new Error("cancelled");
+          }
+          if (this.engine.state !== "listening") {
+            // اگر موتور وسط کار ریست شده بود، دوباره آماده و متصل شو تا تبدیل قطع نشود
+            await this.ensureEngineReady(language, callbacks);
+            if (abort.cancelled) throw new Error("cancelled");
+            await this.engine.startStream(language);
+            streamStarted = true;
           }
 
           const count = Math.min(chunkSize, segEnd - offset);
@@ -2236,8 +2532,10 @@ class RecognitionManager {
           const chunkMs = performance.now() - t0;
 
           let yieldMs = 0;
-          if (isBalancedMode && chunkMs > 5) {
-            yieldMs = Math.min(25, Math.round(chunkMs * 0.35));
+          const isBalancedMode = (this.settings?.processingMode || "performance") === "balanced";
+          if (isBalancedMode) {
+            // مکث واقعی و تطبیقی (۴۵ تا ۱۵۰ میلی‌ثانیه) تا تفاوت مصرف CPU در مک و موبایل محسوس باشد
+            yieldMs = Math.max(45, Math.min(150, Math.round(chunkMs * 1.5)));
             await new Promise((r) => window.setTimeout(r, yieldMs));
           }
           perf.recordChunk(chunkMs, yieldMs);
@@ -2266,7 +2564,7 @@ class RecognitionManager {
           }
         }
 
-        if (abort.cancelled || this.engine.state !== "listening") throw new Error("cancelled");
+        if (abort.cancelled) throw new Error("cancelled");
 
         if (segIdx + 1 === totalSegments) {
           stage = "finalizing";
@@ -2274,15 +2572,23 @@ class RecognitionManager {
           callbacks?.onStatus?.(ui.finalizing);
         }
 
-        // بستن سشن این بخش برای آزادسازی کامل حافظه WASM
-        await this.engine.stopStream(15000);
+        // بستن سشن این بخش برای آزادسازی کامل حافظه WASM (بدون کرش کل فایل در صورت Timeout)
+        if (this.engine.state === "listening") {
+          try { await this.engine.stopStream(15000); } catch (_) {}
+        }
         streamStarted = false;
         if (this.unsubscribeEngine) {
           this.unsubscribeEngine();
           this.unsubscribeEngine = null;
         }
 
-        const segFinal = stripFeedTrailingPeriods([currentSegCommitted, partialText].filter(Boolean).join(" ").trim());
+        // اگر در پایان بخش، متن partial باقی‌مانده داشت که commit نشد، آن را هم زنده ارسال کن
+        const cleanLeftoverPartial = stripFeedTrailingPeriods(partialText);
+        if (cleanLeftoverPartial) {
+          callbacks?.onCommitChunk?.(cleanLeftoverPartial);
+        }
+
+        const segFinal = stripFeedTrailingPeriods([currentSegCommitted, cleanLeftoverPartial].filter(Boolean).join(" ").trim());
         if (segFinal) {
           transcriptSoFar = transcriptSoFar ? `${transcriptSoFar} ${segFinal}` : segFinal;
         }
@@ -2386,6 +2692,8 @@ class RecognitionManager {
       callbacks?.onError?.(userMessage, crashInfo);
       throw error;
     } finally {
+      this.coordinator?.markIdle();
+      this.resumeFileTranscription();
       this.transcribeAbort = null;
       this.clearInMemoryBuffers();
       if (decodeContext) {
@@ -2406,6 +2714,7 @@ class RecognitionManager {
     if (this.targetDomEl) this.domIntegration.cancelSession(this.targetDomEl);
     if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
 
+    this.coordinator?.markIdle();
     if (this.callbacks) {
       this.callbacks.onStatus?.(getUiText(this.uiLanguage || "fa").cancelled);
       this.callbacks.onStateChange?.(false);
@@ -2881,7 +3190,7 @@ class AvakSettingTab extends PluginSettingTab {
         .onClick(async () => {
           if (this.plugin.engine.loadedModelKey === selectedDescriptor.id) await this.plugin.engine.dispose();
           await this.plugin.modelManager.deleteAsset(selectedDescriptor.id);
-          new Notice(fa ? "بسته زبان حذف شد." : "Language pack deleted.");
+          avakNotice(fa ? "بسته زبان حذف شد." : "Language pack deleted.");
           this.display();
         }));
 
@@ -2901,7 +3210,7 @@ class AvakSettingTab extends PluginSettingTab {
             .setWarning().onClick(async () => {
               if (this.plugin.engine.loadedModelKey === descriptor.id) await this.plugin.engine.dispose();
               await this.plugin.modelManager.deleteAsset(descriptor.id);
-              new Notice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
+              avakNotice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
               this.display();
             }));
       }
@@ -2914,7 +3223,7 @@ class AvakSettingTab extends PluginSettingTab {
         btn.setButtonText(t.deleteAll).setWarning().onClick(async () => {
           await this.plugin.engine.dispose();
           await this.plugin.modelManager.deleteAllAssets();
-          new Notice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
+          avakNotice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
           this.display();
         })
       );
@@ -3240,7 +3549,10 @@ class InlineRecorderUI {
     this.isListening = false;
     this.recordAudio = Boolean(options.recordAudio);
     this.micButton = null;
+    this.pauseButton = null;
     this.toolbar = null;
+    this.toolbarPauseBtn = null;
+    this.isPaused = false;
     this.previewPanel = null;
     this.previewTextEl = null;
     this.timerEl = null;
@@ -3279,7 +3591,7 @@ class InlineRecorderUI {
   open() {
     refreshEditorTarget(this.target, this.app, { workEverywhere: this.workEverywhere });
     if (!this.target?.editor && !this.target?.domEl) {
-      new Notice(
+      avakNotice(
         this.fa
           ? "ابتدا روی یک یادداشت، فرانت‌متر یا کادر متنی کلیک کنید."
           : "Click inside a note, frontmatter property, or text input first."
@@ -3514,6 +3826,7 @@ class InlineRecorderUI {
         this.micButton.style.bottom = "";
         this.micButton.style.transform = "";
       }
+      this.positionDirectPauseButton();
       return;
     }
 
@@ -3576,6 +3889,7 @@ class InlineRecorderUI {
     this.micButton.style.left = `${x}px`;
     this.micButton.style.top = `${y}px`;
     this.micButton.style.transform = "none";
+    this.positionDirectPauseButton();
   }
 
   syncMobilePosition() {
@@ -3652,7 +3966,73 @@ class InlineRecorderUI {
     }
   }
 
+  createDirectPauseButton() {
+    this.removeDirectPauseButton();
+    if (!this.micButton || !this.directMode) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "vt-inline-pause";
+    this.updateDirectPauseVisual(btn, false);
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", () => this.togglePause());
+    document.body.appendChild(btn);
+    this.pauseButton = btn;
+    this.positionDirectPauseButton();
+  }
+
+  updateDirectPauseVisual(btn, paused) {
+    if (!btn) return;
+    btn.classList.toggle("is-paused", paused);
+    btn.empty();
+    setIcon(btn, paused ? "play" : "pause");
+    btn.title = paused
+      ? (this.fa ? "ادامه ضبط" : "Resume recording")
+      : (this.fa ? "توقف موقت (Pause)" : "Pause recording");
+    btn.setAttribute("aria-label", btn.title);
+  }
+
+  positionDirectPauseButton() {
+    if (!this.pauseButton || !this.micButton) return;
+    const r = this.micButton.getBoundingClientRect();
+    if (!r || (r.width === 0 && r.height === 0)) return;
+    const size = 32;
+    const gap = 8;
+    const preferLeft = r.left > size + gap + 12;
+    const x = preferLeft ? (r.left - size - gap) : (r.right + gap);
+    const y = r.top + (r.height - size) / 2;
+    this.pauseButton.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px`;
+    this.pauseButton.style.top = `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px`;
+  }
+
+  removeDirectPauseButton() {
+    this.pauseButton?.remove();
+    this.pauseButton = null;
+  }
+
+  async togglePause() {
+    if (!this.isListening || this.isBusy) return;
+    const paused = await this.recognition.togglePauseRecording();
+    this.isPaused = paused;
+    this.updateDirectPauseVisual(this.pauseButton, paused);
+    if (this.micButton && this.directMode) {
+      this.micButton.classList.toggle("is-paused", paused);
+    }
+    if (this.toolbarPauseBtn) {
+      this.toolbarPauseBtn.classList.toggle("is-paused", paused);
+      this.toolbarPauseBtn.empty();
+      setIcon(this.toolbarPauseBtn, paused ? "play" : "pause");
+      this.toolbarPauseBtn.title = paused
+        ? (this.fa ? "ادامه ضبط" : "Resume recording")
+        : (this.fa ? "توقف موقت" : "Pause recording");
+      this.toolbarPauseBtn.setAttribute("aria-label", this.toolbarPauseBtn.title);
+    }
+    if (this.toolbar) {
+      this.toolbar.classList.toggle("is-paused", paused);
+    }
+  }
+
   removeMicButton() {
+    this.removeDirectPauseButton();
     this.micButton?.remove();
     this.micButton = null;
   }
@@ -3710,6 +4090,13 @@ class InlineRecorderUI {
     timer.className = "vt-quickbar-timer";
     timer.textContent = "00:00";
 
+    const pauseBtn = document.createElement("button");
+    pauseBtn.className = "vt-quickbar-action vt-quickbar-pause";
+    pauseBtn.type = "button";
+    pauseBtn.title = this.fa ? "توقف موقت" : "Pause recording";
+    pauseBtn.setAttribute("aria-label", pauseBtn.title);
+    setIcon(pauseBtn, "pause");
+
     const cancel = document.createElement("button");
     cancel.className = "vt-quickbar-action vt-quickbar-cancel";
     cancel.type = "button";
@@ -3724,15 +4111,18 @@ class InlineRecorderUI {
     confirm.setAttribute("aria-label", confirm.title);
     setIcon(confirm, "check");
 
+    pauseBtn.addEventListener("mousedown", (e) => e.preventDefault());
     cancel.addEventListener("mousedown", (e) => e.preventDefault());
     confirm.addEventListener("mousedown", (e) => e.preventDefault());
+    pauseBtn.addEventListener("click", () => this.togglePause());
     cancel.addEventListener("click", () => this.cancelRecording());
     confirm.addEventListener("click", () => this.confirmRecording());
 
-    bar.append(status, timer, cancel, confirm);
+    bar.append(status, timer, pauseBtn, cancel, confirm);
     document.body.appendChild(bar);
 
     this.toolbar = bar;
+    this.toolbarPauseBtn = pauseBtn;
     this.previewPanel = previewPanel;
     this.previewTextEl = previewText;
     this.timerEl = timer;
@@ -3742,7 +4132,12 @@ class InlineRecorderUI {
 
   async startRecording() {
     if (this.isBusy || this.isListening) return;
+    if (typeof this.options.onBeforeStart === "function") {
+      const ok = await this.options.onBeforeStart();
+      if (!ok) return;
+    }
     this.isBusy = true;
+    this.isPaused = false;
     this.currentTranscript = "";
 
     if (this.directMode) {
@@ -3795,7 +4190,7 @@ class InlineRecorderUI {
               this.hideDownloadBar();
               if (this.didDownloadAssets) {
                 this.didDownloadAssets = false;
-                new Notice(
+                avakNotice(
                   this.fa
                     ? "فایل‌های تبدیل متن با موفقیت نصب شدند و آماده استفاده آفلاین هستند."
                     : "Speech files installed and ready for offline use."
@@ -3804,6 +4199,8 @@ class InlineRecorderUI {
             }
             if (this.directMode) {
               this.updateMicButtonVisual(this.micButton, listening ? "recording" : "idle");
+              if (listening) this.createDirectPauseButton();
+              else this.removeDirectPauseButton();
             } else if (this.toolbar) {
               this.toolbar.classList.toggle("is-recording", listening);
             }
@@ -3827,7 +4224,7 @@ class InlineRecorderUI {
               this.previewTextEl.scrollTop = this.previewTextEl.scrollHeight;
             }
           },
-          onError: (message) => new Notice(message),
+          onError: (message) => avakNotice(message),
         },
         { recordAudio: this.recordAudio }
       );
@@ -3840,7 +4237,7 @@ class InlineRecorderUI {
       this.hideDownloadBar();
       this.didDownloadAssets = false;
       const message = error instanceof Error ? error.message : String(error);
-      new Notice(message);
+      avakNotice(message);
       this.removeToolbar();
       this.createMicButton();
     } finally {
@@ -3879,7 +4276,7 @@ class InlineRecorderUI {
       if (stoppedResult?.savedAudio) {
         notes.push(this.fa ? `فایل صوتی: ${stoppedResult.savedAudio.path}` : `Audio: ${stoppedResult.savedAudio.path}`);
       }
-      if (notes.length) new Notice(notes.join(" · "));
+      if (notes.length) avakNotice(notes.join(" · "));
 
       this.removeToolbar();
       this.currentTranscript = "";
@@ -3896,7 +4293,7 @@ class InlineRecorderUI {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      new Notice(message);
+      avakNotice(message);
       this.removeToolbar();
       this.createMicButton();
     } finally {
@@ -3915,7 +4312,7 @@ class InlineRecorderUI {
       this.createMicButton();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      new Notice(message);
+      avakNotice(message);
     } finally {
       this.isBusy = false;
       this.isListening = false;
@@ -3925,6 +4322,7 @@ class InlineRecorderUI {
   removeToolbar() {
     this.toolbar?.remove();
     this.toolbar = null;
+    this.toolbarPauseBtn = null;
     this.previewPanel?.remove();
     this.previewPanel = null;
     this.previewTextEl = null;
@@ -4039,7 +4437,7 @@ class AudioFileTranscriptionModal extends Modal {
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
       if (!file.type.startsWith("audio/") && !/\.(wav|mp3|m4a|aac|ogg|webm|flac)$/i.test(file.name)) {
-        new Notice(fa ? "فقط فایل صوتی قابل قبول است." : "Only audio files are accepted.");
+        avakNotice(fa ? "فقط فایل صوتی قابل قبول است." : "Only audio files are accepted.");
         return;
       }
       this.setSelectedFile(file);
@@ -4207,6 +4605,13 @@ class AudioFileTranscriptionModal extends Modal {
       this.close();
     });
 
+    this.pauseBtn = footer.createEl("button", {
+      type: "button",
+      text: fa ? "توقف موقت" : "Pause",
+    });
+    this.pauseBtn.disabled = true;
+    this.pauseBtn.addEventListener("click", () => this.togglePauseTranscription());
+
     this.stopBtn = footer.createEl("button", {
       type: "button",
       text: fa ? "توقف" : "Stop",
@@ -4223,9 +4628,10 @@ class AudioFileTranscriptionModal extends Modal {
     this.transcribeBtn.disabled = true;
     this.transcribeBtn.addEventListener("click", () => this.transcribeSelectedFile());
 
-    // در حالت درج مستقیم، کادر پیش‌نمایش و دکمه توقف داخل مودال مخفی می‌شوند
+    // در حالت درج مستقیم، کادر پیش‌نمایش و دکمه‌های توقف داخل مودال مخفی می‌شوند
     if (this.options.autoInsertToNote && typeof this.options.onStartBackground === "function") {
       this.previewSection.hide();
+      this.pauseBtn.hide();
       this.stopBtn.hide();
     }
 
@@ -4319,7 +4725,7 @@ class AudioFileTranscriptionModal extends Modal {
         this.transcriptInput.value = cp.transcript;
         this.transferBtn.disabled = false;
         this.copyBtn.disabled = false;
-        new Notice(fa ? "متن تبدیل‌شده تا نقطه توقف بازیابی شد." : "Partial transcript restored.");
+        avakNotice(fa ? "متن تبدیل‌شده تا نقطه توقف بازیابی شد." : "Partial transcript restored.");
       });
     }
 
@@ -4359,7 +4765,7 @@ class AudioFileTranscriptionModal extends Modal {
       this.rangeEndInput.value = endSec > posSec ? formatSecondsClock(endSec) : "";
       this.syncRangeFromInputs(false);
     }
-    new Notice(
+    avakNotice(
       fa
         ? `بازه از ${formatSecondsClock(posSec)} تنظیم شد. «تبدیل به متن» را بزن.`
         : `Range set from ${formatSecondsClock(posSec)}. Click Transcribe to continue.`
@@ -4715,7 +5121,7 @@ class AudioFileTranscriptionModal extends Modal {
 
     if (!Number.isFinite(start) || (endRaw && (!Number.isFinite(end) || end <= start))) {
       if (showError) {
-        new Notice(fa ? "بازه معتبر نیست (مثلاً 01:30 تا 04:00)." : "Invalid range (e.g., 01:30 to 04:00).");
+        avakNotice(fa ? "بازه معتبر نیست (مثلاً 01:30 تا 04:00)." : "Invalid range (e.g., 01:30 to 04:00).");
       }
       return false;
     }
@@ -4772,13 +5178,13 @@ class AudioFileTranscriptionModal extends Modal {
     if (!insertAtCapturedTarget(this.target, value, this.uiLanguage, this.app)) {
       try {
         await navigator.clipboard.writeText(value);
-        new Notice(fa ? "یادداشت فعالی باز نبود؛ متن کپی شد." : "No active note; transcript copied.");
+        avakNotice(fa ? "یادداشت فعالی باز نبود؛ متن کپی شد." : "No active note; transcript copied.");
       } catch (_) {
-        new Notice(fa ? "یادداشت فعالی وجود ندارد." : "No active note.");
+        avakNotice(fa ? "یادداشت فعالی وجود ندارد." : "No active note.");
       }
       return;
     }
-    new Notice(fa ? "متن به یادداشت منتقل شد." : "Transferred to note.");
+    avakNotice(fa ? "متن به یادداشت منتقل شد." : "Transferred to note.");
   }
 
   async copyTranscript() {
@@ -4787,15 +5193,31 @@ class AudioFileTranscriptionModal extends Modal {
     if (!value) return;
     try {
       await navigator.clipboard.writeText(value);
-      new Notice(fa ? "متن کپی شد." : "Copied.");
+      avakNotice(fa ? "متن کپی شد." : "Copied.");
     } catch (_) {
-      new Notice(fa ? "خطا در کپی کردن." : "Clipboard unavailable.");
+      avakNotice(fa ? "خطا در کپی کردن." : "Clipboard unavailable.");
+    }
+  }
+
+  togglePauseTranscription() {
+    if (!this.isBusy) return;
+    const fa = this.uiLanguage === "fa";
+    const paused = this.recognition.toggleFilePause();
+    if (this.pauseBtn) {
+      this.pauseBtn.setText(paused ? (fa ? "ادامه" : "Resume") : (fa ? "توقف موقت" : "Pause"));
+    }
+    if (this.statusEl) {
+      this.statusEl.setText(paused ? (fa ? "متوقف موقت" : "Paused") : (fa ? "در حال تبدیل…" : "Transcribing…"));
     }
   }
 
   stopTranscriptionNow() {
     const fa = this.uiLanguage === "fa";
     this.recognition.cancelFileTranscription();
+    if (this.pauseBtn) {
+      this.pauseBtn.disabled = true;
+      this.pauseBtn.setText(fa ? "توقف موقت" : "Pause");
+    }
     this.stopBtn.disabled = true;
     this.isBusy = false;
     this.chooseBtn.disabled = false;
@@ -4827,6 +5249,10 @@ class AudioFileTranscriptionModal extends Modal {
     this.isBusy = true;
     this.transcribeBtn.disabled = true;
     this.chooseBtn.disabled = true;
+    if (this.pauseBtn) {
+      this.pauseBtn.disabled = false;
+      this.pauseBtn.setText(this.uiLanguage === "fa" ? "توقف موقت" : "Pause");
+    }
     this.stopBtn.disabled = false;
     this.transferBtn.disabled = true;
     this.copyBtn.disabled = true;
@@ -4921,11 +5347,11 @@ class AudioFileTranscriptionModal extends Modal {
           if (completedSavedPath) {
             notes.push(fa ? `ذخیره در ${completedSavedPath}` : `Saved to ${completedSavedPath}`);
           }
-          new Notice(notes.join(" · "));
+          avakNotice(notes.join(" · "));
           this.close();
           return;
         } else {
-          new Notice(
+          avakNotice(
             fa
               ? "یادداشت فعالی باز نبود؛ متن در کادر پیش‌نمایش باقی ماند."
               : "No active note found; transcript kept in preview box."
@@ -4952,6 +5378,10 @@ class AudioFileTranscriptionModal extends Modal {
       this.isBusy = false;
       if (this.chooseBtn) this.chooseBtn.disabled = false;
       if (this.transcribeBtn) this.transcribeBtn.disabled = !this.file;
+      if (this.pauseBtn) {
+        this.pauseBtn.disabled = true;
+        this.pauseBtn.setText(this.uiLanguage === "fa" ? "توقف موقت" : "Pause");
+      }
       if (this.stopBtn) this.stopBtn.disabled = true;
       if (this.progressFillEl) this.progressFillEl.removeClass("is-indeterminate");
       if (this.progressContainerEl && !failedWithCrash) this.progressContainerEl.hide();
@@ -5102,12 +5532,12 @@ class AvakDictationModal extends Modal {
             this.textarea.scrollTop = this.textarea.scrollHeight;
             this.options.onTranscript?.(this.textarea.value);
           },
-          onError: (msg) => new Notice(msg),
+          onError: (msg) => avakNotice(msg),
         },
         { recordAudio: false }
       );
     } catch (err) {
-      new Notice(err instanceof Error ? err.message : String(err));
+      avakNotice(err instanceof Error ? err.message : String(err));
       if (this.statusEl) this.statusEl.setText(fa ? "خطا" : "Error");
     } finally {
       this.isBusy = false;
@@ -5240,7 +5670,7 @@ function attachAvakToInput(plugin, inputEl, options = {}) {
           options.onTranscript?.(text, getValue());
         },
         onError: (err) => {
-          new Notice(err);
+          avakNotice(err);
           options.onError?.(err);
         },
       });
@@ -5248,7 +5678,7 @@ function attachAvakToInput(plugin, inputEl, options = {}) {
       active = false;
       setBtnState("idle");
       const msg = err instanceof Error ? err.message : String(err);
-      new Notice(msg);
+      avakNotice(msg);
       options.onError?.(msg);
     } finally {
       busy = false;
@@ -5734,6 +6164,79 @@ class AvakWhatsNewModal extends Modal {
   }
 }
 
+
+class AvakConfirmModal extends Modal {
+  constructor(app, options = {}, resolve = null) {
+    super(app);
+    this.options = options;
+    this.resolve = resolve;
+    this.resolved = false;
+  }
+
+  finish(answer) {
+    if (this.resolved) return;
+    this.resolved = true;
+    const cb = this.resolve;
+    this.resolve = null;
+    if (cb) cb(Boolean(answer));
+  }
+
+  onOpen() {
+    const fa = this.options.fa !== false;
+    const { contentEl, modalEl } = this;
+    modalEl.addClass("vt-confirm-shell");
+    modalEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    contentEl.empty();
+    contentEl.addClass("vt-confirm-container");
+    contentEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    const top = contentEl.createDiv({ cls: "vt-confirm-top" });
+    const iconBadge = top.createDiv({ cls: "vt-confirm-icon" });
+    setIcon(iconBadge, this.options.icon || "alert-triangle");
+
+    const headText = top.createDiv({ cls: "vt-confirm-head-text" });
+    const title = this.options.title || (fa ? "ضبط در حال اجراست" : "Recording in progress");
+    headText.createEl("div", { text: title, cls: "vt-confirm-title" });
+
+    if (this.options.badge) {
+      headText.createSpan({ text: this.options.badge, cls: "vt-confirm-badge" });
+    }
+
+    contentEl.createEl("p", {
+      text: this.options.message || "",
+      cls: "vt-confirm-desc",
+    });
+
+    const footer = contentEl.createDiv({ cls: "vt-confirm-footer" });
+    const cancelBtn = footer.createEl("button", {
+      type: "button",
+      text: this.options.cancelText || (fa ? "ادامه قبلی" : "Keep current"),
+      cls: "vt-confirm-btn-cancel",
+    });
+    cancelBtn.addEventListener("click", () => {
+      this.finish(false);
+      this.close();
+    });
+
+    const confirmBtn = footer.createEl("button", {
+      type: "button",
+      text: this.options.confirmText || (fa ? "توقف قبلی و شروع جدید" : "Stop current & start new"),
+      cls: "mod-cta vt-confirm-btn-ok",
+    });
+    confirmBtn.addEventListener("click", () => {
+      this.finish(true);
+      this.close();
+    });
+  }
+
+  onClose() {
+    this.modalEl.removeClass("vt-confirm-shell");
+    this.finish(false);
+    this.contentEl.empty();
+  }
+}
+
 // ============================================================================
 // 8. Plugin Entry Point
 // ============================================================================
@@ -5765,6 +6268,10 @@ class AvakPlugin extends Plugin {
     this.modelManager = new ModelManager();
     this.engine = new TinyAsrEngine();
     this.recognition = new RecognitionManager(this.engine, this.modelManager, this.app);
+    this.coordinator = new CrossVaultCoordinator(this.app, (fromVault) => {
+      this.handleRemoteStopRequest(fromVault);
+    });
+    this.recognition.coordinator = this.coordinator;
     this.syncRecognitionConfig();
 
     this.api = this.buildApi();
@@ -6009,6 +6516,113 @@ class AvakPlugin extends Plugin {
     };
   }
 
+  getActiveTaskKind() {
+    if (this.recognition?.isRecording || this.inlineRecorder?.isListening) return "live";
+    if (this.recognition?.transcribeAbort || this.fileProgressBarEl) return "file";
+    return null;
+  }
+
+  async handleRemoteStopRequest(fromVault = "") {
+    const active = this.getActiveTaskKind();
+    if (!active) {
+      this.coordinator?.markIdle();
+      return;
+    }
+    const fa = this.settings.uiLanguage === "fa";
+    if (active === "live") {
+      if (this.inlineRecorder?.isListening) {
+        await this.inlineRecorder.confirmRecording().catch(() => {});
+      } else if (this.recognition?.isRecording) {
+        await this.recognition.stop().catch(() => {});
+      }
+    } else if (active === "file") {
+      this.recognition.cancelFileTranscription();
+    }
+    this.coordinator?.markIdle();
+    avakNotice(
+      fromVault
+        ? (fa ? `ضبط/تبدیل به درخواست والت «${fromVault}» متوقف شد.` : `Stopped at the request of vault "${fromVault}".`)
+        : (fa ? "ضبط/تبدیل از والت دیگری متوقف شد." : "Stopped from another vault."),
+      { type: "warning", duration: 5000 }
+    );
+  }
+
+  async confirmStopActiveTask(nextKind = "live") {
+    const localActive = this.getActiveTaskKind();
+    const remoteLock = !localActive ? this.coordinator?.readRemoteLock() : null;
+    if (!localActive && !remoteLock) return true;
+
+    const fa = this.settings.uiLanguage === "fa";
+    const activeKind = localActive || remoteLock.kind || "live";
+    const activeLabel = activeKind === "live"
+      ? (fa ? "ضبط صوتی زنده" : "live dictation")
+      : (fa ? "تبدیل فایل صوتی" : "audio file transcription");
+    const nextLabel = nextKind === "live"
+      ? (fa ? "ضبط جدید" : "a new recording")
+      : (fa ? "تبدیل فایل جدید" : "a new file transcription");
+
+    const isRemote = Boolean(remoteLock);
+    const remoteVaultName = remoteLock?.vaultName || (fa ? "والت دیگر" : "another vault");
+
+    const confirmed = await new Promise((resolve) => {
+      new AvakConfirmModal(
+        this.app,
+        {
+          fa,
+          icon: isRemote ? "layers" : "alert-triangle",
+          title: isRemote
+            ? (fa ? "ضبط در والت دیگری فعال است" : "Active session in another vault")
+            : (fa ? "فرآیند قبلی هنوز فعال است" : "Another session is active"),
+          badge: isRemote
+            ? (fa ? `والت فعال: ${remoteVaultName}` : `Vault: ${remoteVaultName}`)
+            : (fa ? `فعال: ${activeLabel}` : `Active: ${activeLabel}`),
+          message: isRemote
+            ? (fa
+                ? `در حال حاضر در والت «${remoteVaultName}» یک «${activeLabel}» در حال اجراست. آیا می‌خواهید آن را متوقف کنید و «${nextLabel}» را در این والت شروع کنید؟`
+                : `A ${activeLabel} is currently running in vault "${remoteVaultName}". Do you want to stop it and start ${nextLabel} here?`)
+            : (fa
+                ? `در حال حاضر یک «${activeLabel}» فعال است. آیا می‌خواهید آن را متوقف کنید و «${nextLabel}» را شروع کنید؟`
+                : `A ${activeLabel} is currently running. Do you want to stop it and start ${nextLabel}?`),
+          confirmText: isRemote
+            ? (fa ? "توقف در والت دیگر و شروع اینجا" : "Stop other vault & start here")
+            : (fa ? "توقف قبلی و شروع جدید" : "Stop current & start new"),
+          cancelText: fa ? "ادامه قبلی" : "Keep current",
+        },
+        resolve
+      ).open();
+    });
+
+    if (!confirmed) return false;
+
+    if (isRemote) {
+      await this.coordinator.requestRemoteStop(remoteLock);
+      return true;
+    }
+
+    if (localActive === "live") {
+      if (this.inlineRecorder?.isListening) {
+        await this.inlineRecorder.confirmRecording().catch(() => {});
+      } else if (this.recognition?.isRecording) {
+        await this.recognition.stop().catch(() => {});
+      }
+    } else if (localActive === "file") {
+      this.recognition.cancelFileTranscription();
+      await new Promise((r) => window.setTimeout(r, 180));
+    }
+    return true;
+  }
+
+  isDifferentTarget(a, b) {
+    if (!a || !b) return false;
+    if (a.type !== b.type) return true;
+    if (a.type === "dom") return a.domEl !== b.domEl;
+    if (a.type === "editor") {
+      if (a.filePath && b.filePath && a.filePath !== b.filePath) return true;
+      return a.editor !== b.editor;
+    }
+    return false;
+  }
+
   openFloatingMicForTarget(target) {
     this.syncRecognitionConfig();
     if (this.inlineRecorder) return;
@@ -6025,6 +6639,7 @@ class AvakPlugin extends Plugin {
         directMode,
         workEverywhere: this.settings.workEverywhere !== false,
         micPosition: this.settings.micButtonPosition || "cursor",
+        onBeforeStart: () => this.confirmStopActiveTask("live"),
         onDismiss: () => {
           this.inlineRecorder = null;
         },
@@ -6033,17 +6648,28 @@ class AvakPlugin extends Plugin {
     this.inlineRecorder.open();
   }
 
-  toggleOrOpenRecorder(options = {}) {
+  async toggleOrOpenRecorder(options = {}) {
     this.syncRecognitionConfig();
-    if (this.inlineRecorder?.isListening) {
-      this.inlineRecorder.confirmRecording();
-      return;
-    }
     const workEverywhere = this.settings.workEverywhere !== false;
     const target = captureEditorTarget(this.app, {
       workEverywhere,
       fallbackDomEl: this.lastFocusedDomEl,
     });
+
+    // اگر ضبط زنده در جای دیگری فعال است، از کاربر بپرس که آیا قبلی را متوقف کند یا نه
+    if (this.inlineRecorder?.isListening) {
+      if (this.isDifferentTarget(this.inlineRecorder.target, target)) {
+        const ok = await this.confirmStopActiveTask("live");
+        if (!ok) return;
+      } else {
+        await this.inlineRecorder.confirmRecording();
+        return;
+      }
+    } else if (this.getActiveTaskKind() || this.coordinator?.readRemoteLock()) {
+      const ok = await this.confirmStopActiveTask("live");
+      if (!ok) return;
+    }
+
     this.inlineRecorder?.close();
     const directMode = options.directMode ?? (this.settings.directInsertMode !== false);
     this.inlineRecorder = new InlineRecorderUI(
@@ -6058,6 +6684,7 @@ class AvakPlugin extends Plugin {
         directMode,
         workEverywhere,
         micPosition: options.micPosition || this.settings.micButtonPosition || "cursor",
+        onBeforeStart: () => this.confirmStopActiveTask("live"),
         onDismiss: () => {
           this.inlineRecorder = null;
         },
@@ -6069,12 +6696,11 @@ class AvakPlugin extends Plugin {
     }
   }
 
-  openFileTranscriber() {
+  async openFileTranscriber() {
     this.syncRecognitionConfig();
-    const fa = this.settings.uiLanguage === "fa";
-    if (this.fileProgressBarEl) {
-      new Notice(fa ? "تبدیل فایل دیگری در حال اجراست. ابتدا آن را متوقف کن." : "Another file transcription is already running.");
-      return;
+    if (this.getActiveTaskKind() || this.coordinator?.readRemoteLock()) {
+      const ok = await this.confirmStopActiveTask("file");
+      if (!ok) return;
     }
     const target = captureEditorTarget(this.app, {
       workEverywhere: false,
@@ -6127,7 +6753,7 @@ class AvakPlugin extends Plugin {
       const targetPill = document.createElement("span");
       targetPill.className = "vt-file-quickbar-target";
       targetPill.textContent = `→ ${pinnedNoteName}`;
-      targetPill.title = fa ? `متن در یادداشت «${pinnedNoteName}» درج می‌شود` : `Will insert into "${pinnedNoteName}"`;
+      targetPill.title = fa ? `متن هم‌زمان در یادداشت «${pinnedNoteName}» درج می‌شود` : `Inserting live into "${pinnedNoteName}"`;
       topLine.appendChild(targetPill);
     }
 
@@ -6139,6 +6765,30 @@ class AvakPlugin extends Plugin {
 
     info.append(topLine, track);
 
+    const actionsWrap = document.createElement("div");
+    actionsWrap.className = "vt-file-quickbar-actions";
+
+    const pauseBtn = document.createElement("button");
+    pauseBtn.type = "button";
+    pauseBtn.className = "vt-file-quickbar-pause";
+    pauseBtn.title = fa ? "توقف موقت (Pause)" : "Pause transcription";
+    pauseBtn.setAttribute("aria-label", pauseBtn.title);
+    setIcon(pauseBtn, "pause");
+    pauseBtn.addEventListener("click", () => {
+      const paused = this.recognition.toggleFilePause();
+      pauseBtn.classList.toggle("is-paused", paused);
+      pauseBtn.empty();
+      setIcon(pauseBtn, paused ? "play" : "pause");
+      pauseBtn.title = paused
+        ? (fa ? "ادامه تبدیل" : "Resume transcription")
+        : (fa ? "توقف موقت (Pause)" : "Pause transcription");
+      pauseBtn.setAttribute("aria-label", pauseBtn.title);
+      bar.classList.toggle("is-paused", paused);
+      if (paused) {
+        statusEl.textContent = fa ? "متوقف موقت (Pause)" : "Paused";
+      }
+    });
+
     const stopBtn = document.createElement("button");
     stopBtn.type = "button";
     stopBtn.className = "vt-file-quickbar-stop";
@@ -6147,22 +6797,41 @@ class AvakPlugin extends Plugin {
     setIcon(stopBtn, "square");
     stopBtn.addEventListener("click", () => {
       stopBtn.disabled = true;
+      pauseBtn.disabled = true;
       statusEl.textContent = fa ? "در حال توقف…" : "Stopping…";
       this.recognition.cancelFileTranscription();
     });
 
-    bar.append(info, stopBtn);
+    actionsWrap.append(pauseBtn, stopBtn);
+    bar.append(info, actionsWrap);
     document.body.appendChild(bar);
     this.fileProgressBarEl = bar;
 
     let completedSavedPath = null;
     let finalTranscript = "";
     let lastCrashInfo = null;
+    let liveInsertedAny = false;
+    let lastInsertedTargetName = pinnedNoteName;
+    let insertQueue = Promise.resolve();
+
+    const enqueueLiveInsert = (chunkText) => {
+      const clean = stripFeedTrailingPeriods(chunkText);
+      if (!clean) return;
+      insertQueue = insertQueue
+        .then(async () => {
+          const res = await insertIntoPinnedTarget(this.app, target, clean);
+          if (res.inserted) {
+            liveInsertedAny = true;
+            if (res.targetName) lastInsertedTargetName = res.targetName;
+          }
+        })
+        .catch(() => {});
+    };
 
     try {
       finalTranscript = await this.recognition.transcribeFile(file, language, range, {
         onStatus: (status) => {
-          if (statusEl) statusEl.textContent = status;
+          if (statusEl && !this.recognition.isFilePaused) statusEl.textContent = status;
         },
         onDownloadProgress: (progress) => {
           if (!progress) return;
@@ -6174,6 +6843,7 @@ class AvakPlugin extends Plugin {
         onFileProgress: (progress) => {
           fill.classList.remove("is-indeterminate");
           fill.style.width = `${progress.percent}%`;
+          if (this.recognition.isFilePaused) return;
           const curClock = formatSecondsClock(progress.currentPositionSec ?? progress.processedSeconds);
           const endClock = formatSecondsClock(progress.rangeEndSec ?? progress.totalSeconds);
           const segPrefix = progress.totalSegments > 1
@@ -6183,11 +6853,14 @@ class AvakPlugin extends Plugin {
             ? `${segPrefix}${curClock} از ${endClock} (${progress.percent}٪)`
             : `${segPrefix}${curClock} / ${endClock} (${progress.percent}%)`;
         },
+        onCommitChunk: (chunkText) => {
+          enqueueLiveInsert(chunkText);
+        },
         onTranscriptUpdate: () => {},
         onError: (msg, crashInfo) => {
           lastCrashInfo = crashInfo || null;
           if (!crashInfo?.isCancelled) {
-            new Notice(msg, 7000);
+            avakNotice(msg, 7000);
           }
         },
         onComplete: (text, savedNotePath) => {
@@ -6196,36 +6869,56 @@ class AvakPlugin extends Plugin {
         },
       });
 
+      await insertQueue;
       const cleanText = String(finalTranscript || "").trim();
-      if (!cleanText) {
-        new Notice(fa ? "متنی در فایل صوتی تشخیص داده نشد." : "No speech detected in audio file.");
+      if (!cleanText && !liveInsertedAny) {
+        avakNotice(fa ? "متنی در فایل صوتی تشخیص داده نشد." : "No speech detected in audio file.");
       } else {
-        const res = await insertIntoPinnedTarget(this.app, target, cleanText);
         const notes = [];
-        if (res.inserted) {
+        if (liveInsertedAny) {
           notes.push(
-            res.targetName
-              ? (fa ? `متن در «${res.targetName}» درج شد` : `Inserted into "${res.targetName}"`)
-              : (fa ? "متن فایل به یادداشت منتقل شد" : "Transcript inserted into note")
+            lastInsertedTargetName
+              ? (fa ? `تبدیل کامل شد و در «${lastInsertedTargetName}» درج گردید` : `Finished & inserted into "${lastInsertedTargetName}"`)
+              : (fa ? "تبدیل فایل کامل شد" : "File transcription complete")
           );
         } else {
-          try {
-            await navigator.clipboard.writeText(cleanText);
-            notes.push(fa ? "یادداشتی برای درج انتخاب نبود؛ متن کپی شد" : "No target note; copied to clipboard");
-          } catch (_) {
-            notes.push(fa ? "یادداشتی برای درج متن پیدا نشد" : "No target note found");
+          const res = await insertIntoPinnedTarget(this.app, target, cleanText);
+          if (res.inserted) {
+            notes.push(
+              res.targetName
+                ? (fa ? `متن در «${res.targetName}» درج شد` : `Inserted into "${res.targetName}"`)
+                : (fa ? "متن فایل به یادداشت منتقل شد" : "Transcript inserted into note")
+            );
+          } else {
+            try {
+              await navigator.clipboard.writeText(cleanText);
+              notes.push(fa ? "یادداشتی برای درج انتخاب نبود؛ متن کپی شد" : "No target note; copied to clipboard");
+            } catch (_) {
+              notes.push(fa ? "یادداشتی برای درج متن پیدا نشد" : "No target note found");
+            }
           }
         }
         if (completedSavedPath) {
           notes.push(fa ? `بکاپ: ${completedSavedPath}` : `Backup: ${completedSavedPath}`);
         }
-        new Notice(notes.join(" · "), 6000);
+        avakNotice(notes.join(" · "), 6000);
       }
     } catch (error) {
+      await insertQueue;
       const partialText = String(lastCrashInfo?.transcript || "").trim();
-      if (partialText) {
+      const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
+      if (liveInsertedAny) {
+        const notes = [
+          lastInsertedTargetName
+            ? (fa ? `تبدیل در ${posClock} متوقف شد (متن تا اینجا در «${lastInsertedTargetName}» درج شده است)` : `Stopped at ${posClock} (transcribed text inserted into "${lastInsertedTargetName}")`)
+            : (fa ? `تبدیل در ${posClock} متوقف شد` : `Stopped at ${posClock}`),
+        ];
+        if (lastCrashInfo?.savedNotePath) {
+          notes.push(fa ? `بکاپ: ${lastCrashInfo.savedNotePath}` : `Backup: ${lastCrashInfo.savedNotePath}`);
+        }
+        avakNotice(notes.join(" · "), 7000);
+      } else if (partialText) {
         const res = await insertIntoPinnedTarget(this.app, target, partialText);
-        const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
         const notes = [];
         if (res.inserted) {
           notes.push(
@@ -6237,10 +6930,9 @@ class AvakPlugin extends Plugin {
         if (lastCrashInfo?.savedNotePath) {
           notes.push(fa ? `ذخیره در ${lastCrashInfo.savedNotePath}` : `Saved to ${lastCrashInfo.savedNotePath}`);
         }
-        if (notes.length) new Notice(notes.join(" · "), 7000);
+        if (notes.length) avakNotice(notes.join(" · "), 7000);
       } else if (lastCrashInfo?.isCancelled) {
-        const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
-        new Notice(fa ? `تبدیل در ${posClock} متوقف شد.` : `Transcription stopped at ${posClock}.`);
+        avakNotice(fa ? `تبدیل در ${posClock} متوقف شد.` : `Transcription stopped at ${posClock}.`);
       }
     } finally {
       this.removeFileProgressBar();
@@ -6277,6 +6969,7 @@ class AvakPlugin extends Plugin {
   }
 
   async onunload() {
+    this.coordinator?.dispose();
     this.inlineRecorder?.close();
     this.removeFileProgressBar();
     if (this.recognition) {
