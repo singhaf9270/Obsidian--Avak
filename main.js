@@ -72,7 +72,10 @@ function avakNotice(message, options = {}) {
 
   wrap.append(iconEl, textEl);
   frag.appendChild(wrap);
-  return new Notice(frag, duration);
+  const notice = new Notice(frag, duration);
+  const hostEl = notice?.noticeEl || notice?.containerEl || wrap.closest?.(".notice");
+  if (hostEl) hostEl.classList.add("vt-notice-host");
+  return notice;
 }
 
 const AVAK_SESSION_LOCK_KEY = "avak:active-session-lock";
@@ -2325,7 +2328,7 @@ class RecognitionManager {
       stage = "decoding";
       perf.startDecode();
       persistCheckpoint("in_progress");
-      callbacks?.onStatus?.(fa ? "در حال آماده‌سازی فایل صوتی…" : "Preparing audio file…");
+      callbacks?.onStatus?.(fa ? "در حال آماده‌سازی فایل…" : "Preparing media file…");
 
       let bytes = await file.arrayBuffer();
       if (abort.cancelled) { bytes = null; throw new Error("cancelled"); }
@@ -2338,8 +2341,8 @@ class RecognitionManager {
       } catch (_) {
         bytes = null;
         throw new Error(fa
-          ? "فرمت فایل پشتیبانی نمی‌شود یا فایل صوتی خراب است. از WAV، MP3، M4A، AAC، OGG یا WebM استفاده کن."
-          : "Unsupported or damaged audio file. Try WAV, MP3, M4A, AAC, OGG, or WebM.");
+          ? "فرمت فایل پشتیبانی نمی‌شود یا فایل خراب است. از WAV، MP3، M4A، AAC، OGG، WebM، MP4 یا MOV استفاده کن."
+          : "Unsupported or damaged media file. Try WAV, MP3, M4A, AAC, OGG, WebM, MP4, or MOV.");
       }
       bytes = null;
 
@@ -4396,7 +4399,7 @@ class AudioFileTranscriptionModal extends Modal {
 
     const header = contentEl.createDiv({ cls: "vt-header vt-shrink-0" });
     const identity = header.createDiv({ cls: "vt-identity" });
-    identity.createEl("div", { text: fa ? "تبدیل فایل صوتی" : "Transcribe audio", cls: "vt-title" });
+    identity.createEl("div", { text: fa ? "تبدیل فایل صوتی / ویدیویی" : "Transcribe audio / video", cls: "vt-title" });
     const badges = header.createDiv({ cls: "vt-badges" });
     badges.createSpan({ text: LANGUAGE_LABELS[this.language]?.[fa ? 0 : 1] || this.language, cls: "vt-badge" });
     badges.createSpan({
@@ -4412,13 +4415,13 @@ class AudioFileTranscriptionModal extends Modal {
     const picker = bodyScroll.createDiv({ cls: "vt-file-picker vt-file-picker-compact" });
     this.fileInput = picker.createEl("input", {
       type: "file",
-      attr: { accept: "audio/*,.wav,.mp3,.m4a,.aac,.ogg,.webm,.flac" },
+      attr: { accept: "audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.webm,.flac,.mp4,.mov,.m4v,.mkv" },
     });
     this.fileInput.addClass("vt-hidden-file-input");
 
     this.chooseBtn = picker.createEl("button", {
       type: "button",
-      text: fa ? "انتخاب فایل صوتی" : "Choose audio file",
+      text: fa ? "انتخاب فایل صوتی یا ویدیویی" : "Choose audio or video file",
       cls: "mod-cta vt-picker-browse",
     });
     this.chooseBtn.addEventListener("click", () => this.fileInput.click());
@@ -4436,8 +4439,8 @@ class AudioFileTranscriptionModal extends Modal {
       setDragover(false);
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
-      if (!file.type.startsWith("audio/") && !/\.(wav|mp3|m4a|aac|ogg|webm|flac)$/i.test(file.name)) {
-        avakNotice(fa ? "فقط فایل صوتی قابل قبول است." : "Only audio files are accepted.");
+      if (!file.type.startsWith("audio/") && !file.type.startsWith("video/") && !/\.(wav|mp3|m4a|aac|ogg|webm|flac|mp4|mov|m4v|mkv)$/i.test(file.name)) {
+        avakNotice(fa ? "فقط فایل صوتی یا ویدیویی قابل قبول است." : "Only audio or video files are accepted.");
         return;
       }
       this.setSelectedFile(file);
@@ -4972,7 +4975,8 @@ class AudioFileTranscriptionModal extends Modal {
 
     const url = URL.createObjectURL(file);
     this.previewUrl = url;
-    const audio = new Audio();
+    const isVideo = file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name);
+    const audio = document.createElement(isVideo ? "video" : "audio");
     audio.preload = "metadata";
     audio.src = url;
     this.previewAudio = audio;
@@ -5042,8 +5046,7 @@ class AudioFileTranscriptionModal extends Modal {
 
       this.startHandle.style.left = `${leftPct}%`;
       this.endHandle.style.left = `${rightPct}%`;
-      this.startHandle.style.zIndex = start > dur * 0.85 ? "4" : "3";
-      this.endHandle.style.zIndex = "3";
+      this.startHandle.classList.toggle("is-top", start > dur * 0.85);
 
       const startClock = formatSecondsClock(start);
       const endClock = formatSecondsClock(end);
@@ -6285,7 +6288,7 @@ class AvakPlugin extends Plugin {
     this.addRibbonIcon("mic", "Avak — " + (this.settings.uiLanguage === "fa" ? "ضبط گفتار" : "Record speech"), () => {
       this.toggleOrOpenRecorder();
     });
-    this.addRibbonIcon("file-audio", this.settings.uiLanguage === "fa" ? "Avak — تبدیل فایل صوتی" : "Avak — Transcribe audio file", () => {
+    this.addRibbonIcon("file-audio", this.settings.uiLanguage === "fa" ? "Avak — تبدیل فایل صوتی و ویدیویی" : "Avak — Transcribe audio/video file", () => {
       this.openFileTranscriber();
     });
 
@@ -6296,7 +6299,7 @@ class AvakPlugin extends Plugin {
     });
     this.addCommand({
       id: "transcribe-voice-type-audio-file",
-      name: this.settings.uiLanguage === "fa" ? "تبدیل فایل صوتی به متن" : "Transcribe audio file",
+      name: this.settings.uiLanguage === "fa" ? "تبدیل فایل صوتی / ویدیویی به متن" : "Transcribe audio / video file",
       callback: () => this.openFileTranscriber(),
     });
 
@@ -6746,7 +6749,7 @@ class AvakPlugin extends Plugin {
 
     const statusEl = document.createElement("div");
     statusEl.className = "vt-file-quickbar-status";
-    statusEl.textContent = fa ? "آماده‌سازی فایل صوتی…" : "Preparing audio file…";
+    statusEl.textContent = fa ? "آماده‌سازی فایل…" : "Preparing media file…";
     topLine.appendChild(statusEl);
 
     if (pinnedNoteName) {
@@ -7056,4 +7059,5 @@ function renderCreatorSupport(container, language) {
 }
 
 module.exports = AvakPlugin;
+/* nosourcemap */
 /* nosourcemap */

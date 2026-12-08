@@ -330,9 +330,12 @@
   transform: scale(1.2);
   background: var(--interactive-accent);
 }
+.vt-range-handle.is-top {
+  z-index: 4;
+}
 .vt-range-handle.is-active {
   cursor: grabbing;
-  z-index: 6 !important;
+  z-index: 6;
 }
 .vt-range-tooltip {
   position: absolute;
@@ -1107,8 +1110,8 @@
   gap: 8px;
   min-width: 0;
 }
-.vt-settings-title {
-  margin: 0 !important;
+.vt-settings-header .vt-settings-title-group h2.vt-settings-title {
+  margin: 0;
 }
 .vt-settings-version {
   padding: 1px 7px;
@@ -1657,7 +1660,7 @@
 }
 
 /* اعلان‌های زیبا و مدرن آواک (Corner Notices) */
-.notice:has(.vt-notice) {
+.notice.vt-notice-host {
   padding: 0;
   background: transparent;
   box-shadow: none;
