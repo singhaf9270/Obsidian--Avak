@@ -1,5 +1,13 @@
 # Avak Changelog
+## [1.1.0] - 2026-12-09
 
+### ✨ New Features
+* **Video-to-text transcription support:** Added support for selecting and dragging-and-dropping video files (`MP4`, `MOV`, `M4V`, `WebM`, `MKV`) alongside audio files for offline speech-to-text transcription.
+* **Video range preview playback:** Used a `<video>` element when reading media duration and previewing selected time ranges on the range slider for video files.
+
+### 🛠 Improvements & Fixes
+* **Resolved CSS lint warnings:** Removed `!important` declarations in `styles.css` using higher selector specificity and the `.is-top` class, and replaced `.notice:has(.vt-notice)` with `.vt-notice-host`.
+* **Updated UI labels and messages:** Aligned titles, buttons, status messages, and format error prompts for both audio and video files.
 ## [1.0.9] - 2026-12-07
 
 ### ✨ New Features
