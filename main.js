@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.1.0)
+ * Avak for Obsidian (v1.1.1)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -32,44 +32,508 @@ function isMobilePlatform() {
   return typeof window !== "undefined" && window.innerWidth <= 600 && ("ontouchstart" in window);
 }
 
+let _avakMobileBaseHeight = 0;
+let _avakMobileBaseOrientation = "";
+
 function getMobileSafeRect() {
   const vv = window.visualViewport;
-  const docH = document.documentElement?.clientHeight || window.innerHeight || 640;
+  const winH = window.innerHeight || 0;
+  const docH = document.documentElement?.clientHeight || winH || 640;
   const docW = document.documentElement?.clientWidth || window.innerWidth || 360;
+  const orient = docW > docH ? "L" : "P";
+  if (_avakMobileBaseOrientation !== orient) {
+    _avakMobileBaseOrientation = orient;
+    _avakMobileBaseHeight = 0;
+  }
+
   const visTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
   const visLeft = vv ? Math.max(0, Math.round(vv.offsetLeft)) : 0;
   const visH = vv ? Math.round(vv.height) : docH;
   const visW = vv ? Math.round(vv.width) : docW;
 
-  // Bottom of actual visible viewport (already above keyboard on iOS & Android adjustResize)
+  const tallestNow = Math.max(winH, docH, visH);
+  if (tallestNow > _avakMobileBaseHeight) {
+    _avakMobileBaseHeight = tallestNow;
+  }
+
+  // Visible bottom in layout-viewport coordinates (handles iOS WKWebView & Android adjustResize)
   let safeBottom = visTop + visH;
 
-  // Fallback for Capacitor/Android overlay WebViews that set --keyboard-height without shrinking viewport
+  // Fallback for Capacitor/Android WebViews that expose --keyboard-height on body/html without shrinking vv
+  let kbCss = 0;
   try {
     const bodyKb = parseFloat(window.getComputedStyle(document.body).getPropertyValue("--keyboard-height") || "0") || 0;
     const rootKb = parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue("--keyboard-height") || "0") || 0;
-    const kbCss = Math.max(bodyKb, rootKb);
-    if (kbCss > 80 && Math.abs(visH - docH) < 40) {
+    kbCss = Math.max(bodyKb, rootKb);
+    if (kbCss > 80 && Math.abs(visH - _avakMobileBaseHeight) < 60) {
       safeBottom = Math.min(safeBottom, docH - kbCss);
     }
   } catch (_) {}
 
   // Respect Obsidian Mobile's .mobile-toolbar (above keyboard) and .mobile-navbar (bottom bar)
+  let toolbarTop = null;
   try {
     const bars = document.querySelectorAll(".mobile-toolbar, .mobile-navbar");
     for (const el of bars) {
       const st = window.getComputedStyle(el);
       if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) continue;
       const r = el.getBoundingClientRect();
-      if (r.height >= 20 && r.width >= 80 && r.top > visTop + 80 && r.top < safeBottom) {
+      if (r.height >= 20 && r.width >= 80 && r.top > visTop + 70 && r.top < safeBottom) {
         safeBottom = Math.round(r.top);
+        if (el.classList.contains("mobile-toolbar")) {
+          toolbarTop = Math.round(r.top);
+        }
       }
     }
   } catch (_) {}
 
+  const kbOpen =
+    kbCss > 80 ||
+    (_avakMobileBaseHeight - visH > 120) ||
+    (toolbarTop !== null && toolbarTop < docH - 120);
+
   const safeTop = visTop + 52;
   safeBottom = Math.max(safeTop + 72, Math.min(visTop + visH, safeBottom));
-  return { visTop, visLeft, visH, visW, safeTop, safeBottom };
+  return { visTop, visLeft, visH, visW, safeTop, safeBottom, kbOpen };
+}
+
+function attachMobileKeyboardWatcher(app, onSync) {
+  if (!isMobilePlatform() || typeof onSync !== "function") {
+    return { sync: () => {}, dispose: () => {} };
+  }
+  const timers = [];
+  let lastSig = "";
+
+  const clearTimers = () => {
+    while (timers.length) window.clearTimeout(timers.pop());
+  };
+
+  const runNow = () => {
+    try { onSync(getMobileSafeRect()); } catch (_) {}
+  };
+
+  const schedule = (multiPass = false) => {
+    clearTimers();
+    const delays = multiPass ? [30, 120, 260, 460] : [40, 180, 360];
+    for (const ms of delays) {
+      timers.push(window.setTimeout(runNow, ms));
+    }
+  };
+
+  const onFocus = () => schedule(true);
+  const onResize = () => schedule(false);
+  const onOrient = () => schedule(true);
+
+  document.addEventListener("focusin", onFocus, true);
+  document.addEventListener("focusout", onFocus, true);
+  window.addEventListener("resize", onResize);
+  window.addEventListener("orientationchange", onOrient);
+  const wsRef = app?.workspace?.on?.("resize", onResize) || null;
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", onResize);
+    window.visualViewport.addEventListener("scroll", onResize);
+  }
+
+  let observer = null;
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    observer = new MutationObserver(() => {
+      const bKb = document.body.style.getPropertyValue("--keyboard-height") || "";
+      const rKb = document.documentElement?.style?.getPropertyValue("--keyboard-height") || "";
+      const bCls = document.body.className || "";
+      const sig = `${bKb}|${rKb}|${bCls.includes("keyboard") ? "1" : "0"}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      schedule(true);
+    });
+    observer.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+    if (document.documentElement) {
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+    }
+  }
+
+  runNow();
+  schedule(true);
+
+  return {
+    sync: () => {
+      runNow();
+      schedule(false);
+    },
+    dispose: () => {
+      clearTimers();
+      document.removeEventListener("focusin", onFocus, true);
+      document.removeEventListener("focusout", onFocus, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onOrient);
+      if (wsRef && app?.workspace?.offref) {
+        try { app.workspace.offref(wsRef); } catch (_) {}
+      }
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener("resize", onResize);
+        window.visualViewport.removeEventListener("scroll", onResize);
+      }
+      if (observer) {
+        try { observer.disconnect(); } catch (_) {}
+        observer = null;
+      }
+    },
+  };
+}
+
+
+
+let _avakFloatingStackRaf = null;
+
+function syncAvakFloatingStack(bounds = null) {
+  const run = () => {
+    _avakFloatingStackRaf = null;
+    try {
+      const mobile = isMobilePlatform();
+      const miniEl = document.querySelector(".vt-mini-player");
+      const fileEl = document.querySelector(".vt-file-quickbar");
+      const dlEl = document.querySelector(".vt-download-bar");
+
+      const isVisible = (el) => {
+        if (!el || !el.isConnected) return false;
+        const st = window.getComputedStyle(el);
+        return st.display !== "none";
+      };
+
+      const stack = [miniEl, fileEl, dlEl].filter(isVisible);
+      if (!stack.length) return;
+
+      const GAP = 8;
+
+      if (mobile) {
+        const rect = bounds || getMobileSafeRect();
+        let curBottom = rect.safeBottom - GAP;
+
+        // Reserve height for compact progress/download bars above mini player so mini player doesn't push them off-screen
+        const otherHeights = stack
+          .filter((el) => el !== miniEl)
+          .reduce((sum, el) => sum + Math.max(44, Math.ceil(el.offsetHeight || 50)) + GAP, 0);
+
+        for (const el of stack) {
+          if (el === miniEl) {
+            const availForMini = Math.max(76, rect.safeBottom - rect.safeTop - otherHeights - GAP);
+            el.style.maxHeight = `${availForMini}px`;
+            const h = Math.min(availForMini, Math.ceil(el.offsetHeight || 88));
+            const topPx = Math.max(rect.safeTop, curBottom - h);
+            el.style.top = `${topPx}px`;
+            el.style.bottom = "auto";
+            el.style.left = `${rect.visLeft + 8}px`;
+            el.style.right = "8px";
+            el.style.width = "auto";
+            el.style.transform = "none";
+            curBottom = topPx - GAP;
+          } else {
+            const h = Math.ceil(el.offsetHeight || 50);
+            const topPx = Math.max(rect.safeTop, curBottom - h);
+            el.style.top = `${topPx}px`;
+            el.style.bottom = "auto";
+            curBottom = topPx - GAP;
+          }
+        }
+      } else {
+        let curBottom = 20;
+        for (const el of stack) {
+          el.style.top = "auto";
+          el.style.bottom = `${curBottom}px`;
+          const h = Math.ceil(el.getBoundingClientRect().height || el.offsetHeight || 52);
+          curBottom += h + GAP;
+        }
+      }
+    } catch (_) {}
+  };
+
+  if (bounds) {
+    run();
+  } else if (_avakFloatingStackRaf === null) {
+    _avakFloatingStackRaf = window.requestAnimationFrame(run);
+  }
+}
+
+function createMediaFileItem({
+  name = "audio",
+  path = "",
+  sizeBytes = 0,
+  durationSec = 0,
+  sourceLabel = "",
+  sourceTone = "",
+  compact = false,
+  fa = true,
+  onSelect = null,
+  onDelete = null,
+} = {}) {
+  const cleanName = String(name || path || "audio").trim();
+  const dotIdx = cleanName.lastIndexOf(".");
+  const ext = dotIdx > 0 && dotIdx < cleanName.length - 1
+    ? cleanName.slice(dotIdx + 1).toUpperCase().slice(0, 5)
+    : "";
+  const isVideo = /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(cleanName);
+
+  const folderOnly = (() => {
+    if (!path || !path.includes("/")) return "";
+    const parts = path.split("/");
+    parts.pop();
+    return parts.join("/");
+  })();
+
+  const item = document.createElement("div");
+  item.className = "vt-media-item" + (compact ? " is-compact" : "");
+  item.setAttribute("role", "button");
+  item.setAttribute("tabindex", "0");
+  item.title = path || cleanName;
+
+  const iconBox = document.createElement("span");
+  iconBox.className = "vt-media-item-icon" + (isVideo ? " is-video" : "");
+  setIcon(iconBox, isVideo ? "file-video" : "file-audio");
+
+  const body = document.createElement("div");
+  body.className = "vt-media-item-body";
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "vt-media-item-title-row";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "vt-media-item-name";
+  nameEl.setAttribute("dir", "auto");
+  nameEl.textContent = cleanName;
+  titleRow.appendChild(nameEl);
+
+  if (ext) {
+    const extEl = document.createElement("span");
+    extEl.className = "vt-media-ext-pill" + (isVideo ? " is-video" : "");
+    extEl.setAttribute("dir", "ltr");
+    extEl.textContent = ext;
+    titleRow.appendChild(extEl);
+  }
+
+  body.appendChild(titleRow);
+
+  const metaParts = [];
+  if (durationSec > 0) metaParts.push({ text: formatSecondsClock(durationSec), ltr: true });
+  if (sizeBytes > 0) metaParts.push({ text: `${(sizeBytes / 1048576).toFixed(1)} MB`, ltr: true });
+  if (sourceLabel) metaParts.push({ text: sourceLabel, badge: true, tone: sourceTone });
+  if (folderOnly) metaParts.push({ text: folderOnly, path: true, ltr: true });
+
+  if (metaParts.length) {
+    const metaRow = document.createElement("div");
+    metaRow.className = "vt-media-item-meta";
+    for (const part of metaParts) {
+      const span = document.createElement("span");
+      if (part.badge) {
+        span.className = "vt-media-source-badge" + (part.tone ? ` is-${part.tone}` : "");
+      } else if (part.path) {
+        span.className = "vt-media-meta-path";
+      } else {
+        span.className = "vt-media-meta-chip";
+      }
+      if (part.ltr) span.setAttribute("dir", "ltr");
+      span.textContent = part.text;
+      metaRow.appendChild(span);
+    }
+    body.appendChild(metaRow);
+  }
+
+  item.append(iconBox, body);
+
+  if (typeof onDelete === "function") {
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "vt-media-item-del";
+    delBtn.title = fa ? "حذف از تاریخچه" : "Remove from history";
+    delBtn.setAttribute("aria-label", delBtn.title);
+    setIcon(delBtn, "x");
+    delBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onDelete(e);
+    });
+    item.appendChild(delBtn);
+  }
+
+  const triggerSelect = (e) => {
+    if (e.target?.closest?.(".vt-media-item-del")) return;
+    onSelect?.(e);
+  };
+  item.addEventListener("click", triggerSelect);
+  item.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      triggerSelect(e);
+    }
+  });
+
+  return item;
+}
+
+function captureActiveScrollPositions(app, triggerEl = null) {
+  const seen = new Set();
+  const list = [];
+  const addEl = (el) => {
+    if (!el || seen.has(el) || typeof el.scrollTop !== "number") return;
+    seen.add(el);
+    list.push({ el, top: el.scrollTop, left: el.scrollLeft || 0 });
+  };
+
+  try {
+    const selectors = [
+      ".workspace-leaf.mod-active .cm-scroller",
+      ".workspace-leaf.mod-active .markdown-preview-view",
+      ".workspace-leaf.mod-active .view-content",
+    ];
+    for (const sel of selectors) {
+      document.querySelectorAll(sel).forEach(addEl);
+    }
+    const activeView = resolveActiveMarkdownView(app);
+    if (activeView?.editor?.cm?.scrollDOM) {
+      addEl(activeView.editor.cm.scrollDOM);
+    }
+    let cur = triggerEl?.parentElement || null;
+    while (cur && cur !== document.body) {
+      const st = window.getComputedStyle(cur);
+      if (
+        (st.overflowY === "auto" || st.overflowY === "scroll" || st.overflowY === "overlay") &&
+        cur.scrollHeight > cur.clientHeight + 2
+      ) {
+        addEl(cur);
+      }
+      cur = cur.parentElement;
+    }
+  } catch (_) {}
+
+  return list;
+}
+
+function preserveScrollPositions(app, triggerEl = null) {
+  const snaps = captureActiveScrollPositions(app, triggerEl);
+  if (!snaps.length) return { restore: () => {}, cancel: () => {} };
+
+  let cancelled = false;
+  const timers = [];
+  let raf1 = null;
+  let raf2 = null;
+
+  const restore = () => {
+    if (cancelled) return;
+    for (const s of snaps) {
+      if (!s.el || !s.el.isConnected) continue;
+      if (Math.abs((s.el.scrollTop || 0) - s.top) > 2) {
+        s.el.scrollTop = s.top;
+      }
+    }
+  };
+
+  const onUserScrollStart = (ev) => {
+    const t = ev?.target;
+    if (t && triggerEl && (t === triggerEl || triggerEl.contains?.(t))) return;
+    if (t && t.closest?.(".vt-ts-pill, .vt-ts-link, .vt-mini-player")) return;
+    cancel();
+  };
+
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (raf1 !== null) { window.cancelAnimationFrame(raf1); raf1 = null; }
+    if (raf2 !== null) { window.cancelAnimationFrame(raf2); raf2 = null; }
+    while (timers.length) window.clearTimeout(timers.pop());
+    document.removeEventListener("touchstart", onUserScrollStart, true);
+    document.removeEventListener("wheel", onUserScrollStart, true);
+  };
+
+  document.addEventListener("touchstart", onUserScrollStart, { capture: true, passive: true });
+  document.addEventListener("wheel", onUserScrollStart, { capture: true, passive: true });
+
+  raf1 = window.requestAnimationFrame(() => {
+    raf1 = null;
+    restore();
+    raf2 = window.requestAnimationFrame(() => {
+      raf2 = null;
+      restore();
+    });
+  });
+
+  for (const ms of [45, 110, 210]) {
+    timers.push(window.setTimeout(restore, ms));
+  }
+  timers.push(window.setTimeout(cancel, 320));
+
+  return { restore, cancel };
+}
+
+function normalizeFolderRule(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed === "/" || trimmed === ".") return "/";
+  const cleaned = trimmed.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!cleaned) return "/";
+  return safeNormalizePath(cleaned);
+}
+
+function parseFolderFilterList(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const seen = new Set();
+  const out = [];
+  for (const line of lines) {
+    const rule = normalizeFolderRule(line);
+    if (!rule) continue;
+    const key = rule.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(rule);
+  }
+  return out;
+}
+
+function isNotePathAllowedByFolderFilter(notePath, settings) {
+  const mode = settings?.folderFilterMode || "all";
+  if (mode === "all") return true;
+  const rules = parseFolderFilterList(settings?.folderFilterList || "");
+  if (!rules.length) return true;
+
+  const cleanNote = safeNormalizePath(notePath || "");
+  if (!cleanNote) return true;
+  const noteLower = cleanNote.toLowerCase();
+  const isRootFile = !cleanNote.includes("/");
+
+  let matched = false;
+  for (const rule of rules) {
+    if (rule === "/") {
+      if (isRootFile) {
+        matched = true;
+        break;
+      }
+      continue;
+    }
+    const ruleLower = rule.toLowerCase();
+    if (noteLower === ruleLower || noteLower.startsWith(ruleLower + "/")) {
+      matched = true;
+      break;
+    }
+  }
+
+  return mode === "exclude" ? !matched : matched;
+}
+
+function getAllVaultFolderPaths(app) {
+  const folders = [];
+  try {
+    const all = app?.vault?.getAllLoadedFiles?.() || [];
+    for (const item of all) {
+      if (item && Array.isArray(item.children)) {
+        const p = normalizeFolderRule(item.path || "/");
+        if (p) folders.push(p);
+      }
+    }
+  } catch (_) {}
+  const unique = Array.from(new Set(folders));
+  unique.sort((a, b) => {
+    if (a === "/") return -1;
+    if (b === "/") return 1;
+    return a.localeCompare(b);
+  });
+  return unique;
 }
 
 const AVAK_GITHUB_REPO = "singhaf9270/Obsidian--Avak";
@@ -459,31 +923,92 @@ const DEFAULT_FRONTMATTER_TEMPLATE = [
   "created: {{datetime}}",
   "date: {{jalali_date}}",
   "gregorian: {{gregorian_date}}",
+  "audio: {{audio}}",
   "source: {{source}}",
   "language: {{language}}",
   "tags:",
   "  - avak",
 ].join("\n");
 
-const FRONTMATTER_VARIABLES = [
-  "{{date}}",
-  "{{jalali_date}}",
-  "{{jalali_year}}",
-  "{{jalali_month}}",
-  "{{jalali_month_name}}",
-  "{{jalali_month_name_en}}",
-  "{{jalali_day}}",
-  "{{season}}",
-  "{{season_en}}",
-  "{{gregorian_date}}",
-  "{{hijri_date}}",
-  "{{time}}",
-  "{{datetime}}",
-  "{{holiday}}",
-  "{{events}}",
-  "{{source}}",
-  "{{language}}",
+const FRONTMATTER_PRESETS = [
+  {
+    id: "default",
+    labelFa: "کامل (پیش‌فرض)",
+    labelEn: "Full (Default)",
+    template: DEFAULT_FRONTMATTER_TEMPLATE,
+  },
+  {
+    id: "minimal",
+    labelFa: "مینیمال",
+    labelEn: "Minimal",
+    template: [
+      "date: {{date}}",
+      "audio: {{audio}}",
+      "tags:",
+      "  - avak",
+    ].join("\n"),
+  },
+  {
+    id: "meeting",
+    labelFa: "جلسه و مرور صوتی",
+    labelEn: "Meeting & Audio",
+    template: [
+      "created: {{datetime}}",
+      "date: {{jalali_date}}",
+      "month: {{jalali_month_name}}",
+      "audio: {{audio}}",
+      "audio_file: {{audio_name}}",
+      "source: {{source}}",
+      "language: {{language}}",
+      "tags:",
+      "  - avak",
+      "  - meeting",
+    ].join("\n"),
+  },
 ];
+
+const FRONTMATTER_VARIABLE_GROUPS = [
+  {
+    titleFa: "فایل صوتی و منبع",
+    titleEn: "Audio & Source",
+    items: [
+      { token: "{{audio}}", descFa: "لینک فایل صوتی ([[...]] یا file:///)", descEn: "Audio file link ([[...]] or file:///)" },
+      { token: "{{audio_name}}", descFa: "نام فایل صوتی", descEn: "Audio filename" },
+      { token: "{{audio_path}}", descFa: "مسیر خام فایل صوتی", descEn: "Raw audio file path" },
+      { token: "{{source}}", descFa: "منبع (live یا نام فایل)", descEn: "Source (live or file name)" },
+      { token: "{{language}}", descFa: "زبان تشخیص", descEn: "Recognition language" },
+    ],
+  },
+  {
+    titleFa: "تاریخ و زمان",
+    titleEn: "Date & Time",
+    items: [
+      { token: "{{date}}", descFa: "تاریخ فعال (شمسی یا میلادی)", descEn: "Active date (Jalali or Gregorian)" },
+      { token: "{{jalali_date}}", descFa: "تاریخ شمسی", descEn: "Jalali date" },
+      { token: "{{gregorian_date}}", descFa: "تاریخ میلادی", descEn: "Gregorian date" },
+      { token: "{{hijri_date}}", descFa: "تاریخ هجری قمری", descEn: "Hijri date" },
+      { token: "{{time}}", descFa: "ساعت ثبت", descEn: "Current time" },
+      { token: "{{datetime}}", descFa: "تاریخ و ساعت", descEn: "Date and time" },
+    ],
+  },
+  {
+    titleFa: "جزئیات تقویم فارسی",
+    titleEn: "Persian Calendar Details",
+    items: [
+      { token: "{{jalali_year}}", descFa: "سال شمسی", descEn: "Jalali year" },
+      { token: "{{jalali_month}}", descFa: "شماره ماه شمسی", descEn: "Jalali month number" },
+      { token: "{{jalali_month_name}}", descFa: "نام ماه شمسی", descEn: "Persian month name" },
+      { token: "{{jalali_month_name_en}}", descFa: "نام انگلیسی ماه شمسی", descEn: "English Jalali month" },
+      { token: "{{jalali_day}}", descFa: "روز ماه شمسی", descEn: "Jalali day" },
+      { token: "{{season}}", descFa: "فصل (فارسی)", descEn: "Season (Persian)" },
+      { token: "{{season_en}}", descFa: "فصل (انگلیسی)", descEn: "Season (English)" },
+      { token: "{{holiday}}", descFa: "تعطیل رسمی (true/false)", descEn: "Official holiday flag" },
+      { token: "{{events}}", descFa: "مناسبت‌های روز", descEn: "Calendar events" },
+    ],
+  },
+];
+
+const FRONTMATTER_VARIABLES = FRONTMATTER_VARIABLE_GROUPS.flatMap((g) => g.items.map((i) => i.token));
 
 function getPersianCalendarApi(app) {
   try {
@@ -630,17 +1155,47 @@ function buildFrontmatterBlock(app, settings, meta = {}) {
     hijriBasis: settings?.hijriBasis || "iran",
   });
 
+  const rawAudioLink = String(meta.audio || "").trim();
+  const hasAudio = Boolean(rawAudioLink && rawAudioLink !== "/" && rawAudioLink !== "[[/]]");
+  const cleanAudioPath = hasAudio ? parseFrontmatterAudioValue(rawAudioLink) : "";
+  const cleanAudioName = String(meta.audio_name || (cleanAudioPath ? cleanAudioPath.split(/[\\/]/).pop() : "") || "").trim();
+
   const vars = {
     ...tokens,
     source: meta.source || "voice",
     language: meta.language || settings?.language || "fa",
+    audio: hasAudio ? rawAudioLink : "",
+    audio_link: hasAudio ? rawAudioLink : "",
+    audio_path: cleanAudioPath,
+    audio_name: cleanAudioName,
   };
 
-  const rendered = template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
-    return Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : "";
-  });
+  const AUDIO_KEYS = new Set(["audio", "audio_link", "audio_path", "audio_name"]);
+  const outLines = [];
+  for (const line of template.split(/\r?\n/)) {
+    // If line references an audio token and no audio link exists for this note, cleanly omit that YAML line
+    const audioMatch = line.match(/\{\{\s*(audio|audio_link|audio_path|audio_name)\s*\}\}/);
+    if (audioMatch && !hasAudio) {
+      continue;
+    }
 
-  return `---\n${rendered}\n---\n\n`;
+    const renderedLine = line.replace(/([\"']?)\{\{\s*([a-zA-Z0-9_]+)\s*\}\}([\"']?)/g, (full, q1, key, q2) => {
+      if (!Object.prototype.hasOwnProperty.call(vars, key)) return "";
+      const val = String(vars[key] ?? "");
+      if (!val) return q1 && q2 ? `${q1}${q2}` : "";
+      if (AUDIO_KEYS.has(key)) {
+        // Always ensure YAML-safe quoting for [[wikilinks]] and file:/// links without double-quoting
+        const escaped = val.replace(/"/g, '\\"');
+        return `"${escaped}"`;
+      }
+      return `${q1}${val}${q2}`;
+    });
+    outLines.push(renderedLine);
+  }
+
+  const finalBody = outLines.join("\n").trim();
+  if (!finalBody) return "";
+  return `---\n${finalBody}\n---\n\n`;
 }
 
 
@@ -689,13 +1244,13 @@ class AudioCapture {
     }
 
     try {
-      const mobile = isMobilePlatform();
-      // echoCancellation: false avoids Android MODE_IN_COMMUNICATION + heavy WebRTC DSP buffer delay
+      // Keep echoCancellation: false (avoids Android VoIP MODE_IN_COMMUNICATION delay),
+      // while keeping noiseSuppression: true on mobile too for high Persian recognition accuracy.
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: false,
-          noiseSuppression: !mobile,
+          noiseSuppression: true,
           autoGainControl: true,
         },
         video: false,
@@ -1104,7 +1659,7 @@ let directQueue = [];
 let directQueuedSamples = 0;
 let directDrainScheduled = false;
 let lastDirectPushEnd = 0;
-const MAX_DIRECT_QUEUE_SAMPLES = 13600; // 0.85s strict latency ceiling
+const MAX_DIRECT_QUEUE_SAMPLES = 24000; // 1.5s latency ceiling — preserves short Persian syllables under CPU spikes
 const BEAM = 1;
 const decoder = new TextDecoder("utf-8");
 const encoder = new TextEncoder();
@@ -1585,8 +2140,8 @@ class TinyAsrEngine {
 
   pushAudioChunk(pcm16kMono) {
     if (this._state !== "listening" || !this.worker) return;
-    // Keep fallback queue capped at 0.85s so live dictation never enters a multi-second lag spiral
-    const MAX_QUEUED_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.85);
+    // Keep fallback queue capped at 1.5s so short Persian syllables are never dropped on CPU spikes
+    const MAX_QUEUED_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 1.5);
     if (this.liveQueuedSamples + pcm16kMono.length > MAX_QUEUED_SAMPLES) {
       while (this.liveQueue.length > 0 && this.liveQueuedSamples + pcm16kMono.length > MAX_QUEUED_SAMPLES) {
         const dropped = this.liveQueue.shift();
@@ -2061,6 +2616,15 @@ function buildMultipartFormData(fields, filePart) {
 
   for (const [name, value] of Object.entries(fields || {})) {
     if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item === undefined || item === null || item === "") continue;
+        chunks.push(
+          enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(item)}\r\n`)
+        );
+      }
+      continue;
+    }
     chunks.push(
       enc.encode(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(value)}\r\n`)
     );
@@ -2117,11 +2681,14 @@ class ApiTranscriptionClient {
       throw new Error("API endpoint URL is not configured.");
     }
 
-    const doRequest = async (respFormat) => {
+    const doRequest = async (respFormat, withWordGranularity = false) => {
       const fields = {
         model: profile.model || "whisper-1",
         response_format: respFormat || "json",
       };
+      if (respFormat === "verbose_json" && withWordGranularity) {
+        fields["timestamp_granularities[]"] = ["word", "segment"];
+      }
       const apiLang = mapLanguageForWhisperApi(options.language);
       if (apiLang) fields.language = apiLang;
       if (profile.prompt && profile.prompt.trim()) {
@@ -2167,12 +2734,17 @@ class ApiTranscriptionClient {
     };
 
     let fmt = profile.responseFormat || "verbose_json";
-    let res = await doRequest(fmt);
+    const wantsWords = options.requestWords !== false && fmt === "verbose_json";
+    let res = await doRequest(fmt, wantsWords);
 
-    // Fallback: some endpoints (e.g., gpt-4o-mini-transcribe) reject verbose_json with 400
+    // Fallback 1: if endpoint rejects timestamp_granularities[] with 400, retry plain verbose_json
+    if (res.status === 400 && fmt === "verbose_json" && wantsWords) {
+      res = await doRequest("verbose_json", false);
+    }
+    // Fallback 2: some endpoints (e.g., gpt-4o-mini-transcribe) reject verbose_json with 400
     if (res.status === 400 && fmt === "verbose_json") {
       fmt = "json";
-      res = await doRequest(fmt);
+      res = await doRequest(fmt, false);
     }
 
     if (res.status < 200 || res.status >= 300) {
@@ -2182,13 +2754,13 @@ class ApiTranscriptionClient {
     }
 
     if (fmt === "text") {
-      return { text: String(res.text || "").trim(), segments: [] };
+      return { text: String(res.text || "").trim(), segments: [], words: [] };
     }
 
     let data = res.json;
     if (!data && res.text) {
       try { data = JSON.parse(res.text); } catch (_) {
-        return { text: String(res.text).trim(), segments: [] };
+        return { text: String(res.text).trim(), segments: [], words: [] };
       }
     }
 
@@ -2198,12 +2770,36 @@ class ApiTranscriptionClient {
             start: Number(s.start) || 0,
             end: Number(s.end) || 0,
             text: String(s.text || "").trim(),
+            words: Array.isArray(s.words)
+              ? s.words
+                  .map((w) => ({
+                    word: String(w.word ?? w.text ?? "").trim(),
+                    start: Number(w.start),
+                    end: Number(w.end),
+                  }))
+                  .filter((w) => w.word && Number.isFinite(w.start))
+              : [],
           }))
           .filter((s) => s.text)
       : [];
 
+    let words = [];
+    if (Array.isArray(data?.words) && data.words.length) {
+      words = data.words
+        .map((w) => ({
+          word: String(w.word ?? w.text ?? "").trim(),
+          start: Number(w.start),
+          end: Number(w.end),
+        }))
+        .filter((w) => w.word && Number.isFinite(w.start));
+    } else if (segments.some((s) => s.words.length > 0)) {
+      for (const s of segments) {
+        for (const w of s.words) words.push(w);
+      }
+    }
+
     const text = String(data?.text || segments.map((s) => s.text).join(" ") || "").trim();
-    return { text, segments };
+    return { text, segments, words };
   }
 
   static async testProfile(profile, language = "fa") {
@@ -2213,7 +2809,1468 @@ class ApiTranscriptionClient {
     return await ApiTranscriptionClient.transcribeWav(wav, profile, {
       language,
       fileName: "avak-test.wav",
+      requestWords: false,
     });
+  }
+}
+
+
+
+// ============================================================================
+// 3.6. Telegram-Style Audio-Synced Word / Sentence Highlight Engine
+// ============================================================================
+
+const AVAK_HIGHLIGHT_COLORS = [
+  { id: "accent", labelFa: "رنگ تم", labelEn: "Theme accent", swatch: "var(--interactive-accent)" },
+  { id: "yellow", labelFa: "زرد", labelEn: "Yellow", swatch: "var(--color-yellow, #eab308)" },
+  { id: "green", labelFa: "سبز", labelEn: "Green", swatch: "var(--color-green, #22c55e)" },
+  { id: "blue", labelFa: "آبی", labelEn: "Blue", swatch: "var(--color-blue, #3b82f6)" },
+  { id: "purple", labelFa: "بنفش", labelEn: "Purple", swatch: "var(--color-purple, #a855f7)" },
+  { id: "pink", labelFa: "صورتی", labelEn: "Pink", swatch: "var(--color-pink, #ec4899)" },
+  { id: "orange", labelFa: "نارنجی", labelEn: "Orange", swatch: "var(--color-orange, #f97316)" },
+];
+
+function applyAvakHighlightColorToDom(colorId = "accent") {
+  try {
+    if (!document?.body) return;
+    const valid = AVAK_HIGHLIGHT_COLORS.some((c) => c.id === colorId) ? colorId : "accent";
+    if (valid === "accent") {
+      delete document.body.dataset.avakHlColor;
+    } else {
+      document.body.dataset.avakHlColor = valid;
+    }
+  } catch (_) {}
+}
+
+const AVAK_SYNC_TIMINGS_LS_KEY = "avak:sync-timings-v1";
+const AVAK_SYNC_MAX_NOTES = 50;
+const AVAK_SYNC_SENTENCE_END_RE = /[.?!؟!\n]+$/;
+
+function normalizeSyncWordToken(raw) {
+  return String(raw || "")
+    .replace(/[\u064B-\u065F\u0670\u200C\u200D\u200E\u200F\u2066-\u2069]/g, "")
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+    .toLowerCase();
+}
+
+function appendDistributedWordTimings(targetArr, text, startSec, endSec, sentState) {
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (!words.length) return;
+
+  const s0 = Math.max(0, Number(startSec) || 0);
+  const minDur = Math.max(0.2, words.length * 0.14);
+  const s1 = Number.isFinite(endSec) && endSec > s0 + 0.08 ? endSec : (s0 + Math.max(minDur, words.length * 0.34));
+  const totalSpan = Math.max(0.15, s1 - s0);
+
+  const weights = words.map((w) => Math.max(2, normalizeSyncWordToken(w).length || w.length));
+  const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+
+  let acc = 0;
+  for (let i = 0; i < words.length; i++) {
+    const rawW = words[i];
+    const frac0 = acc / weightSum;
+    acc += weights[i];
+    const frac1 = acc / weightSum;
+    const wStart = s0 + totalSpan * frac0;
+    const wEnd = Math.max(wStart + 0.05, s0 + totalSpan * frac1);
+    const norm = normalizeSyncWordToken(rawW);
+    if (norm) {
+      targetArr.push([
+        rawW.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") || rawW,
+        Math.round(wStart * 100),
+        Math.round(wEnd * 100),
+        sentState.id,
+      ]);
+    }
+    if (AVAK_SYNC_SENTENCE_END_RE.test(rawW) && i < words.length - 1) {
+      sentState.id++;
+    }
+  }
+  sentState.id++;
+}
+
+function appendExactWordTimings(targetArr, timedWords, baseOffsetSec, fallbackStartSec, fallbackEndSec, sentState) {
+  if (!Array.isArray(timedWords) || !timedWords.length) return false;
+  let added = 0;
+  let prevEnd = Math.max(0, Number(fallbackStartSec) || 0);
+
+  for (let i = 0; i < timedWords.length; i++) {
+    const item = timedWords[i];
+    const rawText = String(item?.word ?? item?.text ?? "").trim();
+    if (!rawText) continue;
+
+    const subWords = rawText.split(/\s+/).filter(Boolean);
+    const rawStartVal = (item.start !== undefined && item.start !== null) ? item.start : item.startSec;
+    const rawEndVal = (item.end !== undefined && item.end !== null) ? item.end : item.endSec;
+    const rawStart = (rawStartVal !== undefined && rawStartVal !== null && rawStartVal !== "") ? Number(rawStartVal) : NaN;
+    const rawEnd = (rawEndVal !== undefined && rawEndVal !== null && rawEndVal !== "") ? Number(rawEndVal) : NaN;
+
+    let wStart = Number.isFinite(rawStart) ? Math.max(0, baseOffsetSec + rawStart) : prevEnd;
+    if (wStart < prevEnd - 0.15 && prevEnd > 0) wStart = prevEnd;
+
+    let wEnd;
+    if (Number.isFinite(rawEnd) && rawEnd > (Number.isFinite(rawStart) ? rawStart : 0)) {
+      wEnd = Math.max(wStart + 0.06, baseOffsetSec + rawEnd);
+    } else {
+      const nextItem = timedWords[i + 1];
+      const nextVal = nextItem ? ((nextItem.start !== undefined && nextItem.start !== null) ? nextItem.start : nextItem.startSec) : null;
+      const nextRawStart = (nextVal !== undefined && nextVal !== null && nextVal !== "") ? Number(nextVal) : NaN;
+      if (Number.isFinite(nextRawStart) && (baseOffsetSec + nextRawStart) > wStart + 0.04) {
+        wEnd = Math.min(wStart + 1.4, baseOffsetSec + nextRawStart);
+      } else {
+        wEnd = Math.max(wStart + 0.18, Math.min(wStart + 0.65, Number.isFinite(fallbackEndSec) && fallbackEndSec > wStart ? fallbackEndSec : wStart + 0.34));
+      }
+    }
+
+    if (added > 0 && wStart - prevEnd > 1.15) {
+      sentState.id++;
+    }
+
+    if (subWords.length === 1) {
+      const norm = normalizeSyncWordToken(subWords[0]);
+      if (norm) {
+        targetArr.push([
+          subWords[0].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") || subWords[0],
+          Math.round(wStart * 100),
+          Math.round(wEnd * 100),
+          sentState.id,
+        ]);
+        added++;
+      }
+      if (AVAK_SYNC_SENTENCE_END_RE.test(subWords[0]) && i < timedWords.length - 1) {
+        sentState.id++;
+      }
+    } else {
+      appendDistributedWordTimings(targetArr, rawText, wStart, wEnd, sentState);
+      added += subWords.length;
+    }
+    prevEnd = Math.max(prevEnd, wEnd);
+  }
+
+  if (added > 0) sentState.id++;
+  return added > 0;
+}
+
+class AvakWordTimingStore {
+  constructor(app, plugin) {
+    this.app = app;
+    this.plugin = plugin;
+    this.loaded = false;
+    this.loadingPromise = null;
+    this.data = {};
+    this.saveTimer = null;
+  }
+
+  getStorageFilePath() {
+    const dir = this.plugin?.manifest?.dir;
+    if (!dir) return "";
+    return normalizePath(`${dir}/avak-sync-timings.json`);
+  }
+
+  async ensureLoaded() {
+    if (this.loaded) return;
+    if (this.loadingPromise) return this.loadingPromise;
+    this.loadingPromise = (async () => {
+      try {
+        const path = this.getStorageFilePath();
+        if (path && this.app?.vault?.adapter) {
+          const exists = await this.app.vault.adapter.exists(path);
+          if (exists) {
+            const raw = await this.app.vault.adapter.read(path);
+            const parsed = JSON.parse(raw || "{}");
+            if (parsed && typeof parsed === "object") {
+              this.data = parsed;
+              this.loaded = true;
+              return;
+            }
+          }
+        }
+      } catch (_) {}
+      try {
+        if (typeof localStorage !== "undefined") {
+          const raw = localStorage.getItem(AVAK_SYNC_TIMINGS_LS_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+              this.data = parsed;
+            }
+          }
+        }
+      } catch (_) {}
+      this.loaded = true;
+    })().finally(() => {
+      this.loadingPromise = null;
+    });
+    return this.loadingPromise;
+  }
+
+  schedulePersist() {
+    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      this.persistNow().catch(() => {});
+    }, 350);
+  }
+
+  async persistNow() {
+    this.pruneOldEntries();
+    const serialized = JSON.stringify(this.data);
+    try {
+      const path = this.getStorageFilePath();
+      if (path && this.app?.vault?.adapter) {
+        await this.app.vault.adapter.write(path, serialized);
+        return;
+      }
+    } catch (_) {}
+    try {
+      if (typeof localStorage !== "undefined" && serialized.length < 3500000) {
+        localStorage.setItem(AVAK_SYNC_TIMINGS_LS_KEY, serialized);
+      }
+    } catch (_) {}
+  }
+
+  pruneOldEntries() {
+    const keys = Object.keys(this.data);
+    if (keys.length <= AVAK_SYNC_MAX_NOTES) return;
+    keys.sort((a, b) => (this.data[b]?.t || 0) - (this.data[a]?.t || 0));
+    for (let i = AVAK_SYNC_MAX_NOTES; i < keys.length; i++) {
+      delete this.data[keys[i]];
+    }
+  }
+
+  async saveForNote(notePath, tuples, options = {}) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    if (!cleanPath || !Array.isArray(tuples) || !tuples.length) return;
+    await this.ensureLoaded();
+
+    const sanitized = tuples
+      .filter((t) => Array.isArray(t) && t.length >= 3 && String(t[0] || "").trim())
+      .map((t) => [
+        String(t[0]).trim(),
+        Math.max(0, Math.round(Number(t[1]) || 0)),
+        Math.max(0, Math.round(Number(t[2]) || 0)),
+        Math.max(0, Math.round(Number(t[3]) || 0)),
+      ]);
+    if (!sanitized.length) return;
+
+    const existing = this.data[cleanPath]?.w;
+    let merged = sanitized;
+
+    if (options.merge && Array.isArray(existing) && existing.length) {
+      const newMin = sanitized[0][1];
+      const newMax = sanitized[sanitized.length - 1][2];
+      const kept = existing.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
+      if (kept.length) {
+        const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
+        const shiftedNew = sanitized.map(([w, s, e, sid]) => [w, s, e, sid + maxOldSent]);
+        merged = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
+      }
+    }
+
+    this.data[cleanPath] = {
+      t: Date.now(),
+      w: merged,
+    };
+    this.schedulePersist();
+  }
+
+  async getForNote(notePath) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    if (!cleanPath) return null;
+    await this.ensureLoaded();
+    const entry = this.data[cleanPath];
+    return Array.isArray(entry?.w) && entry.w.length ? entry.w : null;
+  }
+
+  async shiftForNote(notePath, deltaSec) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    const deltaCs = Math.round((Number(deltaSec) || 0) * 100);
+    if (!cleanPath || !deltaCs) return;
+    await this.ensureLoaded();
+    const entry = this.data[cleanPath];
+    if (!entry || !Array.isArray(entry.w) || !entry.w.length) return;
+    entry.w = entry.w.map(([w, s, e, sid]) => {
+      const ns = Math.max(0, s + deltaCs);
+      const ne = Math.max(ns + 5, e + deltaCs);
+      return [w, ns, ne, sid];
+    });
+    entry.t = Date.now();
+    this.schedulePersist();
+  }
+
+  async renameNote(oldPath, newPath) {
+    const oldClean = safeNormalizePath(oldPath || "");
+    const newClean = safeNormalizePath(newPath || "");
+    if (!oldClean || !newClean || oldClean === newClean) return;
+    await this.ensureLoaded();
+    if (this.data[oldClean]) {
+      this.data[newClean] = this.data[oldClean];
+      delete this.data[oldClean];
+      this.schedulePersist();
+    }
+  }
+
+  async deleteNote(notePath) {
+    const clean = safeNormalizePath(notePath || "");
+    if (!clean) return;
+    await this.ensureLoaded();
+    if (this.data[clean]) {
+      delete this.data[clean];
+      this.schedulePersist();
+    }
+  }
+}
+
+// Zero-reflow CM6 StateField for Telegram-style audio playback highlight
+let _avakSyncHighlightExt = null;
+function getAvakSyncHighlightExtension() {
+  if (_avakSyncHighlightExt !== null) return _avakSyncHighlightExt;
+  try {
+    const cmView = require("@codemirror/view");
+    const cmState = require("@codemirror/state");
+    if (!cmView?.EditorView || !cmView?.Decoration || !cmState?.StateEffect || !cmState?.StateField) {
+      _avakSyncHighlightExt = false;
+      return false;
+    }
+    const { EditorView, Decoration } = cmView;
+    const { StateEffect, StateField } = cmState;
+
+    const setHighlight = StateEffect.define();
+
+    const field = StateField.define({
+      create() {
+        return Decoration.none;
+      },
+      update(decos, tr) {
+        for (const e of tr.effects) {
+          if (e.is(setHighlight)) {
+            const payload = e.value;
+            if (!payload || !Number.isFinite(payload.from) || !Number.isFinite(payload.to) || payload.to <= payload.from) {
+              return Decoration.none;
+            }
+            const docLen = tr.state.doc.length;
+            const from = Math.max(0, Math.min(docLen, payload.from));
+            const to = Math.max(from, Math.min(docLen, payload.to));
+            if (to <= from) return Decoration.none;
+            const cls = payload.mode === "sentence"
+              ? "vt-sync-hl vt-sync-hl-sentence"
+              : "vt-sync-hl vt-sync-hl-word";
+            return Decoration.set([Decoration.mark({ class: cls }).range(from, to)]);
+          }
+        }
+        return decos.map(tr.changes);
+      },
+      provide: (f) => EditorView.decorations.from(f),
+    });
+
+    _avakSyncHighlightExt = { setHighlight, field };
+    return _avakSyncHighlightExt;
+  } catch (_) {
+    _avakSyncHighlightExt = false;
+    return false;
+  }
+}
+
+function tokenizeMarkdownForSync(docText) {
+  const text = String(docText || "");
+  if (!text) return [];
+
+  let scanStart = 0;
+  const fmMatch = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (fmMatch) scanStart = fmMatch[0].length;
+
+  const skipSpans = [];
+  const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\(obsidian:\/\/avak-play\?[^)]+\)\u2069?/g;
+  const plainRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?)(?!\]|\()/g;
+  let m;
+  while ((m = linkRe.exec(text)) !== null) {
+    if (m.index >= scanStart) skipSpans.push([m.index, m.index + m[0].length]);
+  }
+  while ((m = plainRe.exec(text)) !== null) {
+    const start = m.index + (m[1] ? m[1].length : 0);
+    if (start >= scanStart) skipSpans.push([start, start + m[2].length]);
+  }
+  skipSpans.sort((a, b) => a[0] - b[0]);
+
+  const tokens = [];
+  const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
+  wordRe.lastIndex = scanStart;
+  let skipIdx = 0;
+  while ((m = wordRe.exec(text)) !== null) {
+    const from = m.index;
+    const to = from + m[0].length;
+    while (skipIdx < skipSpans.length && skipSpans[skipIdx][1] <= from) skipIdx++;
+    if (skipIdx < skipSpans.length && from < skipSpans[skipIdx][1] && to > skipSpans[skipIdx][0]) {
+      continue;
+    }
+    const norm = normalizeSyncWordToken(m[0]);
+    if (norm) {
+      tokens.push({ norm, from, to });
+    }
+  }
+  return tokens;
+}
+
+function finalizeAlignedSpans(aligned) {
+  if (!Array.isArray(aligned) || !aligned.length) return [];
+  aligned.sort((a, b) => a.s - b.s || a.tokIdx - b.tokIdx);
+
+  // Ensure smooth monotonic end times so binary search & transitions never flicker
+  for (let i = 0; i < aligned.length; i++) {
+    const cur = aligned[i];
+    if (i + 1 < aligned.length) {
+      const next = aligned[i + 1];
+      if (next.s > cur.e && next.s - cur.e <= 1.8) {
+        cur.e = next.s;
+      }
+    }
+    if (cur.e <= cur.s) cur.e = cur.s + 0.2;
+  }
+
+  const sentBounds = new Map();
+  for (const item of aligned) {
+    const prev = sentBounds.get(item.sid);
+    if (!prev) {
+      sentBounds.set(item.sid, {
+        from: item.from,
+        to: item.to,
+        firstTok: item.tokIdx,
+        lastTok: item.tokIdx,
+      });
+    } else if (item.from >= prev.from && item.to - prev.from < 900) {
+      prev.to = Math.max(prev.to, item.to);
+      prev.lastTok = Math.max(prev.lastTok, item.tokIdx);
+    }
+  }
+
+  for (const item of aligned) {
+    const b = sentBounds.get(item.sid);
+    item.sf = b ? b.from : item.from;
+    item.st = b ? b.to : item.to;
+    item.sFirstTok = b ? b.firstTok : item.tokIdx;
+    item.sLastTok = b ? b.lastTok : item.tokIdx;
+  }
+  return aligned;
+}
+
+// Automatic fallback: builds word & sentence timings directly from [MM:SS] timestamps in Markdown
+// so highlights STILL work even on notes without saved avak-sync-timings.json (e.g. synced notes or older notes)
+function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDurationSec = 0) {
+  const text = String(docText || "");
+  if (!text || !Array.isArray(docTokens) || !docTokens.length) return [];
+
+  let scanStart = 0;
+  const fmMatch = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (fmMatch) scanStart = fmMatch[0].length;
+
+  const markers = [];
+  const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\(obsidian:\/\/avak-play\?([^)]+)\)\u2069?/g;
+  const plainRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
+  let m;
+  while ((m = linkRe.exec(text)) !== null) {
+    if (m.index < scanStart) continue;
+    const tMatch = m[2].match(/(?:^|&)t=(\d+(?:\.\d+)?)/);
+    const sec = tMatch ? parseFloat(tMatch[1]) : parseTimeTokenToSeconds(m[1]);
+    if (Number.isFinite(sec)) markers.push({ pos: m.index + m[0].length, sec: Math.max(0, sec) });
+  }
+  while ((m = plainRe.exec(text)) !== null) {
+    const start = m.index + (m[1] ? m[1].length : 0);
+    if (start < scanStart) continue;
+    const sec = parseTimeTokenToSeconds(m[3]);
+    if (Number.isFinite(sec)) markers.push({ pos: start + m[2].length, sec: Math.max(0, sec) });
+  }
+  if (!markers.length) return [];
+  markers.sort((a, b) => a.pos - b.pos);
+
+  const aligned = [];
+  let sentId = 0;
+  for (let i = 0; i < markers.length; i++) {
+    const mStart = markers[i].pos;
+    const mEnd = i + 1 < markers.length ? markers[i + 1].pos : text.length;
+    const segTokens = [];
+    for (let t = 0; t < docTokens.length; t++) {
+      const tok = docTokens[t];
+      if (tok.from >= mStart && tok.to <= mEnd) {
+        segTokens.push({ tok, idx: t });
+      }
+    }
+    if (!segTokens.length) continue;
+
+    const s0 = markers[i].sec;
+    const nextSec = i + 1 < markers.length ? markers[i + 1].sec : (mediaDurationSec > s0 + 0.5 ? mediaDurationSec : s0 + Math.max(2, segTokens.length * 0.36));
+    const span = Math.max(0.4, nextSec > s0 ? (nextSec - s0) : Math.max(2, segTokens.length * 0.36));
+
+    const weights = segTokens.map((x) => Math.max(2, x.tok.norm.length));
+    const wSum = weights.reduce((a, b) => a + b, 0) || 1;
+    let acc = 0;
+    for (let k = 0; k < segTokens.length; k++) {
+      const { tok, idx } = segTokens[k];
+      const f0 = acc / wSum;
+      acc += weights[k];
+      const f1 = acc / wSum;
+      const ws = s0 + span * f0;
+      const we = Math.max(ws + 0.08, s0 + span * f1);
+      aligned.push({ s: ws, e: we, sid: sentId, from: tok.from, to: tok.to, tokIdx: idx });
+
+      // Split sentence on sentence punctuation or line break right after this token
+      const afterSlice = text.slice(tok.to, Math.min(text.length, tok.to + 4));
+      if (/^[.?!؟!]|\n/.test(afterSlice) && k < segTokens.length - 1) {
+        sentId++;
+      }
+    }
+    sentId++;
+  }
+  return finalizeAlignedSpans(aligned);
+}
+
+// Automatic fallback for Reading View DOM: builds word & sentence timings directly from rendered .vt-ts-pill / .vt-ts-link markers
+function buildReadingViewAlignedFromPills(previewEl, mediaDurationSec = 0) {
+  if (!previewEl) return { tokens: [], aligned: [] };
+  const tokens = [];
+  const markers = [];
+  try {
+    const walker = document.createTreeWalker(previewEl, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === 1) {
+        if (node.classList?.contains("vt-ts-pill") || node.classList?.contains("vt-ts-link")) {
+          const secAttr = node.dataset?.avakSec;
+          let sec = secAttr !== undefined ? parseFloat(secAttr) : NaN;
+          if (!Number.isFinite(sec)) sec = parseTimeTokenToSeconds(node.textContent || "");
+          if (Number.isFinite(sec)) {
+            markers.push({ tokStart: tokens.length, sec: Math.max(0, sec) });
+          }
+        }
+        continue;
+      }
+      const val = node.nodeValue;
+      if (!val || !val.trim()) continue;
+      const p = node.parentElement;
+      if (!p || p.closest(".frontmatter-container, .metadata-container, .vt-ts-pill, .vt-ts-link, code, pre, script, style")) {
+        continue;
+      }
+      wordRe.lastIndex = 0;
+      let m;
+      while ((m = wordRe.exec(val)) !== null) {
+        const norm = normalizeSyncWordToken(m[0]);
+        if (norm) {
+          tokens.push({ norm, from: m.index, to: m.index + m[0].length, node, rawAfter: val.slice(m.index + m[0].length, m.index + m[0].length + 2) });
+        }
+      }
+    }
+  } catch (_) {}
+
+  if (!markers.length || !tokens.length) return { tokens, aligned: [] };
+
+  const aligned = [];
+  let sentId = 0;
+  for (let i = 0; i < markers.length; i++) {
+    const startIdx = markers[i].tokStart;
+    const endIdx = i + 1 < markers.length ? markers[i + 1].tokStart : tokens.length;
+    if (endIdx <= startIdx) continue;
+    const count = endIdx - startIdx;
+    const s0 = markers[i].sec;
+    const nextSec = i + 1 < markers.length ? markers[i + 1].sec : (mediaDurationSec > s0 + 0.5 ? mediaDurationSec : s0 + Math.max(2, count * 0.36));
+    const span = Math.max(0.4, nextSec > s0 ? (nextSec - s0) : Math.max(2, count * 0.36));
+
+    let wSum = 0;
+    for (let k = startIdx; k < endIdx; k++) wSum += Math.max(2, tokens[k].norm.length);
+    wSum = wSum || 1;
+
+    let acc = 0;
+    for (let k = startIdx; k < endIdx; k++) {
+      const tok = tokens[k];
+      const f0 = acc / wSum;
+      acc += Math.max(2, tok.norm.length);
+      const f1 = acc / wSum;
+      const ws = s0 + span * f0;
+      const we = Math.max(ws + 0.08, s0 + span * f1);
+      aligned.push({ s: ws, e: we, sid: sentId, from: tok.from, to: tok.to, tokIdx: k });
+      if (/^[.?!؟!]/.test(tok.rawAfter || "") && k < endIdx - 1) sentId++;
+    }
+    sentId++;
+  }
+  return { tokens, aligned: finalizeAlignedSpans(aligned) };
+}
+
+function alignTimedWordsToTokens(tuples, docTokens) {
+  if (!Array.isArray(tuples) || !tuples.length || !Array.isArray(docTokens) || !docTokens.length) {
+    return [];
+  }
+
+  const timedNorms = tuples.map((t) => normalizeSyncWordToken(t[0]));
+  const totalDoc = docTokens.length;
+  const totalTimed = tuples.length;
+
+  let docIdx = 0;
+  let foundAnchor = false;
+  const probeLimit = Math.min(totalTimed, 15);
+  for (let p = 0; p < probeLimit && !foundAnchor; p++) {
+    const w0 = timedNorms[p];
+    if (!w0) continue;
+    const w1 = p + 1 < totalTimed ? timedNorms[p + 1] : "";
+    for (let j = 0; j < totalDoc; j++) {
+      if (docTokens[j].norm !== w0) continue;
+      if (!w1 || (j + 1 < totalDoc && docTokens[j + 1].norm === w1)) {
+        docIdx = Math.max(0, j - p);
+        foundAnchor = true;
+        break;
+      }
+    }
+  }
+
+  const aligned = [];
+  const LOOKAHEAD_DOC = 18;
+  const LOOKAHEAD_TIMED = 8;
+
+  let tIdx = 0;
+  while (tIdx < totalTimed && docIdx < totalDoc) {
+    const targetNorm = timedNorms[tIdx];
+    if (!targetNorm) {
+      tIdx++;
+      continue;
+    }
+
+    let matchedDoc = -1;
+    const maxDoc = Math.min(totalDoc, docIdx + LOOKAHEAD_DOC);
+    for (let j = docIdx; j < maxDoc; j++) {
+      if (docTokens[j].norm === targetNorm) {
+        matchedDoc = j;
+        break;
+      }
+    }
+
+    if (matchedDoc !== -1) {
+      const tuple = tuples[tIdx];
+      const tok = docTokens[matchedDoc];
+      aligned.push({
+        s: tuple[1] / 100,
+        e: Math.max(tuple[1] / 100 + 0.08, tuple[2] / 100),
+        sid: tuple[3] || 0,
+        from: tok.from,
+        to: tok.to,
+        tokIdx: matchedDoc,
+      });
+      docIdx = matchedDoc + 1;
+      tIdx++;
+      continue;
+    }
+
+    let resynced = false;
+    const maxT = Math.min(totalTimed, tIdx + LOOKAHEAD_TIMED);
+    for (let k = tIdx + 1; k < maxT; k++) {
+      if (timedNorms[k] && timedNorms[k] === docTokens[docIdx].norm) {
+        tIdx = k;
+        resynced = true;
+        break;
+      }
+    }
+    if (!resynced) {
+      tIdx++;
+    }
+  }
+
+  return finalizeAlignedSpans(aligned);
+}
+
+function findActiveAlignedWord(aligned, sec) {
+  if (!aligned || !aligned.length) return null;
+  let lo = 0;
+  let hi = aligned.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (aligned[mid].s <= sec + 0.06) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (best < 0) return null;
+  const item = aligned[best];
+  if (sec > item.e + 2.5) return null;
+  return item;
+}
+
+class AvakPlaybackHighlighter {
+  constructor(app, plugin) {
+    this.app = app;
+    this.plugin = plugin;
+    this.cacheNotePath = "";
+    this.cacheDocLen = -1;
+    this.cacheDocSample = "";
+    this.cacheTimingsRef = undefined;
+    this.cacheMediaDur = 0;
+    this.cacheAligned = [];
+    this.cacheRvEl = null;
+    this.cacheRvTimingsRef = undefined;
+    this.cacheRvDur = 0;
+    this.cacheRvTokens = [];
+    this.cacheRvAligned = [];
+    this.activeCmView = null;
+    this.activeRvMarks = [];
+    this.lastAppliedKey = "";
+    this.pendingFetchNote = "";
+    this.lastReqNote = "";
+    this.lastReqSec = 0;
+    this.lastReqDur = 0;
+    this.cachedTimingsByNote = new Map();
+  }
+
+  invalidateNote(notePath = "") {
+    const clean = safeNormalizePath(notePath || "");
+    if (clean) {
+      this.cachedTimingsByNote.delete(clean);
+      if (this.cacheNotePath === clean) {
+        this.cacheNotePath = "";
+        this.cacheAligned = [];
+        this.cacheRvEl = null;
+        this.cacheRvAligned = [];
+      }
+    } else {
+      this.cachedTimingsByNote.clear();
+      this.cacheNotePath = "";
+      this.cacheAligned = [];
+      this.cacheRvEl = null;
+      this.cacheRvAligned = [];
+    }
+  }
+
+  clearReadingViewMarks() {
+    if (!this.activeRvMarks.length) return;
+    const parentsToNormalize = new Set();
+    for (const mark of this.activeRvMarks) {
+      try {
+        const parent = mark.parentNode;
+        if (!parent) continue;
+        while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+        mark.remove();
+        parentsToNormalize.add(parent);
+      } catch (_) {}
+    }
+    this.activeRvMarks = [];
+    for (const p of parentsToNormalize) {
+      try { p.normalize(); } catch (_) {}
+    }
+    // Text nodes were merged back — force re-scan next time Reading View updates
+    this.cacheRvEl = null;
+  }
+
+  clear() {
+    this.lastAppliedKey = "";
+    const ext = getAvakSyncHighlightExtension();
+    if (ext && this.activeCmView?.state && typeof this.activeCmView.dispatch === "function") {
+      try {
+        if (this.activeCmView.state.field(ext.field, false) !== undefined) {
+          this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] });
+        }
+      } catch (_) {}
+    }
+    this.activeCmView = null;
+    this.clearReadingViewMarks();
+  }
+
+  findMarkdownViewForNote(notePath) {
+    const clean = safeNormalizePath(notePath || "");
+    const active = this.app?.workspace?.getActiveViewOfType?.(MarkdownView);
+    if (active?.file?.path && (!clean || safeNormalizePath(active.file.path) === clean)) {
+      return active;
+    }
+    if (!clean) return null;
+    const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
+    for (const leaf of leaves) {
+      if (leaf?.view instanceof MarkdownView && safeNormalizePath(leaf.view.file?.path || "") === clean) {
+        return leaf.view;
+      }
+    }
+    return null;
+  }
+
+  ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec) {
+    const roundedDur = Math.round(Number(mediaDurationSec) || 0);
+    if (
+      this.cacheRvEl === previewEl &&
+      this.cacheRvTimingsRef === tuples &&
+      (tuples || this.cacheRvDur === roundedDur) &&
+      this.cacheRvAligned.length
+    ) {
+      return { tokens: this.cacheRvTokens, aligned: this.cacheRvAligned };
+    }
+
+    let tokens = [];
+    let aligned = [];
+
+    if (Array.isArray(tuples) && tuples.length) {
+      try {
+        const walker = document.createTreeWalker(previewEl, NodeFilter.SHOW_TEXT);
+        const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
+        let node;
+        while ((node = walker.nextNode())) {
+          const val = node.nodeValue;
+          if (!val || !val.trim()) continue;
+          const p = node.parentElement;
+          if (!p || p.closest(".frontmatter-container, .metadata-container, .vt-ts-pill, .vt-ts-link, code, pre, script, style")) {
+            continue;
+          }
+          wordRe.lastIndex = 0;
+          let m;
+          while ((m = wordRe.exec(val)) !== null) {
+            const norm = normalizeSyncWordToken(m[0]);
+            if (norm) {
+              tokens.push({ norm, from: m.index, to: m.index + m[0].length, node });
+            }
+          }
+        }
+      } catch (_) {}
+      aligned = alignTimedWordsToTokens(tuples, tokens);
+    }
+
+    if (!aligned.length) {
+      const fb = buildReadingViewAlignedFromPills(previewEl, mediaDurationSec);
+      tokens = fb.tokens;
+      aligned = fb.aligned;
+    }
+
+    this.cacheRvEl = previewEl;
+    this.cacheRvTimingsRef = tuples;
+    this.cacheRvDur = roundedDur;
+    this.cacheRvTokens = tokens;
+    this.cacheRvAligned = aligned;
+    return { tokens, aligned };
+  }
+
+  applyReadingViewMark(tokens, startTokIdx, endTokIdx, mode) {
+    this.clearReadingViewMarks();
+    const cls = mode === "sentence"
+      ? "vt-sync-hl vt-sync-hl-sentence vt-sync-hl-rv"
+      : "vt-sync-hl vt-sync-hl-word vt-sync-hl-rv";
+
+    // Group contiguous spans per text node (reverse offset order so offsets stay valid during splitText)
+    const perNode = new Map();
+    for (let i = startTokIdx; i <= endTokIdx; i++) {
+      const tok = tokens[i];
+      if (!tok?.node?.isConnected) continue;
+      const existing = perNode.get(tok.node);
+      if (!existing) {
+        perNode.set(tok.node, { from: tok.from, to: tok.to });
+      } else {
+        existing.from = Math.min(existing.from, tok.from);
+        existing.to = Math.max(existing.to, tok.to);
+      }
+    }
+
+    for (const [textNode, span] of perNode.entries()) {
+      try {
+        const val = textNode.nodeValue || "";
+        const from = Math.max(0, Math.min(val.length, span.from));
+        const to = Math.max(from, Math.min(val.length, span.to));
+        if (to <= from) continue;
+        const range = document.createRange();
+        range.setStart(textNode, from);
+        range.setEnd(textNode, to);
+        const mark = document.createElement("mark");
+        mark.className = cls;
+        range.surroundContents(mark);
+        this.activeRvMarks.push(mark);
+      } catch (_) {}
+    }
+  }
+
+  update(notePath, currentSec, mediaDurationSec = 0) {
+    const mode = this.plugin?.settings?.playbackHighlightMode || "word";
+    if (mode === "off") {
+      if (this.lastAppliedKey) this.clear();
+      return;
+    }
+
+    const cleanPath = safeNormalizePath(notePath || this.app?.workspace?.getActiveFile?.()?.path || "");
+    if (!cleanPath) {
+      if (this.lastAppliedKey) this.clear();
+      return;
+    }
+    if (typeof this.plugin?.isPathAllowed === "function" && !this.plugin.isPathAllowed(cleanPath)) {
+      if (this.lastAppliedKey) this.clear();
+      return;
+    }
+
+    this.lastReqNote = cleanPath;
+    this.lastReqSec = Number(currentSec) || 0;
+    this.lastReqDur = Number(mediaDurationSec) || 0;
+
+    if (!this.cachedTimingsByNote.has(cleanPath)) {
+      if (this.pendingFetchNote !== cleanPath && this.plugin?.timingStore) {
+        this.pendingFetchNote = cleanPath;
+        this.plugin.timingStore.getForNote(cleanPath).then((tuples) => {
+          this.pendingFetchNote = "";
+          this.cachedTimingsByNote.set(cleanPath, tuples || null);
+          if (this.lastReqNote === cleanPath) {
+            this.update(cleanPath, this.lastReqSec, this.lastReqDur);
+          }
+        }).catch(() => {
+          this.pendingFetchNote = "";
+          this.cachedTimingsByNote.set(cleanPath, null);
+          if (this.lastReqNote === cleanPath) {
+            this.update(cleanPath, this.lastReqSec, this.lastReqDur);
+          }
+        });
+      }
+      return;
+    }
+
+    const tuples = this.cachedTimingsByNote.get(cleanPath) || null;
+    const view = this.findMarkdownViewForNote(cleanPath);
+    if (!view) {
+      if (this.lastAppliedKey) this.clear();
+      return;
+    }
+
+    const isPreview = typeof view.getMode === "function" && view.getMode() === "preview";
+
+    if (isPreview) {
+      if (this.activeCmView) {
+        const ext = getAvakSyncHighlightExtension();
+        if (ext && this.activeCmView.state?.field?.(ext.field, false) !== undefined) {
+          try { this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch (_) {}
+        }
+        this.activeCmView = null;
+      }
+      const previewEl = view.previewMode?.containerEl?.querySelector?.(".markdown-preview-view")
+        || view.containerEl?.querySelector?.(".markdown-preview-view");
+      if (!previewEl) return;
+
+      // Clear active marks before checking alignment if cache was invalidated
+      if (this.cacheRvEl !== previewEl && this.activeRvMarks.length) {
+        this.clearReadingViewMarks();
+      }
+      const { tokens, aligned } = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec);
+      const hit = findActiveAlignedWord(aligned, currentSec);
+      if (!hit) {
+        if (this.lastAppliedKey) {
+          this.lastAppliedKey = "";
+          this.clearReadingViewMarks();
+        }
+        return;
+      }
+      const startIdx = mode === "sentence" ? hit.sFirstTok : hit.tokIdx;
+      const endIdx = mode === "sentence" ? hit.sLastTok : hit.tokIdx;
+      const key = `rv:${cleanPath}:${mode}:${startIdx}-${endIdx}`;
+      if (key === this.lastAppliedKey) return;
+
+      // Unwrap previous marks, re-acquire clean text nodes, then wrap new span
+      if (this.activeRvMarks.length) {
+        this.clearReadingViewMarks();
+      }
+      const fresh = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec);
+      const freshHit = findActiveAlignedWord(fresh.aligned, currentSec);
+      if (!freshHit) {
+        this.lastAppliedKey = "";
+        return;
+      }
+      const sIdx = mode === "sentence" ? freshHit.sFirstTok : freshHit.tokIdx;
+      const eIdx = mode === "sentence" ? freshHit.sLastTok : freshHit.tokIdx;
+      this.lastAppliedKey = `rv:${cleanPath}:${mode}:${sIdx}-${eIdx}`;
+      this.applyReadingViewMark(fresh.tokens, sIdx, eIdx, mode);
+      return;
+    }
+
+    if (this.activeRvMarks.length) {
+      this.clearReadingViewMarks();
+    }
+
+    const ext = getAvakSyncHighlightExtension();
+    const cm = view.editor?.cm;
+    if (!ext || !cm || !cm.state?.doc || cm.state.field(ext.field, false) === undefined) {
+      return;
+    }
+
+    const docLen = cm.state.doc.length;
+    const roundedDur = Math.round(Number(mediaDurationSec) || 0);
+    const docSample = docLen > 0
+      ? cm.state.doc.sliceString(0, Math.min(80, docLen)) + "|" + cm.state.doc.sliceString(Math.max(0, docLen - 80), docLen)
+      : "";
+
+    if (
+      this.cacheNotePath !== cleanPath ||
+      this.cacheDocLen !== docLen ||
+      this.cacheDocSample !== docSample ||
+      this.cacheTimingsRef !== tuples ||
+      (!tuples && this.cacheMediaDur !== roundedDur)
+    ) {
+      const fullText = cm.state.doc.toString();
+      const docTokens = tokenizeMarkdownForSync(fullText);
+      let aligned = tuples && tuples.length ? alignTimedWordsToTokens(tuples, docTokens) : [];
+      if (!aligned.length) {
+        aligned = buildAlignedFromMarkdownTimestamps(fullText, docTokens, mediaDurationSec);
+      }
+      this.cacheAligned = aligned;
+      this.cacheNotePath = cleanPath;
+      this.cacheDocLen = docLen;
+      this.cacheDocSample = docSample;
+      this.cacheTimingsRef = tuples;
+      this.cacheMediaDur = roundedDur;
+    }
+
+    const hit = findActiveAlignedWord(this.cacheAligned, currentSec);
+    if (!hit) {
+      if (this.lastAppliedKey) {
+        this.lastAppliedKey = "";
+        try { cm.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch (_) {}
+      }
+      return;
+    }
+
+    const from = mode === "sentence" ? hit.sf : hit.from;
+    const to = mode === "sentence" ? hit.st : hit.to;
+    const key = `cm:${cleanPath}:${mode}:${from}:${to}`;
+    if (key === this.lastAppliedKey && this.activeCmView === cm) return;
+
+    if (this.activeCmView && this.activeCmView !== cm) {
+      try { this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch (_) {}
+    }
+    this.activeCmView = cm;
+    this.lastAppliedKey = key;
+
+    try {
+      cm.dispatch({ effects: [ext.setHighlight.of({ from, to, mode })] });
+    } catch (_) {}
+  }
+}
+
+const MEDIA_EXTENSIONS_RE = /\.(wav|mp3|mpga|mpeg|m4a|aac|ogg|oga|opus|amr|3gp|3gpp|webm|flac|mp4|mov|m4v|mkv)$/i;
+
+function getMediaFileAcceptAttr() {
+  // On mobile WebViews (Android/iOS), combining dot extensions with wildcards breaks native MIME pickers
+  return isMobilePlatform()
+    ? "audio/*,video/*"
+    : "audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.amr,.3gp,.webm,.flac,.mp4,.mov,.m4v,.mkv";
+}
+
+function makeVisuallyHiddenFileInput(inputEl) {
+  if (!inputEl) return;
+  inputEl.style.position = "fixed";
+  inputEl.style.left = "-9999px";
+  inputEl.style.top = "-9999px";
+  inputEl.style.width = "1px";
+  inputEl.style.height = "1px";
+  inputEl.style.opacity = "0";
+  inputEl.style.pointerEvents = "none";
+}
+
+async function readFileAsArrayBuffer(file) {
+  if (!file) throw new Error("No file provided.");
+  if (typeof file.arrayBuffer === "function") {
+    try {
+      const buf = await file.arrayBuffer();
+      if (buf && buf.byteLength > 0) return buf;
+    } catch (_) {}
+  }
+  return await new Promise((resolve, reject) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer && reader.result.byteLength > 0) {
+          resolve(reader.result);
+        } else {
+          reject(new Error("Empty or unreadable audio file."));
+        }
+      };
+      reader.onerror = () => reject(reader.error || new Error("Failed to read audio file."));
+      reader.readAsArrayBuffer(file);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function decodeAudioBufferSafe(bytes, mobile = false) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error("Web Audio API (AudioContext) is unavailable.");
+  }
+
+  const runDecode = (ctx, arrBuf) =>
+    new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("Audio decode timed out."));
+        }
+      }, 45000);
+      const done = (ok, val) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        if (ok) resolve(val);
+        else reject(val || new Error("decodeAudioData failed"));
+      };
+      try {
+        // Support both Promise and legacy callback-style decodeAudioData (iOS WebKit)
+        const p = ctx.decodeAudioData(
+          arrBuf,
+          (decoded) => done(true, decoded),
+          (err) => done(false, err)
+        );
+        if (p && typeof p.then === "function") {
+          p.then((decoded) => done(true, decoded), (err) => done(false, err));
+        }
+      } catch (err) {
+        done(false, err);
+      }
+    });
+
+  // On mobile: ALWAYS decode with native hardware sample rate first (forcing 16kHz fails/corrupts on iOS & Android WebViews)
+  if (mobile) {
+    const ctx = new AudioCtx();
+    try {
+      const decoded = await runDecode(ctx, bytes);
+      return { decoded, ctx };
+    } catch (err) {
+      try { await ctx.close(); } catch (_) {}
+      throw err;
+    }
+  }
+
+  // On desktop: try 16kHz first; fallback to native sample rate if rejected
+  let ctx = null;
+  try {
+    ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+    const copy = bytes.slice(0);
+    const decoded = await runDecode(ctx, copy);
+    return { decoded, ctx };
+  } catch (_) {
+    if (ctx) {
+      try { await ctx.close(); } catch (_) {}
+    }
+    const fallbackCtx = new AudioCtx();
+    try {
+      const decoded = await runDecode(fallbackCtx, bytes);
+      return { decoded, ctx: fallbackCtx };
+    } catch (err2) {
+      try { await fallbackCtx.close(); } catch (_) {}
+      throw err2;
+    }
+  }
+}
+
+function guessMediaMimeType(name = "") {
+  const lower = String(name || "").toLowerCase();
+  if (lower.endsWith(".mp3") || lower.endsWith(".mpga")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".m4a") || lower.endsWith(".aac")) return "audio/mp4";
+  if (lower.endsWith(".ogg") || lower.endsWith(".oga") || lower.endsWith(".opus")) return "audio/ogg";
+  if (lower.endsWith(".amr")) return "audio/amr";
+  if (lower.endsWith(".3gp") || lower.endsWith(".3gpp")) return "audio/3gpp";
+  if (lower.endsWith(".flac")) return "audio/flac";
+  if (lower.endsWith(".webm")) return "audio/webm";
+  if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+  if (lower.endsWith(".mov")) return "video/quicktime";
+  if (lower.endsWith(".mkv")) return "video/x-matroska";
+  return "audio/mpeg";
+}
+
+function parseFrontmatterAudioValue(rawVal) {
+  if (!rawVal) return "";
+  let s = Array.isArray(rawVal) ? String(rawVal[0] ?? "") : String(rawVal);
+  s = s.trim();
+  if (!s) return "";
+  // Strip outer quotes if any
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  // Obsidian wikilink: [[path/to/file.mp3]] or [[path/to/file.mp3|alias]]
+  const wiki = s.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+  if (wiki) s = wiki[1].trim();
+  // Markdown link: [label](target)
+  const md = s.match(/^\[[^\]]*\]\(([^)]+)\)$/);
+  if (md) s = md[1].trim();
+  // file:// URL
+  if (/^file:\/\//i.test(s)) {
+    try {
+      s = decodeURIComponent(s.replace(/^file:\/\//i, ""));
+      if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
+    } catch (_) {}
+  }
+  return s;
+}
+
+function safeNormalizePath(p) {
+  const raw = String(p || "").trim();
+  if (!raw || raw === "/") return "";
+  const norm = normalizePath(raw);
+  return norm === "/" ? "" : norm;
+}
+
+function getDesktopFilePath(file) {
+  if (!file) return "";
+  const direct = String(file._avakLocalPath || file.path || "").trim();
+  if (direct) return direct;
+  if (!isMobilePlatform()) {
+    try {
+      const electron = require("electron");
+      const p = electron?.webUtils?.getPathForFile?.(file);
+      if (p && String(p).trim()) return String(p).trim();
+    } catch (_) {}
+  }
+  return "";
+}
+
+function getLinesFrontmatterEndLine(lines) {
+  if (!Array.isArray(lines) || lines.length < 2) return -1;
+  if (String(lines[0] || "").trim() !== "---") return -1;
+  for (let i = 1; i < lines.length; i++) {
+    const t = String(lines[i] || "").trim();
+    if (t === "---" || t === "...") return i;
+  }
+  return -1;
+}
+
+function getEditorFrontmatterEndLine(editor) {
+  if (!editor || typeof editor.lineCount !== "function" || typeof editor.getLine !== "function") return -1;
+  const count = editor.lineCount();
+  if (count < 2) return -1;
+  if (String(editor.getLine(0) || "").trim() !== "---") return -1;
+  const maxScan = Math.min(count, 250);
+  for (let i = 1; i < maxScan; i++) {
+    const t = String(editor.getLine(i) || "").trim();
+    if (t === "---" || t === "...") return i;
+  }
+  return -1;
+}
+
+function resolveAudioPathInfo(app, file, explicitVaultPath = "") {
+  const name = String(file?.name || "").trim();
+  let vaultPath = safeNormalizePath(explicitVaultPath || file?._avakVaultPath || "");
+  let localPath = getDesktopFilePath(file);
+
+  // If Desktop file path is inside the Vault folder, convert to clean vault-relative path
+  if (!vaultPath && localPath && app?.vault?.adapter?.getBasePath) {
+    try {
+      const base = String(app.vault.adapter.getBasePath() || "").replace(/\\/g, "/").replace(/\/+$/, "");
+      const normLocal = localPath.replace(/\\/g, "/");
+      if (base && normLocal.toLowerCase().startsWith(base.toLowerCase() + "/")) {
+        vaultPath = safeNormalizePath(normLocal.slice(base.length + 1));
+      }
+    } catch (_) {}
+  }
+
+  // Try matching an existing file in the Vault by filename (and size if available)
+  if (!vaultPath && name && app?.vault?.getFiles) {
+    try {
+      const files = app.vault.getFiles();
+      const lowerName = name.toLowerCase();
+      const sameName = files.filter((f) => (f.name || "").toLowerCase() === lowerName);
+      if (sameName.length === 1) {
+        vaultPath = safeNormalizePath(sameName[0].path);
+      } else if (sameName.length > 1 && file?.size) {
+        const exact = sameName.find((f) => f.stat?.size === file.size);
+        if (exact) vaultPath = safeNormalizePath(exact.path);
+      }
+    } catch (_) {}
+  }
+
+  let localLink = "";
+  if (localPath) {
+    const norm = localPath.replace(/\\/g, "/");
+    const prefixed = norm.startsWith("/") ? norm : `/${norm}`;
+    localLink = `file://${encodeURI(prefixed).replace(/#/g, "%23").replace(/\?/g, "%3F")}`;
+  }
+
+  const frontmatterValue = vaultPath
+    ? `[[${vaultPath}]]`
+    : (localLink || name);
+
+  return {
+    name,
+    vaultPath,
+    localPath,
+    frontmatterValue,
+    displayLabel: vaultPath || localPath || name,
+  };
+}
+
+async function copyMediaFileToVault(app, file, audioFolder = "Avak/Audio", preloadedBuffer = null) {
+  if (!app?.vault || !file) return { vaultPath: "", copied: false, alreadyInVault: false };
+  const existingInfo = resolveAudioPathInfo(app, file);
+  if (existingInfo.vaultPath) {
+    const existingTFile = app.vault.getAbstractFileByPath(existingInfo.vaultPath);
+    if (existingTFile) {
+      file._avakVaultPath = existingInfo.vaultPath;
+      return { vaultPath: existingInfo.vaultPath, copied: false, alreadyInVault: true };
+    }
+  }
+
+  const cleanFolder = safeNormalizePath(audioFolder || "Avak/Audio") || "Avak/Audio";
+  const rawName = String(file.name || `avak-media-${Date.now()}.mp3`).trim();
+  const safeName = rawName.replace(/[\\/:*?"<>|]+/g, "-").replace(/^\.+/, "") || `avak-media-${Date.now()}.mp3`;
+  const dotIdx = safeName.lastIndexOf(".");
+  const baseName = dotIdx > 0 ? safeName.slice(0, dotIdx) : safeName;
+  const ext = dotIdx > 0 ? safeName.slice(dotIdx) : "";
+
+  try {
+    await ensureFolderExists(app.vault, cleanFolder);
+    let candidate = safeNormalizePath(`${cleanFolder}/${safeName}`);
+    const existing = app.vault.getAbstractFileByPath(candidate);
+    if (existing) {
+      if (existing.stat?.size && file.size && existing.stat.size === file.size) {
+        file._avakVaultPath = existing.path;
+        return { vaultPath: existing.path, copied: false, alreadyInVault: true };
+      }
+      let idx = 2;
+      while (idx < 100) {
+        const nextCand = safeNormalizePath(`${cleanFolder}/${baseName}-${idx}${ext}`);
+        if (!app.vault.getAbstractFileByPath(nextCand)) {
+          candidate = nextCand;
+          break;
+        }
+        idx++;
+      }
+      if (app.vault.getAbstractFileByPath(candidate)) {
+        candidate = safeNormalizePath(`${cleanFolder}/${baseName}-${Date.now()}${ext}`);
+      }
+    }
+
+    const buf = (preloadedBuffer instanceof ArrayBuffer && preloadedBuffer.byteLength > 0)
+      ? preloadedBuffer
+      : await readFileAsArrayBuffer(file);
+    if (typeof app.vault.createBinary === "function") {
+      await app.vault.createBinary(candidate, buf);
+    } else if (typeof app.vault.adapter?.writeBinary === "function") {
+      await app.vault.adapter.writeBinary(candidate, buf);
+    } else {
+      return { vaultPath: "", copied: false, alreadyInVault: false };
+    }
+    file._avakVaultPath = candidate;
+    return { vaultPath: candidate, copied: true, alreadyInVault: false };
+  } catch (_) {
+    return { vaultPath: "", copied: false, alreadyInVault: false };
+  }
+}
+
+async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue, propKey = "audio", targetToAdjust = null) {
+  const cleanNote = safeNormalizePath(notePath || "");
+  const cleanVal = String(audioValue || "").trim();
+  const key = String(propKey || "audio").trim() || "audio";
+  if (!cleanNote || !cleanVal || cleanVal === "/" || cleanVal === "[[/]]" || !app?.vault || !app?.fileManager?.processFrontMatter) {
+    return false;
+  }
+  const tfile = app.vault.getAbstractFileByPath(cleanNote);
+  if (!tfile) return false;
+
+  const findOpenEditor = () => {
+    const leaves = app.workspace?.getLeavesOfType?.("markdown") || [];
+    return leaves.find((leaf) => leaf?.view?.file?.path === cleanNote && leaf?.view?.editor)?.view?.editor || null;
+  };
+
+  let linesBefore = 0;
+  try {
+    const edBefore = findOpenEditor();
+    if (edBefore) {
+      linesBefore = edBefore.lineCount();
+    } else {
+      const rawBefore = await app.vault.read(tfile);
+      linesBefore = rawBefore ? rawBefore.split(/\r?\n/).length : 0;
+    }
+  } catch (_) {}
+
+  try {
+    await app.fileManager.processFrontMatter(tfile, (fm) => {
+      fm[key] = cleanVal;
+    });
+
+    // Wait briefly for an open CodeMirror editor to receive the updated frontmatter lines
+    const edAfter = findOpenEditor();
+    if (edAfter) {
+      for (let i = 0; i < 6; i++) {
+        if (getEditorFrontmatterEndLine(edAfter) >= 1) break;
+        await new Promise((r) => window.setTimeout(r, 25));
+      }
+      if (targetToAdjust && targetToAdjust.type === "editor") {
+        const linesAfter = edAfter.lineCount();
+        const delta = Math.max(0, linesAfter - linesBefore);
+        const fmEnd = getEditorFrontmatterEndLine(edAfter);
+        if (delta > 0 && targetToAdjust.from) {
+          targetToAdjust.from = { line: targetToAdjust.from.line + delta, ch: targetToAdjust.from.ch };
+          if (targetToAdjust.to) {
+            targetToAdjust.to = { line: targetToAdjust.to.line + delta, ch: targetToAdjust.to.ch };
+          }
+        }
+        if (fmEnd >= 0 && (!targetToAdjust.from || targetToAdjust.from.line <= fmEnd)) {
+          const afterLine = fmEnd + 1;
+          if (afterLine < linesAfter) {
+            targetToAdjust.from = { line: afterLine, ch: 0 };
+            targetToAdjust.to = { line: afterLine, ch: 0 };
+          } else {
+            const endCh = (edAfter.getLine(fmEnd) || "").length;
+            targetToAdjust.from = { line: fmEnd, ch: endCh };
+            targetToAdjust.to = { line: fmEnd, ch: endCh };
+          }
+        }
+      }
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function readAudioPathFromNoteFrontmatter(app, notePath, preferredKey = "audio") {
+  const cleanNote = safeNormalizePath(notePath || "");
+  if (!cleanNote || !app?.vault) return "";
+  const tfile = app.vault.getAbstractFileByPath(cleanNote);
+  const keys = Array.from(new Set([String(preferredKey || "audio").trim() || "audio", "audio", "avak_audio"]));
+
+  if (tfile && app.metadataCache?.getFileCache) {
+    const fm = app.metadataCache.getFileCache(tfile)?.frontmatter;
+    if (fm && typeof fm === "object") {
+      for (const k of keys) {
+        if (fm[k]) {
+          const parsed = parseFrontmatterAudioValue(fm[k]);
+          if (parsed && parsed !== "/") return parsed;
+        }
+      }
+    }
+  }
+
+  // Fallback: inspect active editor's top YAML block in case metadataCache hasn't flushed a brand-new write yet
+  try {
+    const activeView = resolveActiveMarkdownView(app);
+    if (activeView?.file?.path === cleanNote && activeView?.editor?.getValue) {
+      const text = activeView.editor.getValue();
+      const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      if (fmMatch) {
+        const block = fmMatch[1];
+        for (const k of keys) {
+          const escaped = k.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+          const re = new RegExp(`^${escaped}\\s*:\\s*(.+)$`, "m");
+          const m = block.match(re);
+          if (m && m[1]) {
+            const parsed = parseFrontmatterAudioValue(m[1]);
+            if (parsed && parsed !== "/") return parsed;
+          }
+        }
+      }
+    }
+  } catch (_) {}
+
+  return "";
+}
+
+function loadDesktopFileBuffer(localPath) {
+  if (!localPath || isMobilePlatform()) return null;
+  try {
+    const fs = require("fs");
+    if (!fs || typeof fs.existsSync !== "function" || !fs.existsSync(localPath)) return null;
+    const buf = fs.readFileSync(localPath);
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  } catch (_) {
+    return null;
   }
 }
 
@@ -2225,31 +4282,137 @@ class AvakMiniPlayer {
     this.mediaEl = null;
     this.objectUrl = null;
     this.currentKey = "";
+    this.currentNotePath = "";
+    this.currentTargetSec = 0;
     this.playbackRates = [1, 1.25, 1.5, 2];
     this.rateIndex = 0;
     this.pendingSeekSec = 0;
+    this.shouldAutoPlay = true;
+    this.pickerDrawer = null;
+    this.switcherInput = null;
+    this.syncRow = null;
+    this.syncRowExpanded = false;
+    this.collapsed = false;
+    this.vaultPickerOpen = false;
+    this.isMobile = isMobilePlatform();
+    this.boundDesktopResize = () => syncAvakFloatingStack();
+    this.mobileKbWatcher = null;
+    this.hlTickerRaf = null;
+    this.hlLastTickAt = 0;
+    this.saveToFrontmatterChecked = true;
+    this.copyToVaultChecked = false;
   }
 
   get fa() {
     return (this.plugin?.settings?.uiLanguage || "fa") === "fa";
   }
 
-  async openAndPlay({ file = "", sid = "", time = 0, title = "" } = {}) {
+  get isOpen() {
+    return Boolean(this.barEl && this.barEl.isConnected);
+  }
+
+  getCurrentSeconds() {
+    if (this.mediaEl && Number.isFinite(this.mediaEl.currentTime)) {
+      return Math.max(0, Math.floor(this.mediaEl.currentTime));
+    }
+    return Math.max(0, Math.floor(this.currentTargetSec || 0));
+  }
+
+  hasLoadedMedia() {
+    return Boolean(this.mediaEl && this.mediaEl.src);
+  }
+
+  syncMobileLayout(bounds = null) {
+    if (!this.barEl) return;
+    if (!this.isMobile) {
+      syncAvakFloatingStack();
+      return;
+    }
+    const rect = bounds || getMobileSafeRect();
+    const kbOpen = Boolean(rect.kbOpen);
+    this.barEl.classList.add("is-mobile");
+    this.barEl.classList.toggle("is-mobile-kb-open", kbOpen);
+
+    if (this.syncRow) {
+      const showSync = !this.collapsed && this.hasLoadedMedia() && (!kbOpen || this.syncRowExpanded);
+      this.syncRow.style.display = showSync ? "flex" : "none";
+    }
+    syncAvakFloatingStack(rect);
+  }
+
+  toggleCollapsed(forceState = null) {
+    if (!this.barEl) return;
+    this.collapsed = forceState !== null ? Boolean(forceState) : !this.collapsed;
+    this.barEl.classList.toggle("is-collapsed", this.collapsed);
+    if (this.collapseBtn) {
+      this.collapseBtn.empty();
+      setIcon(this.collapseBtn, this.collapsed ? "chevron-up" : "chevron-down");
+      this.collapseBtn.title = this.collapsed
+        ? (this.fa ? "گسترش پخش‌کننده" : "Expand player")
+        : (this.fa ? "جمع کردن پخش‌کننده (حالت فشرده)" : "Collapse player (compact strip)");
+      this.collapseBtn.setAttribute("aria-label", this.collapseBtn.title);
+    }
+    if (this.collapsed && this.pickerDrawer) {
+      this.pickerDrawer.style.display = "none";
+    }
+    if (this.syncRow) {
+      const showSync = !this.collapsed && this.hasLoadedMedia() && (!this.isMobile || this.syncRowExpanded);
+      this.syncRow.style.display = showSync ? "flex" : "none";
+    }
+    if (this.isMobile) this.mobileKbWatcher?.sync();
+    else syncAvakFloatingStack();
+  }
+
+  async openAndPlay({
+    file = "",
+    localPath = "",
+    sid = "",
+    time = 0,
+    title = "",
+    notePath = "",
+    fromFrontmatter = false,
+    autoPlay = true,
+    openChooser = false,
+    reviewMode = false,
+  } = {}) {
     const fa = this.fa;
     const targetSec = Math.max(0, Number(time) || 0);
+    this.currentTargetSec = targetSec;
+    this.shouldAutoPlay = Boolean(autoPlay);
+    this.currentNotePath = notePath || this.app?.workspace?.getActiveFile?.()?.path || "";
+    this.saveToFrontmatterChecked = this.plugin?.settings?.addAudioPathToFrontmatter !== false;
+    this.copyToVaultChecked = Boolean(this.plugin?.settings?.copyAudioToVaultByDefault);
+
     let srcUrl = "";
     let displayTitle = title || "";
     let isVideo = false;
     let resolvedKey = "";
 
     if (file) {
-      const normalized = normalizePath(file);
-      const tfile = this.app?.vault?.getAbstractFileByPath?.(normalized);
+      const normalized = safeNormalizePath(file);
+      const tfile = normalized ? this.app?.vault?.getAbstractFileByPath?.(normalized) : null;
       if (tfile && typeof this.app.vault.getResourcePath === "function") {
         srcUrl = this.app.vault.getResourcePath(tfile);
         displayTitle = displayTitle || tfile.name || normalized;
         isVideo = /\.(mp4|mov|m4v|webm|mkv)$/i.test(tfile.name || normalized);
         resolvedKey = `vault:${normalized}`;
+      }
+    }
+
+    if (!srcUrl && localPath) {
+      const buf = loadDesktopFileBuffer(localPath);
+      if (buf) {
+        const baseName = localPath.split(/[\\/]/).pop() || "audio";
+        const mime = guessMediaMimeType(baseName);
+        if (this.objectUrl) {
+          try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
+          this.objectUrl = null;
+        }
+        this.objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+        srcUrl = this.objectUrl;
+        displayTitle = displayTitle || baseName;
+        isVideo = /\.(mp4|mov|m4v|webm|mkv)$/i.test(baseName);
+        resolvedKey = `local:${localPath}`;
       }
     }
 
@@ -2262,25 +4425,54 @@ class AvakMiniPlayer {
     }
 
     this.ensureBarUI();
+    if (this.pickerDrawer) this.pickerDrawer.style.display = "none";
 
     if (!srcUrl) {
-      this.showMissingSourceState(displayTitle || file || (fa ? "فایل صوتی" : "Audio file"), targetSec, sid);
+      if (reviewMode || openChooser) {
+        this.showEmptyReviewState(displayTitle || (fa ? "فایلی برای این یادداشت انتخاب نشده" : "No audio linked to this note"));
+        this.openFileChooser();
+      } else {
+        this.showMissingSourceState(displayTitle || file || localPath || (fa ? "فایل صوتی" : "Audio file"), targetSec, sid);
+      }
+      this.mobileKbWatcher?.sync();
       return;
     }
 
-    this.mountMediaAndSeek(srcUrl, displayTitle, isVideo, targetSec, resolvedKey);
+    const titleBadge = fromFrontmatter ? `${displayTitle} · FM` : displayTitle;
+    this.mountMediaAndSeek(srcUrl, titleBadge, isVideo, targetSec, resolvedKey, this.shouldAutoPlay);
+    if (openChooser) {
+      this.openFileChooser();
+    }
+    this.mobileKbWatcher?.sync();
   }
 
   ensureBarUI() {
     if (this.barEl) return;
     const fa = this.fa;
+    this.isMobile = isMobilePlatform();
 
     const bar = document.createElement("div");
     bar.className = "vt-mini-player";
     bar.setAttribute("dir", fa ? "rtl" : "ltr");
 
+    const keepEditorFocus = (btn) => {
+      btn.addEventListener("mousedown", (e) => e.preventDefault());
+      btn.addEventListener("pointerdown", (e) => {
+        if (e.pointerType !== "mouse") return;
+        e.preventDefault();
+      });
+    };
+
     const topRow = document.createElement("div");
     topRow.className = "vt-mini-player-top";
+
+    const miniPlayBtn = document.createElement("button");
+    miniPlayBtn.type = "button";
+    miniPlayBtn.className = "vt-mini-player-icon-btn vt-mini-compact-play";
+    miniPlayBtn.title = fa ? "پخش / توقف" : "Play / Pause";
+    setIcon(miniPlayBtn, "play");
+    keepEditorFocus(miniPlayBtn);
+    miniPlayBtn.addEventListener("click", () => this.togglePlay());
 
     const titleWrap = document.createElement("div");
     titleWrap.className = "vt-mini-player-title";
@@ -2290,22 +4482,80 @@ class AvakMiniPlayer {
     timeEl.setAttribute("dir", "ltr");
     timeEl.textContent = "00:00 / 00:00";
 
-    const stripBtn = document.createElement("button");
-    stripBtn.type = "button";
-    stripBtn.className = "vt-mini-player-icon-btn";
-    stripBtn.title = fa ? "حذف همه برچسب‌های زمانی از یادداشت فعال" : "Remove all timestamps from active note";
-    stripBtn.setAttribute("aria-label", stripBtn.title);
-    setIcon(stripBtn, "eraser");
-    stripBtn.addEventListener("click", () => this.plugin?.stripTimestampsInActiveNote?.());
+    const stampBtn = document.createElement("button");
+    stampBtn.type = "button";
+    stampBtn.className = "vt-mini-player-stamp-btn";
+    stampBtn.title = fa ? "درج زمان همین لحظه در مکان‌نما" : "Stamp current playback time at cursor";
+    stampBtn.setAttribute("aria-label", stampBtn.title);
+    const stampIcon = document.createElement("span");
+    stampIcon.className = "vt-mini-stamp-icon";
+    setIcon(stampIcon, "bookmark-plus");
+    const stampLabel = document.createElement("span");
+    stampLabel.className = "vt-mini-stamp-label";
+    stampLabel.textContent = fa ? "زمان" : "Stamp";
+    stampBtn.append(stampIcon, stampLabel);
+    keepEditorFocus(stampBtn);
+    stampBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.stampCurrentTime();
+    });
+
+    const switcherInput = document.createElement("input");
+    switcherInput.type = "file";
+    switcherInput.accept = getMediaFileAcceptAttr();
+    makeVisuallyHiddenFileInput(switcherInput);
+    switcherInput.addEventListener("change", () => {
+      const f = switcherInput.files?.[0];
+      switcherInput.value = "";
+      if (!f) return;
+      this.applyManualSelectedFile(f);
+    });
+    this.switcherInput = switcherInput;
+
+    const pickFileBtn = document.createElement("button");
+    pickFileBtn.type = "button";
+    pickFileBtn.className = "vt-mini-player-icon-btn";
+    pickFileBtn.title = fa ? "اتصال / تغییر فایل صوتی" : "Attach / switch audio file";
+    pickFileBtn.setAttribute("aria-label", pickFileBtn.title);
+    setIcon(pickFileBtn, "folder-open");
+    keepEditorFocus(pickFileBtn);
+    pickFileBtn.addEventListener("click", () => this.toggleFileChooser());
+
+    const syncToggleBtn = document.createElement("button");
+    syncToggleBtn.type = "button";
+    syncToggleBtn.className = "vt-mini-player-icon-btn vt-mini-sync-toggle";
+    syncToggleBtn.title = fa ? "ابزارهای تنظیم و حذف زمان‌ها" : "Toggle timestamp sync tools";
+    syncToggleBtn.setAttribute("aria-label", syncToggleBtn.title);
+    setIcon(syncToggleBtn, "sliders-horizontal");
+    keepEditorFocus(syncToggleBtn);
+    syncToggleBtn.addEventListener("click", () => {
+      this.syncRowExpanded = !this.syncRowExpanded;
+      syncToggleBtn.classList.toggle("is-active", this.syncRowExpanded);
+      if (this.syncRow) {
+        this.syncRow.style.display = this.syncRowExpanded ? "flex" : "none";
+      }
+      this.mobileKbWatcher?.sync();
+    });
+
+    const collapseBtn = document.createElement("button");
+    collapseBtn.type = "button";
+    collapseBtn.className = "vt-mini-player-icon-btn";
+    collapseBtn.title = fa ? "جمع کردن پخش‌کننده (حالت فشرده)" : "Collapse player (compact strip)";
+    collapseBtn.setAttribute("aria-label", collapseBtn.title);
+    setIcon(collapseBtn, "chevron-down");
+    keepEditorFocus(collapseBtn);
+    collapseBtn.addEventListener("click", () => this.toggleCollapsed());
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "vt-mini-player-icon-btn";
     closeBtn.title = fa ? "بستن پخش‌کننده" : "Close player";
     setIcon(closeBtn, "x");
+    keepEditorFocus(closeBtn);
     closeBtn.addEventListener("click", () => this.close());
 
-    topRow.append(titleWrap, timeEl, stripBtn, closeBtn);
+    topRow.append(miniPlayBtn, titleWrap, timeEl, stampBtn, pickFileBtn, syncToggleBtn, collapseBtn, closeBtn, switcherInput);
 
     const controlsRow = document.createElement("div");
     controlsRow.className = "vt-mini-player-controls";
@@ -2315,18 +4565,21 @@ class AvakMiniPlayer {
     playBtn.type = "button";
     playBtn.className = "vt-mini-player-play";
     setIcon(playBtn, "play");
+    keepEditorFocus(playBtn);
     playBtn.addEventListener("click", () => this.togglePlay());
 
     const backBtn = document.createElement("button");
     backBtn.type = "button";
     backBtn.className = "vt-mini-player-step";
     backBtn.textContent = "-5s";
+    keepEditorFocus(backBtn);
     backBtn.addEventListener("click", () => this.seekRelative(-5));
 
     const fwdBtn = document.createElement("button");
     fwdBtn.type = "button";
     fwdBtn.className = "vt-mini-player-step";
     fwdBtn.textContent = "+5s";
+    keepEditorFocus(fwdBtn);
     fwdBtn.addEventListener("click", () => this.seekRelative(5));
 
     const seekInput = document.createElement("input");
@@ -2347,6 +4600,7 @@ class AvakMiniPlayer {
     speedBtn.className = "vt-mini-player-step";
     speedBtn.textContent = "1×";
     speedBtn.title = fa ? "سرعت پخش" : "Playback speed";
+    keepEditorFocus(speedBtn);
     speedBtn.addEventListener("click", () => {
       this.rateIndex = (this.rateIndex + 1) % this.playbackRates.length;
       const rate = this.playbackRates[this.rateIndex];
@@ -2358,6 +4612,12 @@ class AvakMiniPlayer {
 
     const syncRow = document.createElement("div");
     syncRow.className = "vt-mini-player-sync";
+    this.syncRowExpanded = !this.isMobile;
+    if (this.isMobile) {
+      syncRow.style.display = "none";
+    } else {
+      syncToggleBtn.classList.add("is-active");
+    }
 
     const syncLabel = document.createElement("span");
     syncLabel.className = "vt-mini-player-sync-label";
@@ -2375,6 +4635,7 @@ class AvakMiniPlayer {
       b.title = fa
         ? `جابجایی همه زمان‌های یادداشت به اندازه ${delta > 0 ? `+${delta}` : delta} ثانیه`
         : `Shift all timestamps in note by ${delta > 0 ? `+${delta}` : delta}s`;
+      keepEditorFocus(b);
       b.addEventListener("click", () => this.plugin?.shiftTimestampsInActiveNote?.(delta));
       return b;
     };
@@ -2386,30 +4647,479 @@ class AvakMiniPlayer {
       makeShiftBtn("+5s", 5)
     );
 
+    const hlGroup = document.createElement("div");
+    hlGroup.className = "vt-mini-hl-group";
+
+    const hlModeBtn = document.createElement("button");
+    hlModeBtn.type = "button";
+    hlModeBtn.className = "vt-mini-player-step vt-mini-hl-btn";
+
+    const hlColorBtn = document.createElement("button");
+    hlColorBtn.type = "button";
+    hlColorBtn.className = "vt-mini-hl-color-btn";
+    const hlColorDot = document.createElement("span");
+    hlColorDot.className = "vt-mini-hl-color-dot";
+    hlColorBtn.appendChild(hlColorDot);
+
+    const syncHlBtnLabel = () => {
+      const m = this.plugin?.settings?.playbackHighlightMode || "word";
+      const cId = this.plugin?.settings?.playbackHighlightColor || "accent";
+      const cObj = AVAK_HIGHLIGHT_COLORS.find((c) => c.id === cId) || AVAK_HIGHLIGHT_COLORS[0];
+      hlModeBtn.classList.toggle("is-active", m !== "off");
+      if (m === "word") hlModeBtn.textContent = fa ? "هایلایت: کلمه" : "HL: Word";
+      else if (m === "sentence") hlModeBtn.textContent = fa ? "هایلایت: جمله" : "HL: Sentence";
+      else hlModeBtn.textContent = fa ? "هایلایت: خاموش" : "HL: Off";
+
+      hlColorBtn.style.display = m === "off" ? "none" : "inline-flex";
+      hlColorDot.style.backgroundColor = cObj.swatch;
+      hlColorBtn.title = fa
+        ? `رنگ هایلایت: ${cObj.labelFa} (کلیک برای تغییر)`
+        : `Highlight color: ${cObj.labelEn} (click to cycle)`;
+      hlColorBtn.setAttribute("aria-label", hlColorBtn.title);
+    };
+    hlModeBtn.title = fa ? "تغییر حالت هایلایت هم‌زمان (کلمه / جمله / خاموش)" : "Cycle live highlight mode (Word / Sentence / Off)";
+    syncHlBtnLabel();
+    keepEditorFocus(hlModeBtn);
+    keepEditorFocus(hlColorBtn);
+
+    hlModeBtn.addEventListener("click", async () => {
+      const order = ["word", "sentence", "off"];
+      const cur = this.plugin?.settings?.playbackHighlightMode || "word";
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      if (this.plugin?.settings) {
+        this.plugin.settings.playbackHighlightMode = next;
+        await this.plugin.saveSettings?.();
+      }
+      syncHlBtnLabel();
+      if (next === "off") {
+        this.plugin?.playbackHighlighter?.clear?.();
+      } else if (this.mediaEl) {
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, this.mediaEl.currentTime || 0, this.mediaEl.duration || 0);
+      }
+    });
+
+    hlColorBtn.addEventListener("click", async () => {
+      const curId = this.plugin?.settings?.playbackHighlightColor || "accent";
+      const curIdx = AVAK_HIGHLIGHT_COLORS.findIndex((c) => c.id === curId);
+      const nextColor = AVAK_HIGHLIGHT_COLORS[(curIdx + 1) % AVAK_HIGHLIGHT_COLORS.length];
+      if (this.plugin?.settings) {
+        this.plugin.settings.playbackHighlightColor = nextColor.id;
+        await this.plugin.saveSettings?.();
+      }
+      applyAvakHighlightColorToDom(nextColor.id);
+      syncHlBtnLabel();
+    });
+
+    hlGroup.append(hlModeBtn, hlColorBtn);
+    this.hlModeBtn = hlModeBtn;
+    this.syncHlBtnLabel = syncHlBtnLabel;
+
     const clearAllBtn = document.createElement("button");
     clearAllBtn.type = "button";
     clearAllBtn.className = "vt-mini-player-step vt-mini-player-clear";
     clearAllBtn.textContent = fa ? "حذف همه زمان‌ها" : "Remove all";
     clearAllBtn.title = fa ? "حذف همه برچسب‌های زمانی پس از بازبینی" : "Remove all timestamps after review";
+    keepEditorFocus(clearAllBtn);
     clearAllBtn.addEventListener("click", () => this.plugin?.stripTimestampsInActiveNote?.());
 
-    syncRow.append(syncLabel, shiftGroup, clearAllBtn);
+    syncRow.append(syncLabel, shiftGroup, hlGroup, clearAllBtn);
 
     const missingRow = document.createElement("div");
     missingRow.className = "vt-mini-player-missing";
     missingRow.style.display = "none";
 
-    bar.append(topRow, controlsRow, syncRow, missingRow);
+    const pickerDrawer = document.createElement("div");
+    pickerDrawer.className = "vt-mini-player-picker";
+    pickerDrawer.style.display = "none";
+    this.pickerDrawer = pickerDrawer;
+
+    bar.append(topRow, controlsRow, syncRow, missingRow, pickerDrawer);
     document.body.appendChild(bar);
 
     this.barEl = bar;
     this.titleEl = titleWrap;
     this.timeEl = timeEl;
+    this.stampBtn = stampBtn;
+    this.syncToggleBtn = syncToggleBtn;
+    this.collapseBtn = collapseBtn;
+    this.miniPlayBtn = miniPlayBtn;
     this.playBtn = playBtn;
     this.seekInput = seekInput;
     this.speedBtn = speedBtn;
     this.controlsRow = controlsRow;
+    this.syncRow = syncRow;
     this.missingRow = missingRow;
+
+    if (this.isMobile) {
+      this.mobileKbWatcher = attachMobileKeyboardWatcher(this.app, (bounds) => {
+        this.syncMobileLayout(bounds);
+      });
+    } else {
+      window.addEventListener("resize", this.boundDesktopResize);
+      syncAvakFloatingStack();
+    }
+  }
+
+  stampCurrentTime() {
+    const fa = this.fa;
+    if (!this.hasLoadedMedia()) {
+      avakNotice(fa ? "ابتدا یک فایل صوتی برای پخش انتخاب کنید." : "Choose an audio file first.", { type: "warning" });
+      this.openFileChooser();
+      return false;
+    }
+    const sec = this.getCurrentSeconds();
+    const ok = this.plugin?.insertTimestampAtCursor?.(sec);
+    if (ok && this.stampBtn) {
+      this.stampBtn.classList.add("is-stamped");
+      window.setTimeout(() => this.stampBtn?.classList.remove("is-stamped"), 450);
+    }
+    return Boolean(ok);
+  }
+
+  showEmptyReviewState(title) {
+    this.disposeMedia();
+    if (this.titleEl) this.titleEl.textContent = title;
+    if (this.timeEl) this.timeEl.textContent = "00:00 / 00:00";
+    if (this.controlsRow) this.controlsRow.style.display = "none";
+    if (this.syncRow) this.syncRow.style.display = "none";
+    if (this.missingRow) this.missingRow.style.display = "none";
+    if (this.stampBtn) this.stampBtn.disabled = true;
+  }
+
+  async applyManualSelectedFile(f, opts = {}) {
+    if (!f) return;
+    const fa = this.fa;
+    const seekTo = this.mediaEl && Number.isFinite(this.mediaEl.currentTime)
+      ? this.mediaEl.currentTime
+      : this.currentTargetSec;
+    const isVideo = f.type.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name);
+    const shouldCopy = opts.copyToVault !== undefined ? Boolean(opts.copyToVault) : Boolean(this.copyToVaultChecked);
+    const shouldSaveFm = opts.saveToFrontmatter !== undefined ? Boolean(opts.saveToFrontmatter) : Boolean(this.saveToFrontmatterChecked);
+
+    let copiedVaultPath = "";
+    if (shouldCopy) {
+      const copyRes = await copyMediaFileToVault(this.app, f, this.plugin?.settings?.audioSaveFolder || "Avak/Audio");
+      if (copyRes.vaultPath) {
+        copiedVaultPath = copyRes.vaultPath;
+        if (copyRes.copied) {
+          avakNotice(fa ? `فایل در والت کپی شد: ${copiedVaultPath}` : `Copied to Vault: ${copiedVaultPath}`, { type: "success", duration: 3000 });
+        }
+      }
+    }
+
+    const reg = this.plugin?.rememberAudioSession?.(f);
+    const regSid = reg?.sessionId || "";
+    const entry = regSid ? this.plugin?.sessionMediaMap?.get(regSid) : null;
+    const pathInfo = resolveAudioPathInfo(this.app, f, copiedVaultPath);
+
+    let url = "";
+    let resolvedKey = "";
+    if (pathInfo.vaultPath) {
+      const tfile = this.app?.vault?.getAbstractFileByPath?.(pathInfo.vaultPath);
+      if (tfile && typeof this.app.vault.getResourcePath === "function") {
+        url = this.app.vault.getResourcePath(tfile);
+        resolvedKey = `vault:${pathInfo.vaultPath}`;
+      }
+    }
+    if (!url) {
+      url = entry?.url || "";
+      resolvedKey = regSid ? `sid:${regSid}` : `manual:${f.name}`;
+    }
+    if (!url) {
+      if (this.objectUrl) {
+        try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
+      }
+      this.objectUrl = URL.createObjectURL(f);
+      url = this.objectUrl;
+    }
+
+    this.plugin?.recordFileHistory?.(f, { vaultPath: pathInfo.vaultPath, localPath: pathInfo.localPath });
+    const notePath = this.currentNotePath || this.app?.workspace?.getActiveFile?.()?.path || "";
+
+    let savedToFm = false;
+    if (notePath) {
+      if (shouldSaveFm && pathInfo.frontmatterValue) {
+        savedToFm = await writeAudioPathToNoteFrontmatter(
+          this.app,
+          notePath,
+          pathInfo.frontmatterValue,
+          this.plugin?.settings?.frontmatterAudioKey || "audio"
+        );
+        if (savedToFm) {
+          this.plugin?.manualNoteMediaMap?.delete(safeNormalizePath(notePath));
+          avakNotice(fa ? "لینک فایل صوتی در فرانت‌متر ثبت شد." : "Audio link saved to frontmatter.", { type: "success", duration: 2800 });
+        }
+      }
+      if (!savedToFm) {
+        this.plugin?.setManualAudioForNote?.(notePath, {
+          vaultPath: pathInfo.vaultPath,
+          localPath: pathInfo.localPath,
+          sessionId: regSid,
+          title: f.name,
+        });
+      } else {
+        this.plugin?.bindAudioToNote?.(notePath, {
+          vaultPath: pathInfo.vaultPath,
+          localPath: pathInfo.localPath,
+          sessionId: regSid,
+          title: f.name,
+        });
+      }
+    }
+
+    if (this.pickerDrawer) this.pickerDrawer.style.display = "none";
+    const titleLabel = savedToFm ? `${f.name} · FM` : f.name;
+    this.mountMediaAndSeek(url, titleLabel, isVideo, seekTo, resolvedKey, true);
+    this.mobileKbWatcher?.sync();
+  }
+
+  openFileChooser() {
+    if (!this.pickerDrawer) return;
+    this.pickerDrawer.style.display = "none";
+    this.toggleFileChooser();
+  }
+
+  toggleFileChooser() {
+    if (!this.pickerDrawer) return;
+    if (this.pickerDrawer.style.display !== "none") {
+      this.pickerDrawer.style.display = "none";
+      this.vaultPickerOpen = false;
+      if (this.isMobile) this.mobileKbWatcher?.sync();
+      else syncAvakFloatingStack();
+      return;
+    }
+    const fa = this.fa;
+    const drawer = this.pickerDrawer;
+    drawer.empty();
+
+    // Checkboxes: Save to Frontmatter & Copy to Vault
+    const optsRow = document.createElement("div");
+    optsRow.className = "vt-mini-picker-checks";
+
+    const fmLabel = document.createElement("label");
+    fmLabel.className = "vt-fm-audio-check";
+    const fmCb = document.createElement("input");
+    fmCb.type = "checkbox";
+    fmCb.checked = this.saveToFrontmatterChecked;
+    fmCb.addEventListener("change", () => {
+      this.saveToFrontmatterChecked = Boolean(fmCb.checked);
+    });
+    const fmSpan = document.createElement("span");
+    fmSpan.textContent = fa ? "ثبت لینک در فرانت‌متر" : "Save link to frontmatter";
+    fmLabel.append(fmCb, fmSpan);
+
+    const copyLabel = document.createElement("label");
+    copyLabel.className = "vt-fm-audio-check";
+    const copyCb = document.createElement("input");
+    copyCb.type = "checkbox";
+    copyCb.checked = this.copyToVaultChecked;
+    copyCb.addEventListener("change", () => {
+      this.copyToVaultChecked = Boolean(copyCb.checked);
+    });
+    const copySpan = document.createElement("span");
+    copySpan.textContent = fa ? "کپی در والت" : "Copy to Vault";
+    copyLabel.append(copyCb, copySpan);
+
+    optsRow.append(fmLabel, copyLabel);
+    drawer.appendChild(optsRow);
+
+    const actions = document.createElement("div");
+    actions.className = "vt-mini-picker-actions";
+
+    const diskBtn = document.createElement("button");
+    diskBtn.type = "button";
+    diskBtn.className = "mod-cta vt-mini-btn";
+    diskBtn.textContent = fa ? "از دستگاه / سیستم" : "From device";
+    diskBtn.addEventListener("click", () => this.switcherInput?.click());
+    actions.appendChild(diskBtn);
+
+    const vaultBtn = document.createElement("button");
+    vaultBtn.type = "button";
+    vaultBtn.className = "vt-mini-btn";
+    vaultBtn.textContent = fa ? "از والت" : "From Vault";
+    actions.appendChild(vaultBtn);
+
+    const notePath = this.currentNotePath || this.app?.workspace?.getActiveFile?.()?.path || "";
+    const cleanNote = safeNormalizePath(notePath);
+    if (cleanNote && this.plugin?.manualNoteMediaMap?.has(cleanNote)) {
+      const resetFmBtn = document.createElement("button");
+      resetFmBtn.type = "button";
+      resetFmBtn.className = "vt-mini-btn";
+      resetFmBtn.textContent = fa ? "بازگشت به فرانت‌متر" : "Use frontmatter";
+      resetFmBtn.addEventListener("click", () => {
+        this.plugin.manualNoteMediaMap.delete(cleanNote);
+        drawer.style.display = "none";
+        const curSec = this.mediaEl && Number.isFinite(this.mediaEl.currentTime) ? this.mediaEl.currentTime : this.currentTargetSec;
+        this.plugin.playTimestampFromNote(curSec, notePath);
+      });
+      actions.appendChild(resetFmBtn);
+    }
+
+    drawer.appendChild(actions);
+
+    // Inline Vault Media Picker section
+    const vaultWrap = document.createElement("div");
+    vaultWrap.className = "vt-mini-vault-wrap";
+    vaultWrap.style.display = "none";
+    drawer.appendChild(vaultWrap);
+
+    vaultBtn.addEventListener("click", () => {
+      const show = vaultWrap.style.display === "none";
+      vaultWrap.style.display = show ? "flex" : "none";
+      if (!show) {
+        this.mobileKbWatcher?.sync();
+        return;
+      }
+      vaultWrap.empty();
+      const allMedia = (this.app?.vault?.getFiles?.() || [])
+        .filter((f) => MEDIA_EXTENSIONS_RE.test(f.name || ""))
+        .sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
+      if (!allMedia.length) {
+        const emptyMsg = document.createElement("div");
+        emptyMsg.className = "vt-history-empty";
+        emptyMsg.textContent = fa ? "فایل صوتی/ویدیویی در والت پیدا نشد." : "No audio/video files in Vault.";
+        vaultWrap.appendChild(emptyMsg);
+        this.mobileKbWatcher?.sync();
+        return;
+      }
+      const searchWrap = document.createElement("div");
+      searchWrap.className = "vt-media-search-wrap";
+      const searchIcon = document.createElement("span");
+      searchIcon.className = "vt-media-search-icon";
+      setIcon(searchIcon, "search");
+      const search = document.createElement("input");
+      search.type = "search";
+      search.className = "vt-media-search-input";
+      search.placeholder = fa ? "جستجو در فایل‌های والت…" : "Search Vault media…";
+      const countBadge = document.createElement("span");
+      countBadge.className = "vt-media-count-badge";
+      searchWrap.append(searchIcon, search, countBadge);
+
+      const list = document.createElement("div");
+      list.className = "vt-media-list is-compact";
+
+      const renderVaultList = (q = "") => {
+        list.empty();
+        const needle = q.trim().toLowerCase();
+        const filtered = needle ? allMedia.filter((f) => f.path.toLowerCase().includes(needle)) : allMedia;
+        countBadge.textContent = String(filtered.length);
+        if (!filtered.length) {
+          const empty = document.createElement("div");
+          empty.className = "vt-history-empty";
+          empty.textContent = fa ? "فایلی با این نام پیدا نشد." : "No matching files.";
+          list.appendChild(empty);
+          return;
+        }
+        for (const tfile of filtered.slice(0, 30)) {
+          const itemEl = createMediaFileItem({
+            name: tfile.name,
+            path: tfile.path,
+            sizeBytes: tfile.stat?.size || 0,
+            sourceLabel: fa ? "والت" : "Vault",
+            sourceTone: "vault",
+            compact: true,
+            fa,
+            onSelect: async () => {
+              const curSec = this.mediaEl && Number.isFinite(this.mediaEl.currentTime) ? this.mediaEl.currentTime : this.currentTargetSec;
+              let savedFm = false;
+              if (notePath && this.saveToFrontmatterChecked) {
+                savedFm = await writeAudioPathToNoteFrontmatter(
+                  this.app,
+                  notePath,
+                  `[[${tfile.path}]]`,
+                  this.plugin?.settings?.frontmatterAudioKey || "audio"
+                );
+                if (savedFm) {
+                  this.plugin?.manualNoteMediaMap?.delete(safeNormalizePath(notePath));
+                  avakNotice(fa ? "لینک فایل صوتی در فرانت‌متر ثبت شد." : "Audio link saved to frontmatter.", { type: "success", duration: 2800 });
+                }
+              }
+              if (notePath && !savedFm) {
+                this.plugin?.setManualAudioForNote?.(notePath, { vaultPath: tfile.path, title: tfile.name });
+              } else if (notePath) {
+                this.plugin?.bindAudioToNote?.(notePath, { vaultPath: tfile.path, title: tfile.name });
+              }
+              drawer.style.display = "none";
+              await this.openAndPlay({ file: tfile.path, time: curSec, title: tfile.name, notePath, fromFrontmatter: savedFm, autoPlay: true });
+            },
+          });
+          list.appendChild(itemEl);
+        }
+      };
+      search.addEventListener("input", () => renderVaultList(search.value));
+      vaultWrap.append(searchWrap, list);
+      renderVaultList("");
+      if (this.isMobile) this.mobileKbWatcher?.sync();
+      else syncAvakFloatingStack();
+    });
+
+    const history = Array.isArray(this.plugin?.settings?.fileHistory) ? this.plugin.settings.fileHistory.slice(0, 6) : [];
+    if (history.length) {
+      const histLabel = document.createElement("div");
+      histLabel.className = "vt-mini-picker-section-label";
+      histLabel.textContent = fa ? "فایل‌های اخیر" : "Recent files";
+      drawer.appendChild(histLabel);
+
+      const list = document.createElement("div");
+      list.className = "vt-media-list is-compact";
+      for (const item of history) {
+        const srcInfo = item.vaultPath
+          ? { label: fa ? "والت" : "Vault", tone: "vault" }
+          : (item.localPath && !isMobilePlatform()
+              ? { label: fa ? "سیستم" : "Disk", tone: "disk" }
+              : (this.plugin?.historyFileMap?.has(item.id)
+                  ? { label: fa ? "آماده" : "Ready", tone: "ready" }
+                  : { label: "", tone: "" }));
+        const row = createMediaFileItem({
+          name: item.name || item.vaultPath || "audio",
+          path: item.vaultPath || item.localPath || "",
+          sizeBytes: item.size || 0,
+          durationSec: item.duration || 0,
+          sourceLabel: srcInfo.label,
+          sourceTone: srcInfo.tone,
+          compact: true,
+          fa,
+          onSelect: async () => {
+            const curSec = this.mediaEl && Number.isFinite(this.mediaEl.currentTime) ? this.mediaEl.currentTime : this.currentTargetSec;
+            if (item.vaultPath) {
+              let savedFm = false;
+              if (notePath && this.saveToFrontmatterChecked) {
+                savedFm = await writeAudioPathToNoteFrontmatter(
+                  this.app,
+                  notePath,
+                  `[[${item.vaultPath}]]`,
+                  this.plugin?.settings?.frontmatterAudioKey || "audio"
+                );
+                if (savedFm) {
+                  this.plugin?.manualNoteMediaMap?.delete(safeNormalizePath(notePath));
+                  avakNotice(fa ? "لینک فایل صوتی در فرانت‌متر ثبت شد." : "Audio link saved to frontmatter.", { type: "success", duration: 2800 });
+                }
+              }
+              if (notePath && !savedFm) {
+                this.plugin?.setManualAudioForNote?.(notePath, { vaultPath: item.vaultPath, title: item.name });
+              }
+              drawer.style.display = "none";
+              await this.openAndPlay({ file: item.vaultPath, time: curSec, title: item.name, notePath, fromFrontmatter: savedFm, autoPlay: true });
+              return;
+            }
+            const loaded = await this.plugin?.loadFileFromHistoryEntry?.(item);
+            if (loaded) {
+              await this.applyManualSelectedFile(loaded);
+            } else {
+              avakNotice(fa ? "فایل در دسترس نیست؛ از دستگاه انتخاب کنید." : "File unavailable; pick from device.", { type: "warning" });
+              this.switcherInput?.click();
+            }
+          },
+        });
+        list.appendChild(row);
+      }
+      drawer.appendChild(list);
+    }
+
+    if (this.collapsed) this.toggleCollapsed(false);
+    drawer.style.display = "flex";
+    if (this.isMobile) this.mobileKbWatcher?.sync();
+    else syncAvakFloatingStack();
   }
 
   showMissingSourceState(label, targetSec, sid) {
@@ -2417,6 +5127,8 @@ class AvakMiniPlayer {
     this.titleEl.textContent = label;
     this.timeEl.textContent = formatSecondsClock(targetSec);
     this.controlsRow.style.display = "none";
+    if (this.syncRow) this.syncRow.style.display = "none";
+    if (this.stampBtn) this.stampBtn.disabled = true;
     this.missingRow.style.display = "flex";
     this.missingRow.empty();
 
@@ -2428,8 +5140,8 @@ class AvakMiniPlayer {
 
     const fileInput = document.createElement("input");
     fileInput.type = "file";
-    fileInput.accept = "audio/*,video/*";
-    fileInput.style.display = "none";
+    fileInput.accept = getMediaFileAcceptAttr();
+    makeVisuallyHiddenFileInput(fileInput);
 
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
@@ -2440,35 +5152,31 @@ class AvakMiniPlayer {
     fileInput.addEventListener("change", () => {
       const f = fileInput.files?.[0];
       if (!f) return;
-      if (this.objectUrl) {
-        try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
-        this.objectUrl = null;
-      }
-      const isVideo = f.type.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name);
-      const regSid = this.plugin?.rememberAudioSession?.(f)?.sessionId || sid || "";
-      const entry = regSid ? this.plugin?.sessionMediaMap?.get(regSid) : null;
-      const url = entry?.url || URL.createObjectURL(f);
-      if (!entry) this.objectUrl = url;
-      const activeFilePath = this.app?.workspace?.getActiveFile?.()?.path || "";
-      if (activeFilePath && regSid) {
-        this.plugin?.bindAudioToNote?.(activeFilePath, { sessionId: regSid, title: f.name });
-      }
-      this.mountMediaAndSeek(url, f.name, isVideo, targetSec, regSid ? `sid:${regSid}` : `manual:${f.name}`);
+      this.currentTargetSec = targetSec;
+      this.applyManualSelectedFile(f);
     });
 
     this.missingRow.append(msg, pickBtn, fileInput);
   }
 
-  mountMediaAndSeek(srcUrl, displayTitle, isVideo, targetSec, resolvedKey) {
+  mountMediaAndSeek(srcUrl, displayTitle, isVideo, targetSec, resolvedKey, autoPlay = true) {
     this.controlsRow.style.display = "flex";
     this.missingRow.style.display = "none";
+    if (this.stampBtn) this.stampBtn.disabled = false;
+    if (this.syncRow && (!this.isMobile || this.syncRowExpanded)) {
+      this.syncRow.style.display = "flex";
+    }
     this.titleEl.textContent = displayTitle;
 
+    if (this.syncHlBtnLabel) this.syncHlBtnLabel();
     if (this.mediaEl && this.currentKey === resolvedKey) {
       try {
         this.mediaEl.currentTime = targetSec;
-        this.mediaEl.play().catch(() => {});
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, targetSec, this.mediaEl.duration || 0);
+        if (autoPlay) this.mediaEl.play().catch(() => {});
       } catch (_) {}
+      if (this.isMobile) this.mobileKbWatcher?.sync();
+      else syncAvakFloatingStack();
       return;
     }
 
@@ -2495,9 +5203,21 @@ class AvakMiniPlayer {
     };
 
     const syncPlayIcon = () => {
-      if (!this.playBtn || this.mediaEl !== media) return;
-      this.playBtn.empty();
-      setIcon(this.playBtn, media.paused ? "play" : "pause");
+      if (this.mediaEl !== media) return;
+      const iconName = media.paused ? "play" : "pause";
+      if (this.playBtn) {
+        this.playBtn.empty();
+        setIcon(this.playBtn, iconName);
+      }
+      if (this.miniPlayBtn) {
+        this.miniPlayBtn.empty();
+        setIcon(this.miniPlayBtn, iconName);
+      }
+    };
+
+    const syncHighlightNow = () => {
+      if (this.mediaEl !== media) return;
+      this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, media.currentTime || 0, media.duration || 0);
     };
 
     media.addEventListener("loadedmetadata", () => {
@@ -2506,17 +5226,35 @@ class AvakMiniPlayer {
       const clamped = dur > 0 ? Math.min(dur, Math.max(0, this.pendingSeekSec)) : this.pendingSeekSec;
       try { media.currentTime = clamped; } catch (_) {}
       syncUi();
-      media.play().catch(() => {});
+      syncHighlightNow();
+      if (autoPlay) media.play().catch(() => {});
     });
-    media.addEventListener("timeupdate", syncUi);
-    media.addEventListener("play", syncPlayIcon);
-    media.addEventListener("pause", syncPlayIcon);
-    media.addEventListener("ended", syncPlayIcon);
+    media.addEventListener("timeupdate", () => {
+      syncUi();
+      syncHighlightNow();
+    });
+    media.addEventListener("seeked", syncHighlightNow);
+    media.addEventListener("play", () => {
+      syncPlayIcon();
+      this.startHighlightTicker();
+    });
+    media.addEventListener("pause", () => {
+      syncPlayIcon();
+      this.stopHighlightTicker();
+      syncHighlightNow();
+    });
+    media.addEventListener("ended", () => {
+      syncPlayIcon();
+      this.stopHighlightTicker();
+      this.plugin?.playbackHighlighter?.clear?.();
+    });
     media.addEventListener("error", () => {
       if (this.mediaEl === media) {
         avakNotice(this.fa ? "پخش فایل صوتی با خطا مواجه شد." : "Could not play audio file.", { type: "error" });
       }
     });
+    if (this.isMobile) this.mobileKbWatcher?.sync();
+    else syncAvakFloatingStack();
   }
 
   togglePlay() {
@@ -2532,7 +5270,33 @@ class AvakMiniPlayer {
     try { this.mediaEl.currentTime = next; } catch (_) {}
   }
 
+  startHighlightTicker() {
+    this.stopHighlightTicker();
+    const tick = (ts) => {
+      if (!this.mediaEl || this.mediaEl.paused || this.mediaEl.ended) {
+        this.hlTickerRaf = null;
+        return;
+      }
+      if (!this.hlLastTickAt || ts - this.hlLastTickAt >= 45) {
+        this.hlLastTickAt = ts;
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, this.mediaEl.currentTime || 0, this.mediaEl.duration || 0);
+      }
+      this.hlTickerRaf = window.requestAnimationFrame(tick);
+    };
+    this.hlTickerRaf = window.requestAnimationFrame(tick);
+  }
+
+  stopHighlightTicker() {
+    if (this.hlTickerRaf !== null) {
+      window.cancelAnimationFrame(this.hlTickerRaf);
+      this.hlTickerRaf = null;
+    }
+    this.hlLastTickAt = 0;
+  }
+
   disposeMedia() {
+    this.stopHighlightTicker();
+    this.plugin?.playbackHighlighter?.clear?.();
     if (this.mediaEl) {
       try {
         this.mediaEl.pause();
@@ -2545,15 +5309,22 @@ class AvakMiniPlayer {
   }
 
   close() {
+    if (this.mobileKbWatcher) {
+      this.mobileKbWatcher.dispose();
+      this.mobileKbWatcher = null;
+    }
     this.disposeMedia();
     if (this.objectUrl) {
       try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
       this.objectUrl = null;
     }
+    window.removeEventListener("resize", this.boundDesktopResize);
     if (this.barEl) {
       this.barEl.remove();
       this.barEl = null;
     }
+    this.collapsed = false;
+    syncAvakFloatingStack();
   }
 }
 
@@ -3503,6 +6274,8 @@ class RecognitionManager {
     this.liveLastTimestampSec = -9999;
     this.liveUtteranceStartSec = null;
     this.livePartialWordTimes = [];
+    this.liveTimedWords = [];
+    this.liveSentState = { id: 0 };
     this.liveSessionElapsedOffsetSec = 0;
     this.liveUtteranceDisplayed = "";
     this.liveLockedWordCount = 0;
@@ -3761,7 +6534,7 @@ class RecognitionManager {
     this.recordedSampleCount = 0;
   }
 
-  async saveTranscriptToVault(text, sourceLabel = "voice", language = "") {
+  async saveTranscriptToVault(text, sourceLabel = "voice", language = "", extraMeta = {}) {
     const cleanText = String(text || "").trim();
     if (!cleanText || !this.autoSaveTranscripts || !this.app?.vault) return null;
 
@@ -3775,11 +6548,28 @@ class RecognitionManager {
     const safeSource = String(sourceLabel || "voice").replace(/[\\/:*?"<>|]+/g, "-").slice(0, 40);
     const filePath = normalizePath(`${folder}/${tokens.fileDateStamp}_${safeSource}.md`);
 
-    const frontmatter = buildFrontmatterBlock(this.app, this.settings, {
+    const audioFmVal = String(extraMeta?.audioFrontmatterValue || "").trim();
+    const wantsAudioLink = Boolean(
+      audioFmVal && audioFmVal !== "/" && audioFmVal !== "[[/]]" && extraMeta?.addAudioToFrontmatter !== false
+    );
+    let frontmatter = buildFrontmatterBlock(this.app, this.settings, {
       date: now,
       source: safeSource,
       language: language || this.activeLanguage || this.settings?.language || "fa",
+      audio: wantsAudioLink ? audioFmVal : "",
     });
+    const audioKey = String(this.settings?.frontmatterAudioKey || "audio").trim() || "audio";
+    if (wantsAudioLink) {
+      const safeYamlVal = `"${audioFmVal.replace(/"/g, '\\"')}"`;
+      if (frontmatter) {
+        const keyRe = new RegExp(`^${audioKey.replace(/[.*+?^$()|[\]\\]/g, "\\$&")}\\s*:`, "m");
+        if (!keyRe.test(frontmatter) && !frontmatter.includes(audioFmVal)) {
+          frontmatter = frontmatter.replace(/\n---\n\n$/, `\n${audioKey}: ${safeYamlVal}\n---\n\n`);
+        }
+      } else {
+        frontmatter = `---\n${audioKey}: ${safeYamlVal}\n---\n\n`;
+      }
+    }
     const content = `${frontmatter}${cleanText}\n`;
 
     try {
@@ -3927,6 +6717,10 @@ class RecognitionManager {
         const hasExplicitPunct = /[.,!?;:،؛؟\n\t]$/.test(op.value);
         const val = hasExplicitPunct ? op.value : stripFeedTrailingPeriods(op.value);
         if (!val) continue;
+        if (this.recordAudioEnabled) {
+          const estEnd = Math.max(curSec + 0.3, this.getElapsedRecordingSec());
+          appendDistributedWordTimings(this.liveTimedWords, val, curSec, estEnd, this.liveSentState);
+        }
         this.appendToCommittedChunks(val);
         if (this.liveInsertInEditor && this.targetEditor) {
           this.editorIntegration.commitChunk(this.targetEditor, val, {
@@ -4014,6 +6808,8 @@ class RecognitionManager {
     this.liveLastTimestampSec = -9999;
     this.liveUtteranceStartSec = null;
     this.livePartialWordTimes = [];
+    this.liveTimedWords = [];
+    this.liveSentState = { id: 0 };
     this.liveSessionElapsedOffsetSec = 0;
     this.liveUtteranceDisplayed = "";
     this.liveLockedWordCount = 0;
@@ -4404,15 +7200,35 @@ class RecognitionManager {
       }
       const savedAudio = await this.saveRecordedAudioIfNeeded(options.audioFolder);
       const skipNoteSave = Boolean(options.skipAutoSave) || Boolean(this.targetDomEl);
+      const liveAudioFmVal = (savedAudio?.mode === "vault" && savedAudio.path) ? `[[${savedAudio.path}]]` : "";
+      const addLiveAudioFm = Boolean(liveAudioFmVal && this.settings?.addAudioPathToFrontmatter !== false);
       const savedNotePath = skipNoteSave
         ? null
-        : await this.saveTranscriptToVault(fullText, "live", this.activeLanguage);
+        : await this.saveTranscriptToVault(fullText, "live", this.activeLanguage, {
+            addAudioToFrontmatter: addLiveAudioFm,
+            audioFrontmatterValue: liveAudioFmVal,
+          });
       if (savedAudio?.mode === "vault" && savedAudio.path && this.plugin?.bindAudioToNote) {
         const meta = { vaultPath: savedAudio.path, title: savedAudio.path.split("/").pop() || "audio.wav" };
         const activePath = this.app?.workspace?.getActiveFile?.()?.path || "";
-        if (activePath) this.plugin.bindAudioToNote(activePath, meta);
+        if (activePath) {
+          this.plugin.bindAudioToNote(activePath, meta);
+          if (addLiveAudioFm) {
+            writeAudioPathToNoteFrontmatter(
+              this.app,
+              activePath,
+              liveAudioFmVal,
+              this.settings?.frontmatterAudioKey || "audio"
+            ).catch(() => {});
+          }
+        }
         if (savedNotePath) this.plugin.bindAudioToNote(savedNotePath, meta);
+        if (this.liveTimedWords?.length && this.plugin?.saveWordTimingsForNote) {
+          if (activePath) this.plugin.saveWordTimingsForNote(activePath, this.liveTimedWords, { merge: true });
+          if (savedNotePath) this.plugin.saveWordTimingsForNote(savedNotePath, this.liveTimedWords);
+        }
       }
+      this.liveTimedWords = [];
 
       this.clearInMemoryBuffers();
 
@@ -4503,16 +7319,68 @@ class RecognitionManager {
       : this.shouldEmitTimestamps(true);
     const tsInterval = Math.max(0, Number(this.settings?.timestampIntervalSec ?? 30));
     let lastStampedFileSec = -9999;
+    const collectedWordTimings = [];
+    const timingSentState = { id: 0 };
 
-    const remembered = this.plugin?.rememberAudioSession?.(file, range, includeTimestamps);
+    const isMobileEnv = isMobilePlatform();
+    let wakeLockSentinel = null;
+    if (isMobileEnv && navigator.wakeLock?.request) {
+      try { wakeLockSentinel = await navigator.wakeLock.request("screen"); } catch (_) {}
+    }
+
+    // Read file bytes IMMEDIATELY before async model downloads so mobile content:// URIs never expire
+    let bytes = (callbacks?.preloadedBuffer instanceof ArrayBuffer && callbacks.preloadedBuffer.byteLength > 0)
+      ? callbacks.preloadedBuffer
+      : null;
+    if (!bytes) {
+      callbacks?.onStatus?.(fa ? "در حال خواندن فایل…" : "Reading media file…");
+      bytes = await readFileAsArrayBuffer(file);
+    }
+
+    let copiedVaultPath = "";
+    if (callbacks?.copyFileToVault) {
+      const copyRes = await copyMediaFileToVault(
+        this.app,
+        file,
+        this.settings?.audioSaveFolder || "Avak/Audio",
+        bytes
+      );
+      if (copyRes.vaultPath) {
+        copiedVaultPath = copyRes.vaultPath;
+        if (copyRes.copied) {
+          avakNotice(fa ? `فایل صوتی در والت کپی شد: ${copiedVaultPath}` : `Copied audio into Vault: ${copiedVaultPath}`, { type: "success", duration: 3000 });
+        }
+      }
+    }
+    const pathInfo = resolveAudioPathInfo(this.app, file, copiedVaultPath || callbacks?.vaultFilePath || "");
+    const wantsAudioFm = callbacks?.addAudioToFrontmatter !== undefined
+      ? Boolean(callbacks.addAudioToFrontmatter)
+      : (this.settings?.addAudioPathToFrontmatter !== false);
+    const remembered = this.plugin?.rememberAudioSession?.(file, range, includeTimestamps, wantsAudioFm, Boolean(callbacks?.copyFileToVault));
     const sessionId = remembered?.sessionId || this.plugin?.registerSessionMedia?.(file) || "";
     const mediaSourceMeta = {
-      vaultPath: callbacks?.vaultFilePath || "",
+      vaultPath: pathInfo.vaultPath || callbacks?.vaultFilePath || "",
+      localPath: pathInfo.localPath || "",
       sessionId,
       title: file.name || "audio",
     };
+    this.plugin?.recordFileHistory?.(file, {
+      vaultPath: mediaSourceMeta.vaultPath,
+      localPath: mediaSourceMeta.localPath,
+      lastRange: range ? { ...range } : null,
+      notePath: callbacks?.targetNotePath || "",
+    });
     if (callbacks?.targetNotePath && this.plugin?.bindAudioToNote) {
       this.plugin.bindAudioToNote(callbacks.targetNotePath, mediaSourceMeta);
+      if (wantsAudioFm && pathInfo.frontmatterValue) {
+        await writeAudioPathToNoteFrontmatter(
+          this.app,
+          callbacks.targetNotePath,
+          pathInfo.frontmatterValue,
+          this.settings?.frontmatterAudioKey || "audio",
+          callbacks?.targetRef || null
+        );
+      }
     }
 
     const decorateChunkWithTimestamp = (cleanText, posSec) => {
@@ -4535,29 +7403,28 @@ class RecognitionManager {
           throw new Error(fa ? "آدرس سرور API در تنظیمات مشخص نشده است." : "API endpoint URL is not configured in settings.");
         }
         callbacks?.onStatus?.(fa ? `آماده‌سازی برای ${activeProfile.name}…` : `Preparing for ${activeProfile.name}…`);
-      } else {
-        await this.ensureEngineReady(language, callbacks);
+      } else if (isMobileEnv && this.engine.state === "ready" && (bytes?.byteLength || 0) > 4 * 1024 * 1024) {
+        // On mobile: free ~100MB WASM memory before decoding large files to prevent WebView OOM crashes
+        await this.engine.dispose();
       }
-      if (abort.cancelled) throw new Error("cancelled");
+      if (abort.cancelled) { bytes = null; throw new Error("cancelled"); }
 
       stage = "decoding";
       perf.startDecode();
       persistCheckpoint("in_progress");
-      callbacks?.onStatus?.(fa ? "در حال آماده‌سازی فایل…" : "Preparing media file…");
+      callbacks?.onStatus?.(fa ? "در حال دیکود و آماده‌سازی صوت…" : "Decoding audio…");
 
-      let bytes = await file.arrayBuffer();
-      if (abort.cancelled) { bytes = null; throw new Error("cancelled"); }
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      decodeContext = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
       let decoded;
       try {
-        decoded = await decodeContext.decodeAudioData(bytes);
-      } catch (_) {
+        const res = await decodeAudioBufferSafe(bytes, isMobileEnv);
+        decoded = res.decoded;
+        decodeContext = res.ctx;
+      } catch (decErr) {
         bytes = null;
+        const rawErr = decErr instanceof Error ? decErr.message : String(decErr || "");
         throw new Error(fa
-          ? "فرمت فایل پشتیبانی نمی‌شود یا فایل خراب است. از WAV، MP3، M4A، AAC، OGG، WebM، MP4 یا MOV استفاده کن."
-          : "Unsupported or damaged media file. Try WAV, MP3, M4A, AAC, OGG, WebM, MP4, or MOV.");
+          ? `فرمت این فایل در مرورگر دستگاه قابل دیکود نیست یا فایل ناقص است (${rawErr.slice(0, 60)}). از MP3، M4A، WAV یا MP4 استفاده کنید.`
+          : `Could not decode this audio format on your device (${rawErr.slice(0, 60)}). Try MP3, M4A, WAV, or MP4.`);
       }
       bytes = null;
 
@@ -4600,9 +7467,9 @@ class RecognitionManager {
       const needsResample = Math.abs(srcRate - TARGET_SAMPLE_RATE) > 1;
       let monoData = null;
 
-      // روش بهینه: استفاده از OfflineAudioContext برای Resample و میکس مونو با موتور بومی خارج از Main Thread
-      const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-      if (OfflineCtx && (needsResample || channelCount > 1)) {
+      // On Desktop (for clips <= 30 min): OfflineAudioContext is fast; on Mobile: skip it to prevent WebView hangs/OOM
+      const OfflineCtx = !isMobileEnv ? (window.OfflineAudioContext || window.webkitOfflineAudioContext) : null;
+      if (OfflineCtx && (needsResample || channelCount > 1) && (sliceLength / srcRate) <= 1800) {
         try {
           const targetOutLen = Math.max(1, Math.ceil((sliceLength / srcRate) * TARGET_SAMPLE_RATE));
           const offlineCtx = new OfflineCtx(1, targetOutLen, TARGET_SAMPLE_RATE);
@@ -4618,7 +7485,7 @@ class RecognitionManager {
         }
       }
 
-      // فال‌بک تک‌پاسه بدون ساخت آرایه واسط rawMono (کاهش مصرف RAM)
+      // Zero-overhead single-pass linear resampler (with periodic UI yields on mobile)
       if (!monoData) {
         perf.meta.resampler = needsResample ? "single-pass-linear" : "direct-copy";
         if (!needsResample && channelCount === 1) {
@@ -4630,12 +7497,17 @@ class RecognitionManager {
           monoData = new Float32Array(outLen);
           const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
           const invCh = 1 / channelCount;
+          const YIELD_STEP = isMobileEnv ? 240000 : outLen + 1;
           if (!needsResample) {
             for (let i = 0; i < outLen; i++) {
               const srcIdx = startSample + i;
               let sum = 0;
               for (let ch = 0; ch < channelCount; ch++) sum += channels[ch][srcIdx];
               monoData[i] = sum * invCh;
+              if (i > 0 && i % YIELD_STEP === 0) {
+                if (abort.cancelled) throw new Error("cancelled");
+                await new Promise((r) => window.setTimeout(r, 4));
+              }
             }
           } else {
             for (let i = 0; i < outLen; i++) {
@@ -4650,6 +7522,10 @@ class RecognitionManager {
                 s1 += channels[ch][idx1];
               }
               monoData[i] = (s0 * (1 - frac) + s1 * frac) * invCh;
+              if (i > 0 && i % YIELD_STEP === 0) {
+                if (abort.cancelled) throw new Error("cancelled");
+                await new Promise((r) => window.setTimeout(r, 4));
+              }
             }
           }
           channels.length = 0;
@@ -4658,11 +7534,17 @@ class RecognitionManager {
 
       const outLength = monoData.length;
 
-      // آزادسازی فوری بافر استریو و AudioContext پیش از شروع پردازش
+      // آزادسازی فوری بافر استریو و AudioContext پیش از بارگذاری موتور WASM (کاهش ~100MB اوج مصرف RAM در موبایل)
       decoded = null;
       try { await decodeContext.close(); } catch (_) {}
       decodeContext = null;
       perf.endDecode();
+
+      if (!useApiEngine) {
+        stage = "loading";
+        await this.ensureEngineReady(language, callbacks);
+        if (abort.cancelled) { monoData = null; throw new Error("cancelled"); }
+      }
 
       if (useApiEngine && activeProfile) {
         // حالت پرووایدر آنلاین / سرور مدل سنگین محلی (ارسال در بخش‌های ۸ دقیقه‌ای زیر ۱۶ مگابایت)
@@ -4702,6 +7584,50 @@ class RecognitionManager {
           perf.recordChunk(performance.now() - t0, 0);
 
           if (abort.cancelled) throw new Error("cancelled");
+
+          // Collect exact word-level timings (or segment-weighted timings) for Telegram-style playback highlight
+          const partDurSec = Math.max(0.2, (pEnd - pStart) / TARGET_SAMPLE_RATE);
+          if (Array.isArray(apiRes.words) && apiRes.words.length > 0) {
+            appendExactWordTimings(
+              collectedWordTimings,
+              apiRes.words,
+              partStartOffsetSec,
+              partStartOffsetSec,
+              partStartOffsetSec + partDurSec,
+              timingSentState
+            );
+          } else if (Array.isArray(apiRes.segments) && apiRes.segments.length > 0) {
+            for (const seg of apiRes.segments) {
+              const segText = stripFeedTrailingPeriods(seg.text);
+              if (!segText) continue;
+              if (Array.isArray(seg.words) && seg.words.length > 0) {
+                appendExactWordTimings(
+                  collectedWordTimings,
+                  seg.words,
+                  partStartOffsetSec,
+                  partStartOffsetSec + (seg.start || 0),
+                  partStartOffsetSec + (seg.end || 0),
+                  timingSentState
+                );
+              } else {
+                appendDistributedWordTimings(
+                  collectedWordTimings,
+                  segText,
+                  partStartOffsetSec + (seg.start || 0),
+                  partStartOffsetSec + (seg.end || ((seg.start || 0) + 1)),
+                  timingSentState
+                );
+              }
+            }
+          } else if (apiRes.text) {
+            appendDistributedWordTimings(
+              collectedWordTimings,
+              stripFeedTrailingPeriods(apiRes.text),
+              partStartOffsetSec,
+              partStartOffsetSec + partDurSec,
+              timingSentState
+            );
+          }
 
           if (includeTimestamps && Array.isArray(apiRes.segments) && apiRes.segments.length > 0) {
             for (const seg of apiRes.segments) {
@@ -4747,9 +7673,18 @@ class RecognitionManager {
         const transcript = transcriptSoFar.trim();
         transcriptSoFar = "";
         const baseName = file.name.replace(/\.[^.]+$/, "");
-        const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language);
+        const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language, {
+          addAudioToFrontmatter: wantsAudioFm,
+          audioFrontmatterValue: pathInfo.frontmatterValue,
+        });
         if (savedNotePath && this.plugin?.bindAudioToNote) {
           this.plugin.bindAudioToNote(savedNotePath, mediaSourceMeta);
+        }
+        if (collectedWordTimings.length && this.plugin?.saveWordTimingsForNote) {
+          if (savedNotePath) await this.plugin.saveWordTimingsForNote(savedNotePath, collectedWordTimings);
+          if (callbacks?.targetNotePath) {
+            await this.plugin.saveWordTimingsForNote(callbacks.targetNotePath, collectedWordTimings, { merge: Boolean(range) });
+          }
         }
 
         perf.finish(totalSeconds);
@@ -4757,12 +7692,12 @@ class RecognitionManager {
 
         callbacks?.onTranscriptUpdate?.(transcript, "");
         callbacks?.onStatus?.(fa ? "تبدیل فایل تمام شد" : "File transcription complete");
-        callbacks?.onComplete?.(transcript, savedNotePath);
+        callbacks?.onComplete?.(transcript, savedNotePath, collectedWordTimings);
         return transcript;
       }
 
       const chunkSize = 8000;
-      const SEGMENT_SECONDS = 180; // تقسیم فایل‌های طولانی به بخش‌های ۳ دقیقه‌ای برای جلوگیری از پر شدن رم WASM
+      const SEGMENT_SECONDS = isMobileEnv ? 90 : 180; // در موبایل بخش‌های ۹۰ ثانیه‌ای برای جلوگیری از کرش رم WASM
       const segmentSamples = SEGMENT_SECONDS * TARGET_SAMPLE_RATE;
       const totalSegments = Math.max(1, Math.ceil(outLength / segmentSamples));
       const totalSeconds = Math.max(1, Math.round(outLength / TARGET_SAMPLE_RATE));
@@ -4814,8 +7749,30 @@ class RecognitionManager {
           callbacks?.onCommitChunk?.(decorated);
         };
 
-        const emitTimedWordsOrChunk = (cleanCommit, timedWords, fallbackStartSec) => {
+        const emitTimedWordsOrChunk = (cleanCommit, timedWords, fallbackStartSec, fallbackEndSec = null) => {
           if (!cleanCommit) return;
+          const approxEnd = Number.isFinite(fallbackEndSec) && fallbackEndSec > fallbackStartSec
+            ? Math.min(exactRangeEndSec, fallbackEndSec)
+            : Math.min(exactRangeEndSec, Math.max(fallbackStartSec + 0.3, currentChunkEndSec));
+          if (Array.isArray(timedWords) && timedWords.length > 0) {
+            appendExactWordTimings(
+              collectedWordTimings,
+              timedWords,
+              segStartExactSec,
+              fallbackStartSec,
+              approxEnd,
+              timingSentState
+            );
+          } else {
+            appendDistributedWordTimings(
+              collectedWordTimings,
+              cleanCommit,
+              fallbackStartSec,
+              approxEnd,
+              timingSentState
+            );
+          }
+
           if (includeTimestamps && Array.isArray(timedWords) && timedWords.length > 0) {
             let groupWords = [];
             let groupStartSec = null;
@@ -4917,7 +7874,10 @@ class RecognitionManager {
               partialWordTimes.length = 0;
             }
 
-            emitTimedWordsOrChunk(cleanCommit, event.words, stampSec);
+            const evEndAbs = typeof event.endSec === "number" && Number.isFinite(event.endSec)
+              ? Math.min(exactRangeEndSec, segStartExactSec + event.endSec)
+              : Math.min(exactRangeEndSec, currentChunkEndSec);
+            emitTimedWordsOrChunk(cleanCommit, event.words, stampSec, evEndAbs);
             partialText = "";
             if (++segCommitCount % 2 === 0) {
               const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
@@ -4928,6 +7888,18 @@ class RecognitionManager {
             partialWordTimes.length = 0;
             if (!includeTimestamps) {
               currentSegCommitted = cleanRep;
+              if (cleanRep && !collectedWordTimings.length) {
+                const repSec = typeof event.startSec === "number" && Number.isFinite(event.startSec)
+                  ? segStartExactSec + event.startSec
+                  : segStartExactSec;
+                appendDistributedWordTimings(
+                  collectedWordTimings,
+                  cleanRep,
+                  repSec,
+                  Math.min(exactRangeEndSec, currentChunkEndSec),
+                  timingSentState
+                );
+              }
             } else if (cleanRep && !currentSegCommitted) {
               const repSec = typeof event.startSec === "number" && Number.isFinite(event.startSec)
                 ? segStartExactSec + event.startSec
@@ -4960,7 +7932,7 @@ class RecognitionManager {
           currentChunkEndSec = exactRangeStartSec + (offset + count) / TARGET_SAMPLE_RATE;
           const chunk = monoData.slice(offset, offset + count);
           const t0 = performance.now();
-          await this.engine.pushAudioChunkAndWait(chunk, 60000);
+          await this.engine.pushAudioChunkAndWait(chunk, isMobileEnv ? 90000 : 60000);
           const chunkMs = performance.now() - t0;
 
           let yieldMs = 0;
@@ -4968,6 +7940,10 @@ class RecognitionManager {
           if (isBalancedMode) {
             // مکث واقعی و تطبیقی (۴۵ تا ۱۵۰ میلی‌ثانیه) تا تفاوت مصرف CPU در مک و موبایل محسوس باشد
             yieldMs = Math.max(45, Math.min(150, Math.round(chunkMs * 1.5)));
+            await new Promise((r) => window.setTimeout(r, yieldMs));
+          } else if (isMobileEnv) {
+            // مکث کوتاه اجباری در موبایل برای جلوگیری از قفل شدن رابط کاربری و کرش WebView
+            yieldMs = 15;
             await new Promise((r) => window.setTimeout(r, yieldMs));
           }
           perf.recordChunk(chunkMs, yieldMs);
@@ -5022,6 +7998,13 @@ class RecognitionManager {
           const leftoverSec = partialWordTimes.length > 0
             ? partialWordTimes[0]
             : Math.max(segLastEmittedSec, segStartExactSec, currentChunkEndSec - Math.min(10, leftoverWords * 0.36 + 0.5));
+          appendDistributedWordTimings(
+            collectedWordTimings,
+            cleanLeftoverPartial,
+            leftoverSec,
+            Math.min(exactRangeEndSec, currentChunkEndSec),
+            timingSentState
+          );
           decoratedLeftover = decorateChunkWithTimestamp(cleanLeftoverPartial, leftoverSec);
           callbacks?.onCommitChunk?.(decoratedLeftover);
         }
@@ -5038,6 +8021,9 @@ class RecognitionManager {
         currentSegCommitted = "";
         partialText = "";
         persistCheckpoint("in_progress");
+        if (collectedWordTimings.length && callbacks?.targetNotePath && this.plugin?.saveWordTimingsForNote) {
+          this.plugin.saveWordTimingsForNote(callbacks.targetNotePath, collectedWordTimings, { merge: Boolean(range) }).catch(() => {});
+        }
 
         // مکث کوتاه برای تنفس UI و آزادسازی حافظه بین بخش‌ها
         if (segIdx + 1 < totalSegments) {
@@ -5052,9 +8038,18 @@ class RecognitionManager {
       partialText = "";
 
       const baseName = file.name.replace(/\.[^.]+$/, "");
-      const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language);
+      const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language, {
+        addAudioToFrontmatter: wantsAudioFm,
+        audioFrontmatterValue: pathInfo.frontmatterValue,
+      });
       if (savedNotePath && this.plugin?.bindAudioToNote) {
         this.plugin.bindAudioToNote(savedNotePath, mediaSourceMeta);
+      }
+      if (collectedWordTimings.length && this.plugin?.saveWordTimingsForNote) {
+        if (savedNotePath) await this.plugin.saveWordTimingsForNote(savedNotePath, collectedWordTimings);
+        if (callbacks?.targetNotePath) {
+          await this.plugin.saveWordTimingsForNote(callbacks.targetNotePath, collectedWordTimings, { merge: Boolean(range) });
+        }
       }
 
       perf.finish(totalSeconds);
@@ -5062,7 +8057,7 @@ class RecognitionManager {
 
       callbacks?.onTranscriptUpdate?.(transcript, "");
       callbacks?.onStatus?.(fa ? "تبدیل فایل تمام شد" : "File transcription complete");
-      callbacks?.onComplete?.(transcript, savedNotePath);
+      callbacks?.onComplete?.(transcript, savedNotePath, collectedWordTimings);
 
       if (this.autoUnloadOnIdleMobile && this.isMobileDevice()) {
         await this.engine.dispose();
@@ -5089,8 +8084,20 @@ class RecognitionManager {
         savedPartialPath = await this.saveTranscriptToVault(
           partialTranscript,
           `${baseName}_until_${stamp}`,
-          language
+          language,
+          {
+            addAudioToFrontmatter: wantsAudioFm,
+            audioFrontmatterValue: pathInfo.frontmatterValue,
+          }
         );
+      }
+      if (collectedWordTimings.length && this.plugin?.saveWordTimingsForNote) {
+        if (savedPartialPath) {
+          await this.plugin.saveWordTimingsForNote(savedPartialPath, collectedWordTimings).catch(() => {});
+        }
+        if (callbacks?.targetNotePath) {
+          await this.plugin.saveWordTimingsForNote(callbacks.targetNotePath, collectedWordTimings, { merge: Boolean(range) }).catch(() => {});
+        }
       }
 
       const crashInfo = {
@@ -5138,6 +8145,10 @@ class RecognitionManager {
       callbacks?.onError?.(userMessage, crashInfo);
       throw error;
     } finally {
+      if (wakeLockSentinel) {
+        try { await wakeLockSentinel.release(); } catch (_) {}
+        wakeLockSentinel = null;
+      }
       this.coordinator?.markIdle();
       this.resumeFileTranscription();
       this.transcribeAbort = null;
@@ -5216,10 +8227,20 @@ const DEFAULT_SETTINGS = {
   apiProfiles: DEFAULT_API_PROFILES.map((p) => ({ ...p })),
   timestampMode: "auto",
   timestampIntervalSec: 30,
+  playbackHighlightMode: "word",
+  playbackHighlightColor: "accent",
   enableVoiceCommands: true,
   voiceCommandMode: "smart",
   voiceCommandsCustom: DEFAULT_VOICE_COMMANDS_TEXT,
   maxRevisionWords: 0,
+  folderFilterMode: "all",
+  folderFilterList: "",
+  showInMobileToolbar: true,
+  addAudioPathToFrontmatter: true,
+  copyAudioToVaultByDefault: false,
+  readAudioFromFrontmatter: true,
+  frontmatterAudioKey: "audio",
+  fileHistory: [],
   noteAudioBindings: {},
 };
 
@@ -5314,14 +8335,21 @@ class AvakSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
+    this.activeTab = "general";
+    this.fmMoreVarsOpen = false;
+    this._panelRenderSeq = 0;
   }
 
   async display() {
     const { containerEl } = this;
     containerEl.empty();
+    containerEl.addClass("vt-settings-root");
+
     const t = getUiText(this.plugin.settings.uiLanguage);
     const fa = this.plugin.settings.uiLanguage === "fa";
     containerEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    // --- Header ---
     const settingsHeader = containerEl.createDiv({ cls: "vt-settings-header" });
     const titleGroup = settingsHeader.createDiv({ cls: "vt-settings-title-group" });
     titleGroup.createEl("h2", { text: t.settings, cls: "vt-settings-title" });
@@ -5365,7 +8393,116 @@ class AvakSettingTab extends PluginSettingTab {
     setIcon(guideIcon, "book-open");
     guideBtn.createSpan({ text: fa ? "آموزش" : "Guide" });
 
-    new Setting(containerEl).setName(t.uiLanguage).addDropdown((dropdown) =>
+    // --- Responsive Tab Bar (Desktop segmented / Mobile scrollable) ---
+    const tabsMeta = [
+      { id: "general", icon: "mic", labelFa: "عمومی", labelEn: "General" },
+      { id: "audio", icon: "headphones", labelFa: "صوت و مرور", labelEn: "Audio & Review" },
+      { id: "frontmatter", icon: "file-code-2", labelFa: "فرانت‌متر", labelEn: "Frontmatter" },
+      { id: "engine", icon: "cpu", labelFa: "موتور و مدل‌ها", labelEn: "Engine & Models" },
+      { id: "folders", icon: "folder-cog", labelFa: "پوشه‌ها و درباره", labelEn: "Folders & About" },
+    ];
+    if (!tabsMeta.some((item) => item.id === this.activeTab)) {
+      this.activeTab = "general";
+    }
+
+    const tabsNav = containerEl.createDiv({ cls: "vt-settings-tabs", attr: { role: "tablist" } });
+    this.tabButtons = new Map();
+
+    for (const tab of tabsMeta) {
+      const btn = tabsNav.createEl("button", {
+        type: "button",
+        cls: "vt-settings-tab" + (this.activeTab === tab.id ? " is-active" : ""),
+        attr: {
+          role: "tab",
+          "aria-selected": this.activeTab === tab.id ? "true" : "false",
+          "data-tab": tab.id,
+        },
+      });
+      const iconEl = btn.createSpan({ cls: "vt-settings-tab-icon" });
+      setIcon(iconEl, tab.icon);
+      btn.createSpan({ text: fa ? tab.labelFa : tab.labelEn, cls: "vt-settings-tab-label" });
+
+      btn.addEventListener("click", () => {
+        if (this.activeTab === tab.id) return;
+        this.activeTab = tab.id;
+        this.syncTabButtonsVisual();
+        try {
+          btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        } catch (_) {}
+        this.renderActiveTabPanel();
+      });
+      this.tabButtons.set(tab.id, btn);
+    }
+
+    this.panelEl = containerEl.createDiv({ cls: "vt-settings-panel" });
+    await this.renderActiveTabPanel();
+  }
+
+  syncTabButtonsVisual() {
+    if (!this.tabButtons) return;
+    for (const [id, btn] of this.tabButtons.entries()) {
+      const active = id === this.activeTab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    }
+  }
+
+  async renderActiveTabPanel(preserveScroll = true) {
+    if (!this.panelEl) return;
+    const renderSeq = ++this._panelRenderSeq;
+    const panel = this.panelEl;
+
+    // پیدا کردن کانتینر اسکرول‌دار واقعی (در دسکتاپ معمولاً containerEl و در موبایل والد آن)
+    const scrollTargets = [];
+    if (preserveScroll) {
+      let cur = this.containerEl;
+      while (cur && cur !== document.body) {
+        if (cur.scrollTop > 0) {
+          scrollTargets.push({ el: cur, top: cur.scrollTop });
+        }
+        cur = cur.parentElement;
+      }
+      // قفل موقت ارتفاع برای جلوگیری از پرش صفحه هنگام خالی شدن پنل
+      if (panel.offsetHeight > 0) {
+        panel.style.minHeight = `${panel.offsetHeight}px`;
+      }
+    }
+
+    panel.empty();
+
+    const t = getUiText(this.plugin.settings.uiLanguage);
+    const fa = this.plugin.settings.uiLanguage === "fa";
+
+    if (this.activeTab === "general") {
+      this.renderGeneralTab(panel, t, fa);
+    } else if (this.activeTab === "audio") {
+      this.renderAudioReviewTab(panel, t, fa);
+    } else if (this.activeTab === "frontmatter") {
+      this.renderFrontmatterTab(panel, t, fa);
+    } else if (this.activeTab === "engine") {
+      await this.renderEngineTab(panel, t, fa, renderSeq);
+    } else if (this.activeTab === "folders") {
+      this.renderFoldersAboutTab(panel, t, fa);
+    }
+
+    if (renderSeq !== this._panelRenderSeq) return;
+
+    panel.style.minHeight = "";
+    if (preserveScroll && scrollTargets.length) {
+      const restore = () => {
+        for (const s of scrollTargets) {
+          if (s.el && s.el.isConnected) s.el.scrollTop = s.top;
+        }
+      };
+      restore();
+      window.requestAnimationFrame(restore);
+    }
+  }
+  // --------------------------------------------------------------------------
+  // Tab 1: General & Voice Commands
+  // --------------------------------------------------------------------------
+  renderGeneralTab(panel, t, fa) {
+    new Setting(panel).setName(t.uiLanguage).addDropdown((dropdown) =>
       dropdown.addOption("fa", "فارسی").addOption("en", "English")
         .setValue(this.plugin.settings.uiLanguage)
         .onChange(async (value) => {
@@ -5375,7 +8512,8 @@ class AvakSettingTab extends PluginSettingTab {
           this.display();
         })
     );
-    new Setting(containerEl).setName(t.recognitionLanguage).setDesc(t.recognitionDesc).addDropdown((dropdown) => {
+
+    new Setting(panel).setName(t.recognitionLanguage).setDesc(t.recognitionDesc).addDropdown((dropdown) => {
       LANGUAGE_OPTIONS.forEach((code) => {
         const labels = LANGUAGE_LABELS[code] || [code, code];
         dropdown.addOption(code, labels[fa ? 0 : 1]);
@@ -5385,7 +8523,8 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       });
     });
-    new Setting(containerEl).setName(t.directInsert).setDesc(t.directInsertDesc).addToggle((toggle) =>
+
+    new Setting(panel).setName(t.directInsert).setDesc(t.directInsertDesc).addToggle((toggle) =>
       toggle.setValue(this.plugin.settings.directInsertMode !== false).onChange(async (value) => {
         this.plugin.settings.directInsertMode = value;
         if (this.plugin.inlineRecorder) {
@@ -5394,13 +8533,28 @@ class AvakSettingTab extends PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
-    new Setting(containerEl).setName(t.fileDirectInsert).setDesc(t.fileDirectInsertDesc).addToggle((toggle) =>
+
+    new Setting(panel).setName(t.fileDirectInsert).setDesc(t.fileDirectInsertDesc).addToggle((toggle) =>
       toggle.setValue(this.plugin.settings.fileDirectInsertMode !== false).onChange(async (value) => {
         this.plugin.settings.fileDirectInsertMode = value;
         await this.plugin.saveSettings();
       })
     );
-    new Setting(containerEl).setName(t.micPosition).setDesc(t.micPositionDesc).addDropdown((dropdown) =>
+
+    new Setting(panel)
+      .setName(fa ? "نمایش آیکون آواک در نوار ابزار موبایل (Mobile Toolbar)" : "Show Avak icon in Mobile Toolbar")
+      .setDesc(fa
+        ? "آیکون میکروفن آواک را به‌صورت مستقیم در نوار ابزار بالای کیبورد موبایل اضافه می‌کند تا همیشه با یک لمس در دسترس باشد."
+        : "Adds Avak's mic button directly to Obsidian's mobile keyboard toolbar for one-tap dictation.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.showInMobileToolbar !== false).onChange(async (value) => {
+          this.plugin.settings.showInMobileToolbar = value;
+          await this.plugin.saveSettings();
+          this.plugin.syncMobileToolbarButton();
+        })
+      );
+
+    new Setting(panel).setName(t.micPosition).setDesc(t.micPositionDesc).addDropdown((dropdown) =>
       dropdown
         .addOption("cursor", t.micPosCursor)
         .addOption("bottom-right", t.micPosBottomRight)
@@ -5415,7 +8569,8 @@ class AvakSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         })
     );
-    new Setting(containerEl)
+
+    new Setting(panel)
       .setName(fa ? "فعال بودن در همه بخش‌های ابسیدین (فرانت‌متر، عنوان، جستجو و...)" : "Work everywhere in Obsidian (Properties, Title, Search, etc.)")
       .setDesc(fa
         ? "امکان تایپ صوتی در فیلدهای فرانت‌متر (Properties)، عنوان یادداشت، کادر جستجو، مودال‌ها و سایر ورودی‌های متنی ابسیدین."
@@ -5427,7 +8582,7 @@ class AvakSettingTab extends PluginSettingTab {
         })
       );
 
-    new Setting(containerEl)
+    new Setting(panel)
       .setName(fa ? "نمایش خودکار دکمه میکروفون روی فیلدهای اصلی ابسیدین" : "Auto-show mic button on core Obsidian fields")
       .setDesc(fa
         ? "فقط روی عنوان یادداشت، فرانت‌متر و جستجوی ابسیدین ظاهر می‌شود و در سایر پلاگین‌های متصل به API آواک مزاحمت ایجاد نمی‌کند."
@@ -5439,68 +8594,556 @@ class AvakSettingTab extends PluginSettingTab {
         })
       );
 
-    new Setting(containerEl).setName(t.autoSaveTranscripts).setDesc(t.autoSaveTranscriptsDesc).addToggle((toggle) =>
+    panel.createEl("h3", {
+      cls: "vt-settings-section-title",
+      text: fa ? "دستورات صوتی و کنترل ویرایش زنده" : "Voice Commands & Live Revision Control",
+    });
+
+    new Setting(panel)
+      .setName(fa ? "محدودیت برگشت و اصلاح کلمات قبلی" : "Retroactive word-revision limit")
+      .setDesc(fa
+        ? "تعیین کنید موتور تشخیص حین تایپ زنده تا چند کلمه قبل اجازه تغییر و اصلاح داشته باشد. در حالت «فقط متن قطعی»، کلمات نوشته‌شده هرگز تغییر نمی‌کنند."
+        : "Control how many previous words the engine may revise during live dictation. 'Commit-only' prevents any retroactive edits.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("0", fa ? "نامحدود (رفتار پیش‌فرض مدل — بیشترین دقت)" : "Unlimited (default model behavior)")
+          .addOption("2", fa ? "حداکثر ۲ کلمه قبل" : "At most 2 previous words")
+          .addOption("4", fa ? "حداکثر ۴ کلمه قبل" : "At most 4 previous words")
+          .addOption("6", fa ? "حداکثر ۶ کلمه قبل" : "At most 6 previous words")
+          .addOption("10", fa ? "حداکثر ۱۰ کلمه قبل" : "At most 10 previous words")
+          .addOption("-1", fa ? "فقط متن قطعی (بدون تغییر کلمات قبلی)" : "Commit-only (never rewrite earlier words)")
+          .setValue(String(this.plugin.settings.maxRevisionWords ?? 0))
+          .onChange(async (val) => {
+            this.plugin.settings.maxRevisionWords = parseInt(val || "0", 10) || 0;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "فعال‌سازی دستورات صوتی (نگارش و ویرایش)" : "Enable voice commands (punctuation & editing)")
+      .setDesc(fa
+        ? "تبدیل دستورات گفتاری مثل «نقطه»، «ویرگول»، «علامت سوال»، «خط جدید»، «پاراگراف جدید»، «تورفتگی» و «حذف کلمه قبلی» حین تایپ زنده."
+        : "Convert spoken commands like period, comma, question mark, new line, new paragraph, indent, and delete last word during live dictation.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.enableVoiceCommands !== false).onChange(async (val) => {
+          this.plugin.settings.enableVoiceCommands = val;
+          await this.plugin.saveSettings();
+         this.renderActiveTabPanel(false);
+        })
+      );
+
+    if (this.plugin.settings.enableVoiceCommands !== false) {
+      new Setting(panel)
+        .setName(fa ? "حالت تشخیص دستورات صوتی" : "Voice command matching mode")
+        .setDesc(fa
+          ? "هوشمند: دستورات تک‌کلمه‌ای (مثل «نقطه») فقط در انتهای عبارت یا به‌صورت مستقل اعمال می‌شوند تا وسط جمله عادی خراب نشود."
+          : "Smart: single-word commands (like 'period') only trigger standalone or at the end of a phrase to avoid false matches.")
+        .addDropdown((dropdown) =>
+          dropdown
+            .addOption("smart", fa ? "هوشمند (پیشنهادی)" : "Smart (recommended)")
+            .addOption("always", fa ? "همیشه (در هر جای جمله)" : "Always (anywhere in phrase)")
+            .setValue(this.plugin.settings.voiceCommandMode || "smart")
+            .onChange(async (val) => {
+              this.plugin.settings.voiceCommandMode = val;
+              await this.plugin.saveSettings();
+            })
+        );
+
+      const vcSetting = new Setting(panel)
+        .setName(fa ? "لیست دستورات صوتی (قابل ویرایش)" : "Voice commands list (customizable)")
+        .setDesc(fa
+          ? "هر خط به شکل «عبارت گفتاری => خروجی». مقادیر ویژه: {{NEWLINE}}، {{PARAGRAPH}}، {{TAB}}، {{DELETE_WORD}}."
+          : "One rule per line: phrase => output. Special tokens: {{NEWLINE}}, {{PARAGRAPH}}, {{TAB}}, {{DELETE_WORD}}.");
+      vcSetting.settingEl.addClass("vt-fm-setting");
+
+      let vcTextarea = null;
+      vcSetting.addTextArea((ta) => {
+        vcTextarea = ta.inputEl;
+        ta.inputEl.addClass("vt-fm-textarea");
+        ta.inputEl.rows = 7;
+        ta.setValue(this.plugin.settings.voiceCommandsCustom ?? DEFAULT_VOICE_COMMANDS_TEXT).onChange(async (val) => {
+          this.plugin.settings.voiceCommandsCustom = val;
+          await this.plugin.saveSettings();
+        });
+      });
+
+      const vcActions = panel.createDiv({ cls: "vt-vc-actions" });
+      const resetVcBtn = vcActions.createEl("button", {
+        type: "button",
+        text: fa ? "بازنشانی دستورات پیش‌فرض" : "Reset default commands",
+        cls: "vt-flat-btn",
+      });
+      resetVcBtn.addEventListener("click", async () => {
+        this.plugin.settings.voiceCommandsCustom = DEFAULT_VOICE_COMMANDS_TEXT;
+        if (vcTextarea) vcTextarea.value = DEFAULT_VOICE_COMMANDS_TEXT;
+        await this.plugin.saveSettings();
+        avakNotice(fa ? "دستورات صوتی به حالت پیش‌فرض برگشت." : "Default voice commands restored.");
+      });
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Tab 2: Audio Sync, Review Player & Saving Paths
+  // --------------------------------------------------------------------------
+  renderAudioReviewTab(panel, t, fa) {
+    new Setting(panel)
+      .setName(fa ? "درج دکمه‌های پخش زمان‌دار کنار متن" : "Insert clickable audio-sync timestamps")
+      .setDesc(fa
+        ? "درج نشانگر ساده و تمیز [01:20] بدون کد اضافه در متن؛ با کلیک روی آن پخش‌کننده مینی باز می‌شود و می‌توانید زمان‌ها را جلو/عقب ببرید یا یکجا حذف کنید."
+        : "Insert clean [01:20] markers (no URL clutter in text); click to jump in Avak's mini player, shift all times, or remove them in one click.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("auto", fa ? "هوشمند (در تبدیل فایل و ضبط جلسه با ذخیره صدا)" : "Auto (file transcription & recorded meetings)")
+          .addOption("always", fa ? "همیشه (در تمام حالت‌ها)" : "Always")
+          .addOption("off", fa ? "خاموش" : "Off")
+          .setValue(this.plugin.settings.timestampMode || "auto")
+          .onChange(async (val) => {
+            this.plugin.settings.timestampMode = val;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "فاصله زمانی برچسب‌ها" : "Timestamp interval")
+      .setDesc(fa ? "هر چند ثانیه یک برچسب زمانی جدید در متن درج شود." : "How often to insert a new clickable timestamp marker.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("0", fa ? "ابتدای هر جمله / بخش" : "Every segment / sentence")
+          .addOption("15", fa ? "هر ۱۵ ثانیه" : "Every 15 seconds")
+          .addOption("30", fa ? "هر ۳۰ ثانیه (پیشنهادی)" : "Every 30 seconds (recommended)")
+          .addOption("60", fa ? "هر ۱ دقیقه" : "Every 1 minute")
+          .addOption("120", fa ? "هر ۲ دقیقه" : "Every 2 minutes")
+          .setValue(String(this.plugin.settings.timestampIntervalSec ?? 30))
+          .onChange(async (val) => {
+            this.plugin.settings.timestampIntervalSec = Math.max(0, parseInt(val || "30", 10) || 0);
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "هایلایت هم‌زمان متن حین پخش (شبیه تلگرام)" : "Live text highlight during playback (Telegram-style)")
+      .setDesc(fa
+        ? "هنگام پخش صوت در پخش‌کننده مرور، کلمه یا جمله در حال پخش را با هایلایت کمرنگ روی متن نشان می‌دهد (بدون افزودن کد اضافی به فایل یادداشت)."
+        : "Subtly highlights the active word or sentence in your note as audio plays (zero markup added to your Markdown file).")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("word", fa ? "کلمه‌به‌کلمه (پیش‌فرض)" : "Word by word (default)")
+          .addOption("sentence", fa ? "جمله‌به‌جمله" : "Sentence by sentence")
+          .addOption("off", fa ? "خاموش" : "Off")
+          .setValue(this.plugin.settings.playbackHighlightMode || "word")
+          .onChange(async (val) => {
+            this.plugin.settings.playbackHighlightMode = val;
+            await this.plugin.saveSettings();
+            if (val === "off") {
+              this.plugin.playbackHighlighter?.clear?.();
+            }
+            this.plugin.miniPlayer?.syncHlBtnLabel?.();
+            this.renderActiveTabPanel();
+          })
+      );
+
+    if ((this.plugin.settings.playbackHighlightMode || "word") !== "off") {
+      const colorSetting = new Setting(panel)
+        .setName(fa ? "رنگ هایلایت پخش" : "Playback highlight color")
+        .setDesc(fa
+          ? "رنگ دلخواه را انتخاب کنید (درون پخش‌کننده مینی هم می‌توانید سریع تغییرش دهید)."
+          : "Pick your preferred subtle highlight color (also switchable directly inside the mini player).");
+      colorSetting.settingEl.addClass("vt-hl-color-setting");
+
+      const controlsWrap = colorSetting.controlEl.createDiv({ cls: "vt-hl-picker-wrap" });
+           const swatchesWrap = controlsWrap.createDiv({ cls: "vt-hl-swatches" });
+      const swatchBtns = [];
+      const curColor = this.plugin.settings.playbackHighlightColor || "accent";
+
+      const syncSwatches = (activeId) => {
+        for (const { id, btn } of swatchBtns) {
+          const isSel = id === activeId;
+          btn.classList.toggle("is-selected", isSel);
+          btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+        }
+      };
+
+      for (const item of AVAK_HIGHLIGHT_COLORS) {
+        const sBtn = swatchesWrap.createEl("button", {
+          type: "button",
+          cls: "vt-hl-swatch" + (item.id === curColor ? " is-selected" : ""),
+          attr: {
+            title: fa ? item.labelFa : item.labelEn,
+            "aria-label": fa ? item.labelFa : item.labelEn,
+            "aria-pressed": item.id === curColor ? "true" : "false",
+          },
+        });
+        const dot = sBtn.createSpan({ cls: "vt-hl-swatch-dot" });
+        dot.style.backgroundColor = item.swatch;
+        sBtn.addEventListener("click", async () => {
+          this.plugin.settings.playbackHighlightColor = item.id;
+          applyAvakHighlightColorToDom(item.id);
+          await this.plugin.saveSettings();
+          syncSwatches(item.id);
+          this.plugin.miniPlayer?.syncHlBtnLabel?.();
+        });
+        swatchBtns.push({ id: item.id, btn: sBtn });
+      }
+    }
+
+    new Setting(panel)
+      .setName(fa ? "خواندن پیش‌فرض فایل صوتی از فرانت‌متر در پخش‌کننده" : "Read audio file path from frontmatter by default in player")
+      .setDesc(fa
+        ? "به‌صورت پیش‌فرض هنگام کلیک روی زمان‌های داخل یادداشت، فایل صوتی از آدرس ثبت‌شده در فرانت‌متر خوانده می‌شود (درون پخش‌کننده همچنان می‌توانید فایل دیگری انتخاب کنید)."
+        : "By default, clicking timestamps plays the audio file linked in the note's frontmatter (you can still pick another file inside the player).")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.readAudioFromFrontmatter !== false).onChange(async (val) => {
+          this.plugin.settings.readAudioFromFrontmatter = val;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "افزودن پیش‌فرض آدرس فایل صوتی به فرانت‌متر" : "Add audio file path to frontmatter by default")
+      .setDesc(fa
+        ? "تیک «افزودن آدرس فایل به فرانت‌متر» در پنجره تبدیل فایل و پخش‌کننده به‌صورت پیش‌فرض فعال باشد."
+        : "Pre-check the 'Add audio path to frontmatter' option in the file transcriber and review player.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.addAudioPathToFrontmatter !== false).onChange(async (val) => {
+          this.plugin.settings.addAudioPathToFrontmatter = val;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "کپی کردن پیش‌فرض فایل صوتی در والت" : "Copy external audio files into Vault by default")
+      .setDesc(fa
+        ? "تیک «کپی کردن فایل در والت» در پنجره تبدیل فایل و پخش‌کننده به‌صورت پیش‌فرض فعال باشد تا فایل‌های بیرونی در پوشه صوتی والت ذخیره شوند (عالی برای همگام‌سازی مک و موبایل)."
+        : "Pre-check 'Copy file to Vault' so external media files are copied into your Vault audio folder (ideal for desktop/mobile sync).")
+      .addToggle((toggle) =>
+        toggle.setValue(Boolean(this.plugin.settings.copyAudioToVaultByDefault)).onChange(async (val) => {
+          this.plugin.settings.copyAudioToVaultByDefault = val;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "نام فیلد فرانت‌متر برای آدرس فایل صوتی" : "Frontmatter property name for audio path")
+      .setDesc(fa ? "نام کلید YAML که آدرس فایل صوتی در آن ذخیره و خوانده می‌شود (پیش‌فرض: audio)." : "YAML property key used to store and read the audio file path (default: audio).")
+      .addText((text) => {
+        text.inputEl.setAttribute("dir", "ltr");
+        text.setPlaceholder("audio")
+          .setValue(this.plugin.settings.frontmatterAudioKey || "audio")
+          .onChange(async (val) => {
+            this.plugin.settings.frontmatterAudioKey = (val || "audio").trim() || "audio";
+            await this.plugin.saveSettings();
+          });
+      });
+
+    panel.createEl("h3", {
+      cls: "vt-settings-section-title",
+      text: fa ? "ذخیره‌سازی یادداشت و فایل‌های صوتی" : "Transcript & Audio Recording Paths",
+    });
+
+    new Setting(panel).setName(t.autoSaveTranscripts).setDesc(t.autoSaveTranscriptsDesc).addToggle((toggle) =>
       toggle.setValue(this.plugin.settings.autoSaveTranscripts !== false).onChange(async (value) => {
         this.plugin.settings.autoSaveTranscripts = value;
         await this.plugin.saveSettings();
       })
     );
-    new Setting(containerEl).setName(t.transcriptFolder).setDesc(t.transcriptFolderDesc).addText((text) =>
+
+    new Setting(panel).setName(t.transcriptFolder).setDesc(t.transcriptFolderDesc).addText((text) => {
+      text.inputEl.setAttribute("dir", "ltr");
       text.setValue(this.plugin.settings.transcriptSaveFolder || "Avak").onChange(async (value) => {
         this.plugin.settings.transcriptSaveFolder = (value || "Avak").trim();
         await this.plugin.saveSettings();
-      })
-    );
-    new Setting(containerEl).setName(t.recordAudio).setDesc(t.recordAudioDesc).addToggle((toggle) =>
+      });
+    });
+
+    new Setting(panel).setName(t.recordAudio).setDesc(t.recordAudioDesc).addToggle((toggle) =>
       toggle.setValue(Boolean(this.plugin.settings.recordMeetingAudio)).onChange(async (value) => {
         this.plugin.settings.recordMeetingAudio = value;
         await this.plugin.saveSettings();
       })
     );
-    new Setting(containerEl).setName(t.audioFolder).setDesc(t.audioFolderDesc).addText((text) =>
+
+    new Setting(panel).setName(t.audioFolder).setDesc(t.audioFolderDesc).addText((text) => {
+      text.inputEl.setAttribute("dir", "ltr");
       text.setValue(this.plugin.settings.audioSaveFolder || "Avak/Audio").onChange(async (value) => {
         this.plugin.settings.audioSaveFolder = (value || "Avak/Audio").trim();
         await this.plugin.saveSettings();
-      })
-    );
-    new Setting(containerEl)
-      .setName(fa ? "حالت پردازش فایل صوتی" : "Audio file processing mode")
-      .setDesc(fa
-        ? "Performance: حداکثر سرعت تبدیل. Balanced: مدیریت تطبیقی سرعت برای کاهش فشار پیوسته CPU و حرارت در فایل‌های طولانی."
-        : "Performance: maximum transcription speed. Balanced: adaptive pacing to reduce sustained CPU load and heat on long files.")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("performance", fa ? "سریع (Performance)" : "Performance")
-          .addOption("balanced", fa ? "متعادل (Balanced)" : "Balanced")
-          .setValue(this.plugin.settings.processingMode || "performance")
-          .onChange(async (value) => {
-            this.plugin.settings.processingMode = value;
-            await this.plugin.saveSettings();
-          })
-      );
-    new Setting(containerEl).setName(t.idleUnload).setDesc(t.idleUnloadDesc).addText((text) =>
-      text.setValue(String(this.plugin.settings.idleUnloadMinutes ?? 2)).onChange(async (value) => {
-        const parsed = Math.max(0, Math.min(120, parseInt(value || "2", 10) || 0));
-        this.plugin.settings.idleUnloadMinutes = parsed;
-        this.plugin.recognition.idleDisposeMinutes = parsed;
-        await this.plugin.saveSettings();
-      })
-    );
-    new Setting(containerEl).setName(t.autoUnload).setDesc(t.autoDesc).addToggle((toggle) =>
-      toggle.setValue(this.plugin.settings.autoUnloadOnIdleMobile).onChange(async (value) => {
-        this.plugin.settings.autoUnloadOnIdleMobile = value;
-        this.plugin.recognition.autoUnloadOnIdleMobile = value;
-        await this.plugin.saveSettings();
-      })
-    );
+      });
+    });
+  }
 
-
-    // --- بخش موتور تشخیص و پروفایل‌های آنلاین / مدل سنگین (شبیه Sync Engine) ---
-    containerEl.createEl("h3", {
-      text: fa ? "موتور تشخیص گفتار و پروفایل‌های API / مدل سنگین" : "Speech Engine & API / Heavy Model Profiles",
+  // --------------------------------------------------------------------------
+  // Tab 3: Frontmatter & Persian Calendar (Redesigned Clean Minimal Studio)
+  // --------------------------------------------------------------------------
+  renderFrontmatterTab(panel, t, fa) {
+    const pcApi = getPersianCalendarApi(this.app);
+    const statusRow = panel.createDiv({ cls: "vt-cal-pill-row" });
+    const statusPill = statusRow.createDiv({
+      cls: "vt-cal-pill " + (pcApi ? "is-connected" : "is-fallback"),
+    });
+    statusPill.createSpan({ cls: "vt-cal-pill-dot" });
+    statusPill.createSpan({
+      text: pcApi
+        ? (fa ? "متصل به API تقویم فارسی (Persian Calendar)" : "Connected to Persian Calendar API")
+        : (fa ? "استفاده از تقویم شمسی داخلی مرورگر" : "Using built-in Jalali calendar"),
     });
 
-    new Setting(containerEl)
+    let fmPreviewEl = null;
+    const refreshFrontmatterPreview = () => {
+      if (!fmPreviewEl) return;
+      const sampleFolder = safeNormalizePath(this.plugin.settings.audioSaveFolder || "Avak/Audio") || "Avak/Audio";
+      const preview = buildFrontmatterBlock(this.app, this.plugin.settings, {
+        source: "meeting-01",
+        language: this.plugin.settings.language,
+        audio: `[[${sampleFolder}/meeting-01.mp3]]`,
+        audio_name: "meeting-01.mp3",
+      });
+      // Strip outer --- fences since the preview frame renders subtle YAML delimiters visually
+      const stripped = preview
+        ? preview.trim().replace(/^---\r?\n/, "").replace(/\r?\n---$/, "")
+        : (fa ? "(فرانت‌متر غیرفعال است)" : "(Frontmatter disabled)");
+      fmPreviewEl.setText(stripped);
+    };
+
+    new Setting(panel)
+      .setName(fa ? "افزودن فرانت‌متر به یادداشت‌های ذخیره‌شده" : "Add frontmatter to saved transcripts")
+      .setDesc(fa
+        ? "درج خودکار پراپرتی‌های YAML (شامل تاریخ و لینک فایل صوتی) در ابتدای یادداشت‌های ذخیره‌شده."
+        : "Automatically prepend YAML properties (including date and audio link) to saved transcripts.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.enableFrontmatter !== false).onChange(async (value) => {
+          this.plugin.settings.enableFrontmatter = value;
+          await this.plugin.saveSettings();
+          this.renderActiveTabPanel();
+        })
+      );
+
+    if (this.plugin.settings.enableFrontmatter !== false) {
+      const studio = panel.createDiv({ cls: "vt-fm-studio" });
+
+      // Studio Top Bar: Title + Segmented Presets
+      const topBar = studio.createDiv({ cls: "vt-fm-studio-top" });
+      const titleBox = topBar.createDiv({ cls: "vt-fm-studio-title-box" });
+      titleBox.createSpan({
+        text: fa ? "قالب فرانت‌متر" : "Frontmatter template",
+        cls: "vt-fm-studio-title",
+      });
+      titleBox.createSpan({
+        text: "YAML",
+        cls: "vt-fm-yaml-tag",
+        attr: { dir: "ltr" },
+      });
+
+      const presetSeg = topBar.createDiv({ cls: "vt-fm-seg" });
+      const presetBtns = [];
+      let fmTextarea = null;
+
+      const syncActivePreset = () => {
+        const curVal = String(this.plugin.settings.frontmatterTemplate ?? DEFAULT_FRONTMATTER_TEMPLATE).trim();
+        for (const { preset, btn } of presetBtns) {
+          btn.classList.toggle("is-active", curVal === preset.template.trim());
+        }
+      };
+
+      for (const preset of FRONTMATTER_PRESETS) {
+        const pBtn = presetSeg.createEl("button", {
+          type: "button",
+          text: fa ? preset.labelFa : preset.labelEn,
+          cls: "vt-fm-seg-btn",
+        });
+        pBtn.addEventListener("click", async () => {
+          this.plugin.settings.frontmatterTemplate = preset.template;
+          if (fmTextarea) fmTextarea.value = preset.template;
+          await this.plugin.saveSettings();
+          syncActivePreset();
+          refreshFrontmatterPreview();
+        });
+        presetBtns.push({ preset, btn: pBtn });
+      }
+
+      // Responsive 2-column Editor + Live Preview Grid (stacks cleanly on mobile)
+      const splitGrid = studio.createDiv({ cls: "vt-fm-split" });
+
+      // Pane 1: YAML Editor
+      const editorPane = splitGrid.createDiv({ cls: "vt-fm-pane vt-fm-pane-editor" });
+      const editorHead = editorPane.createDiv({ cls: "vt-fm-pane-head" });
+      editorHead.createSpan({ text: fa ? "ویرایشگر قالب" : "Template", cls: "vt-fm-pane-label" });
+      editorHead.createSpan({ text: "---", cls: "vt-fm-fence", attr: { dir: "ltr" } });
+
+      fmTextarea = editorPane.createEl("textarea", {
+        cls: "vt-fm-code-input",
+        attr: { dir: "ltr", rows: "8", spellcheck: "false" },
+      });
+      fmTextarea.value = this.plugin.settings.frontmatterTemplate ?? DEFAULT_FRONTMATTER_TEMPLATE;
+      fmTextarea.addEventListener("input", async () => {
+        this.plugin.settings.frontmatterTemplate = fmTextarea.value;
+        await this.plugin.saveSettings();
+        syncActivePreset();
+        refreshFrontmatterPreview();
+      });
+
+      editorPane.createDiv({ cls: "vt-fm-pane-foot", text: "---", attr: { dir: "ltr" } });
+
+      // Pane 2: Live Preview
+      const previewPane = splitGrid.createDiv({ cls: "vt-fm-pane vt-fm-pane-preview" });
+      const previewHead = previewPane.createDiv({ cls: "vt-fm-pane-head" });
+      previewHead.createSpan({ text: fa ? "پیش‌نمایش زنده" : "Live preview", cls: "vt-fm-pane-label" });
+      previewHead.createSpan({ text: "---", cls: "vt-fm-fence", attr: { dir: "ltr" } });
+
+      fmPreviewEl = previewPane.createEl("pre", {
+        cls: "vt-fm-code-preview",
+        attr: { dir: "ltr" },
+      });
+
+      previewPane.createDiv({ cls: "vt-fm-pane-foot", text: "---", attr: { dir: "ltr" } });
+
+      // Clean Flat Variable Strip (Quick Essential Tokens + Expandable More Drawer)
+      const varsBar = studio.createDiv({ cls: "vt-fm-vars-bar" });
+      const insertToken = async (token) => {
+        if (!fmTextarea) return;
+        const start = fmTextarea.selectionStart ?? fmTextarea.value.length;
+        const end = fmTextarea.selectionEnd ?? start;
+        const val = fmTextarea.value;
+        fmTextarea.value = val.slice(0, start) + token + val.slice(end);
+        const pos = start + token.length;
+        fmTextarea.setSelectionRange(pos, pos);
+        fmTextarea.focus();
+        this.plugin.settings.frontmatterTemplate = fmTextarea.value;
+        await this.plugin.saveSettings();
+        syncActivePreset();
+        refreshFrontmatterPreview();
+      };
+
+      const quickTokens = [
+        { token: "{{audio}}", descFa: "لینک فایل صوتی (در نبود صدا خودکار حذف می‌شود)", descEn: "Audio link (auto-omitted if none)", accent: true },
+        { token: "{{date}}", descFa: "تاریخ فعال (شمسی یا میلادی)", descEn: "Active date" },
+        { token: "{{datetime}}", descFa: "تاریخ و ساعت", descEn: "Date & time" },
+        { token: "{{source}}", descFa: "منبع (نام فایل یا live)", descEn: "Source name" },
+        { token: "{{language}}", descFa: "زبان تشخیص", descEn: "Language" },
+        { token: "{{jalali_month_name}}", descFa: "نام ماه شمسی", descEn: "Persian month name" },
+      ];
+      const quickSet = new Set(quickTokens.map((q) => q.token));
+
+      const quickRow = varsBar.createDiv({ cls: "vt-fm-quick-row" });
+      quickRow.createSpan({
+        text: fa ? "درج متغیر:" : "Insert:",
+        cls: "vt-fm-vars-caption",
+      });
+
+      const quickList = quickRow.createDiv({ cls: "vt-fm-token-list", attr: { dir: "ltr" } });
+      for (const item of quickTokens) {
+        const tokBtn = quickList.createEl("button", {
+          type: "button",
+          text: item.token,
+          cls: "vt-fm-token" + (item.accent ? " is-accent" : ""),
+          attr: { title: fa ? item.descFa : item.descEn },
+        });
+        tokBtn.addEventListener("click", () => insertToken(item.token));
+      }
+
+      const moreToggle = quickRow.createEl("button", {
+        type: "button",
+        cls: "vt-fm-more-btn" + (this.fmMoreVarsOpen ? " is-open" : ""),
+      });
+      const syncMoreBtn = () => {
+        moreToggle.setText(
+          this.fmMoreVarsOpen
+            ? (fa ? "بستن متغیرها" : "Hide")
+            : (fa ? "سایر متغیرها ▾" : "More ▾")
+        );
+        moreToggle.classList.toggle("is-open", this.fmMoreVarsOpen);
+      };
+      syncMoreBtn();
+
+      const moreDrawer = varsBar.createDiv({ cls: "vt-fm-more-drawer" });
+      moreDrawer.style.display = this.fmMoreVarsOpen ? "flex" : "none";
+
+      for (const grp of FRONTMATTER_VARIABLE_GROUPS) {
+        const extraItems = grp.items.filter((it) => !quickSet.has(it.token));
+        if (!extraItems.length) continue;
+        const grpRow = moreDrawer.createDiv({ cls: "vt-fm-more-group" });
+        grpRow.createSpan({ text: fa ? grp.titleFa : grp.titleEn, cls: "vt-fm-more-label" });
+        const tokWrap = grpRow.createDiv({ cls: "vt-fm-token-list", attr: { dir: "ltr" } });
+        for (const item of extraItems) {
+          const tokBtn = tokWrap.createEl("button", {
+            type: "button",
+            text: item.token,
+            cls: "vt-fm-token",
+            attr: { title: fa ? item.descFa : item.descEn },
+          });
+          tokBtn.addEventListener("click", () => insertToken(item.token));
+        }
+      }
+
+      moreToggle.addEventListener("click", () => {
+        this.fmMoreVarsOpen = !this.fmMoreVarsOpen;
+        moreDrawer.style.display = this.fmMoreVarsOpen ? "flex" : "none";
+        syncMoreBtn();
+      });
+
+      const hintNote = studio.createDiv({
+        cls: "vt-fm-studio-hint",
+        text: fa
+          ? "نکته: اگر یادداشتی بدون فایل صوتی ذخیره شود، خط {{audio}} به‌صورت خودکار از خروجی حذف می‌گردد."
+          : "Note: The {{audio}} line is automatically omitted when saving notes without an attached audio file.",
+      });
+      void hintNote;
+
+      syncActivePreset();
+      refreshFrontmatterPreview();
+    }
+
+    panel.createEl("h3", {
+      cls: "vt-settings-section-title",
+      text: fa ? "تنظیمات تقویم و تاریخ" : "Calendar & Date Settings",
+    });
+
+    new Setting(panel)
+      .setName(fa ? "نوع تقویم پیش‌فرض" : "Default calendar")
+      .setDesc(fa ? "تاریخ استفاده‌شده در نام فایل و متغیر {{date}}." : "Calendar used for file names and the {{date}} variable.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("jalali", fa ? "شمسی (تقویم فارسی)" : "Jalali (Persian)")
+          .addOption("gregorian", fa ? "میلادی" : "Gregorian")
+          .setValue(this.plugin.settings.calendarType || "jalali")
+          .onChange(async (value) => {
+            this.plugin.settings.calendarType = value;
+            await this.plugin.saveSettings();
+            refreshFrontmatterPreview();
+          })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "استفاده از اعداد فارسی در فرانت‌متر" : "Use Persian digits in frontmatter")
+      .setDesc(fa ? "تبدیل اعداد تاریخ و ساعت به ارقام فارسی (۱۲۳) از طریق API تقویم فارسی." : "Convert date/time digits to Persian numerals using the Persian Calendar API.")
+      .addToggle((toggle) =>
+        toggle.setValue(Boolean(this.plugin.settings.usePersianNumbers)).onChange(async (value) => {
+          this.plugin.settings.usePersianNumbers = value;
+          await this.plugin.saveSettings();
+          refreshFrontmatterPreview();
+        })
+      );
+
+    new Setting(panel)
+      .setName(fa ? "مبنای تقویم هجری قمری و مناسبت‌ها" : "Hijri calendar & events basis")
+      .setDesc(fa ? "برای متغیرهای {{hijri_date}} و {{events}}." : "Used for {{hijri_date}} and {{events}}.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("iran", fa ? "مبنای ایران" : "Iran basis")
+          .addOption("umalqura", fa ? "مبنای ام‌القری" : "Umm al-Qura basis")
+          .setValue(this.plugin.settings.hijriBasis || "iran")
+          .onChange(async (value) => {
+            this.plugin.settings.hijriBasis = value;
+            await this.plugin.saveSettings();
+            refreshFrontmatterPreview();
+          })
+      );
+  }
+
+  // --------------------------------------------------------------------------
+  // Tab 4: Speech Engine, API Profiles, Performance & Offline Storage
+  // --------------------------------------------------------------------------
+  async renderEngineTab(panel, t, fa, renderSeq) {
+    new Setting(panel)
       .setName(fa ? "حالت موتور تشخیص" : "Recognition engine mode")
       .setDesc(fa
         ? "آفلاین سبک (TinyASR) برای استفاده سریع بدون اینترنت؛ یا پرووایدر خارجی/سرور محلی برای مدل‌های سنگین ۱ تا ۳ گیگابایتی (مثل Whisper Large v3 روی Groq، OpenAI یا سرور محلی)."
@@ -5513,7 +9156,7 @@ class AvakSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.engineMode = value;
             await this.plugin.saveSettings();
-            this.display();
+            this.renderActiveTabPanel();
           })
       );
 
@@ -5525,7 +9168,7 @@ class AvakSettingTab extends PluginSettingTab {
       const activeProfile = getActiveApiProfile(this.plugin.settings);
       this.plugin.settings.activeApiProfileId = activeProfile.id;
 
-      const profileCard = containerEl.createDiv({ cls: "vt-api-profile-box" });
+      const profileCard = panel.createDiv({ cls: "vt-api-profile-box" });
 
       new Setting(profileCard)
         .setName(fa ? "پروفایل فعال" : "Active profile")
@@ -5535,7 +9178,7 @@ class AvakSettingTab extends PluginSettingTab {
           dropdown.setValue(activeProfile.id).onChange(async (val) => {
             this.plugin.settings.activeApiProfileId = val;
             await this.plugin.saveSettings();
-            this.display();
+            this.renderActiveTabPanel();
           });
         })
         .addButton((btn) =>
@@ -5554,7 +9197,7 @@ class AvakSettingTab extends PluginSettingTab {
             });
             this.plugin.settings.activeApiProfileId = newId;
             await this.plugin.saveSettings();
-            this.display();
+            this.renderActiveTabPanel();
           })
         )
         .addButton((btn) =>
@@ -5622,7 +9265,7 @@ class AvakSettingTab extends PluginSettingTab {
 
       new Setting(profileCard)
         .setName(fa ? "فرمت پاسخ API" : "Response format")
-        .setDesc(fa ? "verbose_json شامل زمان‌بندی دقیق هر جمله برای همگام‌سازی صوت و متن است." : "verbose_json includes segment timestamps for accurate audio-text sync.")
+        .setDesc(fa ? "verbose_json شامل زمان‌بندی دقیق هر کلمه و جمله برای همگام‌سازی صوت و متن است." : "verbose_json includes word & segment timestamps for accurate audio-text sync.")
         .addDropdown((dropdown) =>
           dropdown
             .addOption("verbose_json", "verbose_json (با زمان‌بندی)")
@@ -5676,271 +9319,56 @@ class AvakSettingTab extends PluginSettingTab {
               if (idx >= 0) profiles.splice(idx, 1);
               this.plugin.settings.activeApiProfileId = profiles[0]?.id || "";
               await this.plugin.saveSettings();
-              this.display();
+              this.renderActiveTabPanel();
             })
           );
       }
     }
 
-    // --- بخش همگام‌سازی زمان‌دار صوت و متن (شبیه OneNote) ---
-    containerEl.createEl("h3", {
-      text: fa ? "همگام‌سازی زمان‌دار صوت و متن (شبیه OneNote)" : "Audio-Synced Timestamps (OneNote-style)",
+    panel.createEl("h3", {
+      cls: "vt-settings-section-title",
+      text: fa ? "پردازش و مدیریت حافظه (RAM)" : "Processing & Memory Management",
     });
 
-    new Setting(containerEl)
-      .setName(fa ? "درج دکمه‌های پخش زمان‌دار کنار متن" : "Insert clickable audio-sync timestamps")
+    new Setting(panel)
+      .setName(fa ? "حالت پردازش فایل صوتی" : "Audio file processing mode")
       .setDesc(fa
-        ? "درج نشانگر ساده و تمیز [01:20] بدون کد اضافه در متن؛ با کلیک روی آن پخش‌کننده مینی باز می‌شود و می‌توانید زمان‌ها را جلو/عقب ببرید یا یکجا حذف کنید."
-        : "Insert clean [01:20] markers (no URL clutter in text); click to jump in Avak's mini player, shift all times, or remove them in one click.")
+        ? "Performance: حداکثر سرعت تبدیل. Balanced: مدیریت تطبیقی سرعت برای کاهش فشار پیوسته CPU و حرارت در فایل‌های طولانی."
+        : "Performance: maximum transcription speed. Balanced: adaptive pacing to reduce sustained CPU load and heat on long files.")
       .addDropdown((dropdown) =>
         dropdown
-          .addOption("auto", fa ? "هوشمند (در تبدیل فایل و ضبط جلسه با ذخیره صدا)" : "Auto (file transcription & recorded meetings)")
-          .addOption("always", fa ? "همیشه (در تمام حالت‌ها)" : "Always")
-          .addOption("off", fa ? "خاموش" : "Off")
-          .setValue(this.plugin.settings.timestampMode || "auto")
-          .onChange(async (val) => {
-            this.plugin.settings.timestampMode = val;
+          .addOption("performance", fa ? "سریع (Performance)" : "Performance")
+          .addOption("balanced", fa ? "متعادل (Balanced)" : "Balanced")
+          .setValue(this.plugin.settings.processingMode || "performance")
+          .onChange(async (value) => {
+            this.plugin.settings.processingMode = value;
             await this.plugin.saveSettings();
           })
       );
 
-    new Setting(containerEl)
-      .setName(fa ? "فاصله زمانی برچسب‌ها" : "Timestamp interval")
-      .setDesc(fa ? "هر چند ثانیه یک برچسب زمانی جدید در متن درج شود." : "How often to insert a new clickable timestamp marker.")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("0", fa ? "ابتدای هر جمله / بخش" : "Every segment / sentence")
-          .addOption("15", fa ? "هر ۱۵ ثانیه" : "Every 15 seconds")
-          .addOption("30", fa ? "هر ۳۰ ثانیه (پیشنهادی)" : "Every 30 seconds (recommended)")
-          .addOption("60", fa ? "هر ۱ دقیقه" : "Every 1 minute")
-          .addOption("120", fa ? "هر ۲ دقیقه" : "Every 2 minutes")
-          .setValue(String(this.plugin.settings.timestampIntervalSec ?? 30))
-          .onChange(async (val) => {
-            this.plugin.settings.timestampIntervalSec = Math.max(0, parseInt(val || "30", 10) || 0);
-            await this.plugin.saveSettings();
-          })
-      );
-
-    // --- بخش دستورات صوتی و کنترل ویرایش عقب‌گرد ---
-    containerEl.createEl("h3", {
-      text: fa ? "دستورات صوتی و کنترل ویرایش زنده" : "Voice Commands & Live Revision Control",
-    });
-
-    new Setting(containerEl)
-      .setName(fa ? "محدودیت برگشت و اصلاح کلمات قبلی" : "Retroactive word-revision limit")
-      .setDesc(fa
-        ? "تعیین کنید موتور تشخیص حین تایپ زنده تا چند کلمه قبل اجازه تغییر و اصلاح داشته باشد. در حالت «فقط متن قطعی»، کلمات نوشته‌شده هرگز تغییر نمی‌کنند."
-        : "Control how many previous words the engine may revise during live dictation. 'Commit-only' prevents any retroactive edits.")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("0", fa ? "نامحدود (رفتار پیش‌فرض مدل — بیشترین دقت)" : "Unlimited (default model behavior)")
-          .addOption("2", fa ? "حداکثر ۲ کلمه قبل" : "At most 2 previous words")
-          .addOption("4", fa ? "حداکثر ۴ کلمه قبل" : "At most 4 previous words")
-          .addOption("6", fa ? "حداکثر ۶ کلمه قبل" : "At most 6 previous words")
-          .addOption("10", fa ? "حداکثر ۱۰ کلمه قبل" : "At most 10 previous words")
-          .addOption("-1", fa ? "فقط متن قطعی (بدون تغییر کلمات قبلی)" : "Commit-only (never rewrite earlier words)")
-          .setValue(String(this.plugin.settings.maxRevisionWords ?? 0))
-          .onChange(async (val) => {
-            this.plugin.settings.maxRevisionWords = parseInt(val || "0", 10) || 0;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName(fa ? "فعال‌سازی دستورات صوتی (نگارش و ویرایش)" : "Enable voice commands (punctuation & editing)")
-      .setDesc(fa
-        ? "تبدیل دستورات گفتاری مثل «نقطه»، «ویرگول»، «علامت سوال»، «خط جدید»، «پاراگراف جدید»، «تورفتگی» و «حذف کلمه قبلی» حین تایپ زنده."
-        : "Convert spoken commands like period, comma, question mark, new line, new paragraph, indent, and delete last word during live dictation.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.enableVoiceCommands !== false).onChange(async (val) => {
-          this.plugin.settings.enableVoiceCommands = val;
-          await this.plugin.saveSettings();
-          this.display();
-        })
-      );
-
-    if (this.plugin.settings.enableVoiceCommands !== false) {
-      new Setting(containerEl)
-        .setName(fa ? "حالت تشخیص دستورات صوتی" : "Voice command matching mode")
-        .setDesc(fa
-          ? "هوشمند: دستورات تک‌کلمه‌ای (مثل «نقطه») فقط در انتهای عبارت یا به‌صورت مستقل اعمال می‌شوند تا وسط جمله عادی خراب نشود."
-          : "Smart: single-word commands (like 'period') only trigger standalone or at the end of a phrase to avoid false matches.")
-        .addDropdown((dropdown) =>
-          dropdown
-            .addOption("smart", fa ? "هوشمند (پیشنهادی)" : "Smart (recommended)")
-            .addOption("always", fa ? "همیشه (در هر جای جمله)" : "Always (anywhere in phrase)")
-            .setValue(this.plugin.settings.voiceCommandMode || "smart")
-            .onChange(async (val) => {
-              this.plugin.settings.voiceCommandMode = val;
-              await this.plugin.saveSettings();
-            })
-        );
-
-      const vcSetting = new Setting(containerEl)
-        .setName(fa ? "لیست دستورات صوتی (قابل ویرایش)" : "Voice commands list (customizable)")
-        .setDesc(fa
-          ? "هر خط به شکل «عبارت گفتاری => خروجی». مقادیر ویژه: {{NEWLINE}}، {{PARAGRAPH}}، {{TAB}}، {{DELETE_WORD}}."
-          : "One rule per line: phrase => output. Special tokens: {{NEWLINE}}, {{PARAGRAPH}}, {{TAB}}, {{DELETE_WORD}}.");
-      vcSetting.settingEl.addClass("vt-fm-setting");
-
-      let vcTextarea = null;
-      vcSetting.addTextArea((ta) => {
-        vcTextarea = ta.inputEl;
-        ta.inputEl.addClass("vt-fm-textarea");
-        ta.inputEl.rows = 8;
-        ta.setValue(this.plugin.settings.voiceCommandsCustom ?? DEFAULT_VOICE_COMMANDS_TEXT).onChange(async (val) => {
-          this.plugin.settings.voiceCommandsCustom = val;
-          await this.plugin.saveSettings();
-        });
-      });
-
-      const vcActions = containerEl.createDiv({ cls: "vt-vc-actions" });
-      const resetVcBtn = vcActions.createEl("button", {
-        type: "button",
-        text: fa ? "بازنشانی دستورات پیش‌فرض" : "Reset default commands",
-        cls: "vt-mini-btn",
-      });
-      resetVcBtn.addEventListener("click", async () => {
-        this.plugin.settings.voiceCommandsCustom = DEFAULT_VOICE_COMMANDS_TEXT;
-        if (vcTextarea) vcTextarea.value = DEFAULT_VOICE_COMMANDS_TEXT;
+    new Setting(panel).setName(t.idleUnload).setDesc(t.idleUnloadDesc).addText((text) => {
+      text.inputEl.setAttribute("dir", "ltr");
+      text.setValue(String(this.plugin.settings.idleUnloadMinutes ?? 2)).onChange(async (value) => {
+        const parsed = Math.max(0, Math.min(120, parseInt(value || "2", 10) || 0));
+        this.plugin.settings.idleUnloadMinutes = parsed;
+        this.plugin.recognition.idleDisposeMinutes = parsed;
         await this.plugin.saveSettings();
-        avakNotice(fa ? "دستورات صوتی به حالت پیش‌فرض برگشت." : "Default voice commands restored.");
       });
-    }
+    });
 
-
-    // --- بخش تقویم فارسی (Persian Calendar API) ---
-    containerEl.createEl("h3", { text: fa ? "تقویم فارسی و فرانت‌متر" : "Persian Calendar & Frontmatter" });
-
-    const pcApi = getPersianCalendarApi(this.app);
-    const statusBox = containerEl.createDiv({ cls: "vt-calendar-status" });
-    statusBox.addClass(pcApi ? "is-connected" : "is-fallback");
-    statusBox.setText(
-      pcApi
-        ? (fa ? "متصل به پلاگین Persian Calendar (API فعال است)" : "Connected to Persian Calendar plugin (API active)")
-        : (fa ? "پلاگین Persian Calendar نصب/فعال نیست — استفاده از تقویم شمسی داخلی مرورگر" : "Persian Calendar plugin not detected — using built-in Jalali fallback")
+    new Setting(panel).setName(t.autoUnload).setDesc(t.autoDesc).addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.autoUnloadOnIdleMobile).onChange(async (value) => {
+        this.plugin.settings.autoUnloadOnIdleMobile = value;
+        this.plugin.recognition.autoUnloadOnIdleMobile = value;
+        await this.plugin.saveSettings();
+      })
     );
 
-    let fmPreviewEl = null;
-    const refreshFrontmatterPreview = () => {
-      if (!fmPreviewEl) return;
-      const preview = buildFrontmatterBlock(this.app, this.plugin.settings, {
-        source: "live",
-        language: this.plugin.settings.language,
-      });
-      fmPreviewEl.setText(preview ? preview.trim() : (fa ? "(فرانت‌متر غیرفعال است)" : "(Frontmatter disabled)"));
-    };
-
-    new Setting(containerEl)
-      .setName(fa ? "نوع تقویم پیش‌فرض" : "Default calendar")
-      .setDesc(fa ? "تاریخ استفاده‌شده در نام فایل و متغیر {{date}}." : "Calendar used for file names and the {{date}} variable.")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("jalali", fa ? "شمسی (تقویم فارسی)" : "Jalali (Persian)")
-          .addOption("gregorian", fa ? "میلادی" : "Gregorian")
-          .setValue(this.plugin.settings.calendarType || "jalali")
-          .onChange(async (value) => {
-            this.plugin.settings.calendarType = value;
-            await this.plugin.saveSettings();
-            refreshFrontmatterPreview();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName(fa ? "استفاده از اعداد فارسی در فرانت‌متر" : "Use Persian digits in frontmatter")
-      .setDesc(fa ? "تبدیل اعداد تاریخ و ساعت به ارقام فارسی (۱۲۳) از طریق API تقویم فارسی." : "Convert date/time digits to Persian numerals using the Persian Calendar API.")
-      .addToggle((toggle) =>
-        toggle.setValue(Boolean(this.plugin.settings.usePersianNumbers)).onChange(async (value) => {
-          this.plugin.settings.usePersianNumbers = value;
-          await this.plugin.saveSettings();
-          refreshFrontmatterPreview();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName(fa ? "مبنای تقویم هجری قمری و مناسبت‌ها" : "Hijri calendar & events basis")
-      .setDesc(fa ? "برای متغیرهای {{hijri_date}} و {{events}}." : "Used for {{hijri_date}} and {{events}}.")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("iran", fa ? "مبنای ایران" : "Iran basis")
-          .addOption("umalqura", fa ? "مبنای ام‌القری" : "Umm al-Qura basis")
-          .setValue(this.plugin.settings.hijriBasis || "iran")
-          .onChange(async (value) => {
-            this.plugin.settings.hijriBasis = value;
-            await this.plugin.saveSettings();
-            refreshFrontmatterPreview();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName(fa ? "افزودن فرانت‌متر به یادداشت‌های ذخیره‌شده" : "Add frontmatter to saved transcripts")
-      .setDesc(fa ? "درج خودکار پراپرتی‌های YAML در ابتدای یادداشت‌های ذخیره‌شده در پوشه Avak." : "Automatically prepend YAML properties to notes saved in the Avak folder.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.enableFrontmatter !== false).onChange(async (value) => {
-          this.plugin.settings.enableFrontmatter = value;
-          await this.plugin.saveSettings();
-          refreshFrontmatterPreview();
-        })
-      );
-
-    const fmSetting = new Setting(containerEl)
-      .setName(fa ? "قالب فرانت‌متر (YAML)" : "Frontmatter template (YAML)")
-      .setDesc(fa
-        ? "هر کلید و مقدار دلخواه را وارد کنید (بدون نیاز به ---). برای افزودن متغیر روی دکمه‌های زیر کلیک کنید."
-        : "Enter any custom YAML fields (without ---). Click any variable chip below to insert it.");
-    fmSetting.settingEl.addClass("vt-fm-setting");
-
-    let fmTextarea = null;
-    fmSetting.addTextArea((ta) => {
-      fmTextarea = ta.inputEl;
-      ta.inputEl.addClass("vt-fm-textarea");
-      ta.inputEl.setAttribute("dir", "ltr");
-      ta.inputEl.rows = 7;
-      ta.setValue(this.plugin.settings.frontmatterTemplate ?? DEFAULT_FRONTMATTER_TEMPLATE).onChange(async (value) => {
-        this.plugin.settings.frontmatterTemplate = value;
-        await this.plugin.saveSettings();
-        refreshFrontmatterPreview();
-      });
-    });
-
-    const chipsWrap = containerEl.createDiv({ cls: "vt-fm-chips", attr: { dir: "ltr" } });
-    for (const token of FRONTMATTER_VARIABLES) {
-      const chip = chipsWrap.createEl("button", { type: "button", text: token, cls: "vt-fm-chip" });
-      chip.addEventListener("click", async () => {
-        if (!fmTextarea) return;
-        const start = fmTextarea.selectionStart ?? fmTextarea.value.length;
-        const end = fmTextarea.selectionEnd ?? start;
-        const val = fmTextarea.value;
-        fmTextarea.value = val.slice(0, start) + token + val.slice(end);
-        const pos = start + token.length;
-        fmTextarea.setSelectionRange(pos, pos);
-        fmTextarea.focus();
-        this.plugin.settings.frontmatterTemplate = fmTextarea.value;
-        await this.plugin.saveSettings();
-        refreshFrontmatterPreview();
-      });
-    }
-
-    const previewBox = containerEl.createDiv({ cls: "vt-fm-preview-wrap" });
-    const previewHeader = previewBox.createDiv({ cls: "vt-fm-preview-header" });
-    previewHeader.createSpan({ text: fa ? "پیش‌نمایش زنده فرانت‌متر:" : "Live frontmatter preview:", cls: "vt-section-label" });
-    const resetFmBtn = previewHeader.createEl("button", {
-      type: "button",
-      text: fa ? "بازنشانی پیش‌فرض" : "Reset default",
-      cls: "vt-mini-btn",
-    });
-    resetFmBtn.addEventListener("click", async () => {
-      this.plugin.settings.frontmatterTemplate = DEFAULT_FRONTMATTER_TEMPLATE;
-      if (fmTextarea) fmTextarea.value = DEFAULT_FRONTMATTER_TEMPLATE;
-      await this.plugin.saveSettings();
-      refreshFrontmatterPreview();
-    });
-
-    fmPreviewEl = previewBox.createEl("pre", { cls: "vt-fm-preview", attr: { dir: "ltr" } });
-    refreshFrontmatterPreview();
-
-    containerEl.createEl("h3", { text: t.storage });
+    panel.createEl("h3", { cls: "vt-settings-section-title", text: t.storage });
+    const storageWrap = panel.createDiv();
     const assetStatuses = await this.plugin.modelManager.getAssetStatus();
+    if (renderSeq !== this._panelRenderSeq) return;
+
     const cachedAssets = assetStatuses.filter((item) => item.cached);
     const cachedIds = new Set(cachedAssets.map((item) => item.id));
     const coreAssets = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad];
@@ -5948,7 +9376,7 @@ class AvakSettingTab extends PluginSettingTab {
     const coreSize = coreAssets.reduce((sum, asset) => sum + (assetStatuses.find((item) => item.id === asset.id)?.sizeBytes || 0), 0);
     const formatMb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
 
-    new Setting(containerEl)
+    new Setting(storageWrap)
       .setName(fa ? "هسته موتور تشخیص" : "Recognition engine core")
       .setDesc(`${coreReady ? (fa ? "آماده و ذخیره‌شده" : "Ready and cached") : (fa ? "هنوز کامل دانلود نشده" : "Not fully downloaded")} · ${formatMb(coreSize)}`);
 
@@ -5956,7 +9384,7 @@ class AvakSettingTab extends PluginSettingTab {
     const selectedStatus = assetStatuses.find((item) => item.id === selectedDescriptor.id);
     const selectedTitle = fa ? (selectedDescriptor.labelFa || selectedDescriptor.label) : selectedDescriptor.label;
     const selectedSize = selectedStatus?.sizeBytes || selectedDescriptor.approxBytes;
-    new Setting(containerEl)
+    new Setting(storageWrap)
       .setName(fa ? "بسته زبان انتخاب‌شده" : "Selected language pack")
       .setDesc(`${selectedTitle} · ${selectedStatus?.cached ? (fa ? "ذخیره‌شده" : "Cached") : (fa ? "در اولین استفاده دانلود می‌شود" : "Downloads on first use")} · ~${formatMb(selectedSize)}`)
       .addButton((btn) => btn
@@ -5967,11 +9395,11 @@ class AvakSettingTab extends PluginSettingTab {
           if (this.plugin.engine.loadedModelKey === selectedDescriptor.id) await this.plugin.engine.dispose();
           await this.plugin.modelManager.deleteAsset(selectedDescriptor.id);
           avakNotice(fa ? "بسته زبان حذف شد." : "Language pack deleted.");
-          this.display();
+          this.renderActiveTabPanel();
         }));
 
     const otherCached = cachedAssets.filter((item) => !coreAssets.some((asset) => asset.id === item.id) && item.id !== selectedDescriptor.id);
-    const details = containerEl.createEl("details", { cls: "vt-offline-details" });
+    const details = storageWrap.createEl("details", { cls: "vt-offline-details" });
     const summary = details.createEl("summary");
     summary.setText(fa ? `سایر بسته‌های دانلودشده (${otherCached.length})` : `Other downloaded packs (${otherCached.length})`);
     if (otherCached.length) {
@@ -5987,7 +9415,7 @@ class AvakSettingTab extends PluginSettingTab {
               if (this.plugin.engine.loadedModelKey === descriptor.id) await this.plugin.engine.dispose();
               await this.plugin.modelManager.deleteAsset(descriptor.id);
               avakNotice(fa ? `مدل ${title} حذف شد.` : `${title} model deleted.`);
-              this.display();
+              this.renderActiveTabPanel();
             }));
       }
     } else {
@@ -5995,19 +9423,23 @@ class AvakSettingTab extends PluginSettingTab {
     }
 
     if (cachedAssets.length) {
-      new Setting(containerEl).setName(t.deleteAll).addButton((btn) =>
+      new Setting(storageWrap).setName(t.deleteAll).addButton((btn) =>
         btn.setButtonText(t.deleteAll).setWarning().onClick(async () => {
           await this.plugin.engine.dispose();
           await this.plugin.modelManager.deleteAllAssets();
           avakNotice(fa ? "همه فایل‌های آفلاین حذف شدند." : "All offline assets deleted.");
-          this.display();
+          this.renderActiveTabPanel();
         })
       );
     }
+
     const lastBench = loadLastBenchmark();
     if (lastBench) {
-      containerEl.createEl("h3", { text: fa ? "گزارش عملکرد آخرین تبدیل (Benchmark)" : "Last Transcription Benchmark" });
-      const benchBox = containerEl.createDiv({ cls: "vt-bench-box" });
+      panel.createEl("h3", {
+        cls: "vt-settings-section-title",
+        text: fa ? "گزارش عملکرد آخرین تبدیل (Benchmark)" : "Last Transcription Benchmark",
+      });
+      const benchBox = panel.createDiv({ cls: "vt-bench-box" });
       const rows = [
         [fa ? "فایل" : "File", `${lastBench.fileName} (${formatSecondsClock(lastBench.audioDurationSec)})`],
         [fa ? "حالت / Resampler" : "Mode / Resampler", `${lastBench.processingMode} · ${lastBench.resampler}`],
@@ -6024,7 +9456,135 @@ class AvakSettingTab extends PluginSettingTab {
         row.createSpan({ text: v, cls: "vt-bench-val", attr: { dir: "ltr" } });
       }
     }
-    renderCreatorSupport(containerEl, this.plugin.settings.uiLanguage || "fa");
+  }
+
+  // --------------------------------------------------------------------------
+  // Tab 5: Folder Filter & About / Support
+  // --------------------------------------------------------------------------
+  renderFoldersAboutTab(panel, t, fa) {
+    new Setting(panel)
+      .setName(fa ? "حالت فعالیت آواک در پوشه‌ها" : "Folder activation mode")
+      .setDesc(fa
+        ? "می‌توانید آواک را در پوشه‌های خاصی غیرفعال (استثنا) کنید یا تعیین کنید فقط در پوشه‌های انتخاب‌شده فعال باشد."
+        : "Choose whether Avak is active everywhere, disabled in excluded folders, or active only in selected folders.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("all", fa ? "فعال در همه پوشه‌ها (پیش‌فرض)" : "Active in all folders (default)")
+          .addOption("exclude", fa ? "غیرفعال در پوشه‌های استثناشده (Exclude)" : "Disabled in excluded folders (Exclude)")
+          .addOption("include", fa ? "فقط فعال در پوشه‌های انتخابی (Include)" : "Active only in selected folders (Include)")
+          .setValue(this.plugin.settings.folderFilterMode || "all")
+          .onChange(async (val) => {
+            this.plugin.settings.folderFilterMode = val;
+            await this.plugin.saveSettings();
+            this.plugin.refreshFolderFilterState();
+            this.renderActiveTabPanel();
+          })
+      );
+
+    const ffMode = this.plugin.settings.folderFilterMode || "all";
+    if (ffMode !== "all") {
+      const vaultFolders = getAllVaultFolderPaths(this.app);
+      let selectedToAdd = vaultFolders[0] || "/";
+
+      const addFolderSetting = new Setting(panel)
+        .setName(
+          ffMode === "exclude"
+            ? (fa ? "افزودن پوشه به لیست استثنا" : "Add folder to exclude")
+            : (fa ? "افزودن پوشه مجاز" : "Add allowed folder")
+        )
+        .setDesc(fa
+          ? "یک پوشه از والت انتخاب کنید و «+ افزودن» را بزنید (شامل زیرپوشه‌ها هم می‌شود؛ «/» یعنی ریشه والت)."
+          : "Pick a folder from your Vault and click '+ Add' (subfolders are included; '/' matches root notes).");
+
+      addFolderSetting.addDropdown((dropdown) => {
+        if (!vaultFolders.length) {
+          dropdown.addOption("/", fa ? "/ (ریشه والت)" : "/ (Vault root)");
+        } else {
+          for (const fPath of vaultFolders) {
+            const label = fPath === "/" ? (fa ? "/ (ریشه والت)" : "/ (Vault root)") : fPath;
+            dropdown.addOption(fPath, label);
+          }
+        }
+        dropdown.setValue(selectedToAdd).onChange((val) => {
+          selectedToAdd = val;
+        });
+      });
+
+      addFolderSetting.addButton((btn) =>
+        btn
+          .setButtonText(fa ? "+ افزودن" : "+ Add")
+          .setCta()
+          .onClick(async () => {
+            const existing = parseFolderFilterList(this.plugin.settings.folderFilterList || "");
+            const norm = normalizeFolderRule(selectedToAdd);
+            if (norm && !existing.some((x) => x.toLowerCase() === norm.toLowerCase())) {
+              existing.push(norm);
+              this.plugin.settings.folderFilterList = existing.join("\n");
+              await this.plugin.saveSettings();
+              this.plugin.refreshFolderFilterState();
+              this.renderActiveTabPanel();
+            }
+          })
+      );
+
+      const currentFolders = parseFolderFilterList(this.plugin.settings.folderFilterList || "");
+      if (currentFolders.length) {
+        const chipsBox = panel.createDiv({ cls: "vt-folder-chips", attr: { dir: "ltr" } });
+        for (const folder of currentFolders) {
+          const chip = chipsBox.createDiv({ cls: "vt-folder-chip" });
+          chip.createSpan({
+            text: folder === "/" ? (fa ? "/ (ریشه)" : "/ (root)") : folder,
+            cls: "vt-folder-chip-text",
+          });
+          const rmBtn = chip.createEl("button", {
+            type: "button",
+            cls: "vt-folder-chip-rm",
+            attr: { title: fa ? "حذف" : "Remove", "aria-label": fa ? "حذف" : "Remove" },
+          });
+          setIcon(rmBtn, "x");
+          rmBtn.addEventListener("click", async () => {
+            const next = parseFolderFilterList(this.plugin.settings.folderFilterList || "")
+              .filter((x) => x.toLowerCase() !== folder.toLowerCase());
+            this.plugin.settings.folderFilterList = next.join("\n");
+            await this.plugin.saveSettings();
+            this.plugin.refreshFolderFilterState();
+            this.renderActiveTabPanel();
+          });
+        }
+      } else if (ffMode === "include") {
+        panel.createDiv({
+          cls: "vt-calendar-status is-fallback",
+          text: fa
+            ? "لیست پوشه‌ها خالی است؛ تا زمانی که حداقل یک پوشه اضافه نکنید، آواک در همه پوشه‌ها فعال می‌ماند."
+            : "Folder list is empty; Avak remains active everywhere until you add at least one folder.",
+        });
+      }
+
+      const listSetting = new Setting(panel)
+        .setName(
+          ffMode === "exclude"
+            ? (fa ? "لیست پوشه‌های استثناشده (هر خط یک مسیر)" : "Excluded folders (one path per line)")
+            : (fa ? "لیست پوشه‌های مجاز (هر خط یک مسیر)" : "Allowed folders (one path per line)")
+        )
+        .setDesc(fa
+          ? "می‌توانید مسیرها را مستقیم اینجا هم ویرایش کنید (مثلاً Templates یا Archive/Old یا / برای فایل‌های ریشه)."
+          : "You can also edit paths directly here (e.g., Templates, Archive/Old, or / for root files).");
+      listSetting.settingEl.addClass("vt-fm-setting");
+      listSetting.addTextArea((ta) => {
+        ta.inputEl.addClass("vt-fm-textarea");
+        ta.inputEl.setAttribute("dir", "ltr");
+        ta.inputEl.rows = 4;
+        ta.setPlaceholder("Templates\nArchive/Old")
+          .setValue(this.plugin.settings.folderFilterList || "")
+          .onChange(async (val) => {
+            this.plugin.settings.folderFilterList = val;
+            await this.plugin.saveSettings();
+            this.plugin.refreshFolderFilterState();
+          });
+      });
+    }
+
+    renderCreatorSupport(panel, this.plugin.settings.uiLanguage || "fa");
   }
 }
 
@@ -6064,24 +9624,65 @@ function captureEditorTarget(app, options = {}) {
   if (workEverywhere && options.fallbackDomEl && options.fallbackDomEl.isConnected && isEditableDomElement(options.fallbackDomEl)) {
     return { type: "dom", domEl: options.fallbackDomEl, editor: null, from: null, to: null, filePath: null, fileName: null };
   }
-  if (!editor) return { type: "none", domEl: null, editor: null, from: null, to: null, filePath: null, fileName: null };
+  if (!editor) {
+    const activeFile = app?.workspace?.getActiveFile?.();
+    if (activeFile && activeFile.extension === "md") {
+      return { type: "file", domEl: null, editor: null, from: null, to: null, filePath: activeFile.path, fileName: activeFile.basename };
+    }
+    return { type: "none", domEl: null, editor: null, from: null, to: null, filePath: null, fileName: null };
+  }
   const from = clampEditorPos(editor, editor.getCursor("from"));
   const to = clampEditorPos(editor, editor.getCursor("to"));
   return { type: "editor", domEl: null, editor, from, to, filePath, fileName };
 }
 
-function insertTextIntoMarkdownString(content, text, from, to) {
+function clampRangeAfterEditorFrontmatter(editor, fromPos, toPos) {
+  let { from, to } = normalizeEditorRange(editor, fromPos, toPos || fromPos);
+  let forceLeadingNewline = false;
+  const fmEnd = getEditorFrontmatterEndLine(editor);
+  if (fmEnd >= 0 && from.line <= fmEnd) {
+    const lineCount = typeof editor.lineCount === "function" ? editor.lineCount() : 1;
+    if (fmEnd + 1 < lineCount) {
+      from = { line: fmEnd + 1, ch: 0 };
+      to = { line: fmEnd + 1, ch: 0 };
+    } else {
+      const endCh = (editor.getLine(fmEnd) || "").length;
+      from = { line: fmEnd, ch: endCh };
+      to = { line: fmEnd, ch: endCh };
+      forceLeadingNewline = true;
+    }
+  }
+  return { from, to, forceLeadingNewline };
+}
+
+function insertTextIntoMarkdownString(content, text, from, to, targetToUpdate = null) {
   const eol = content.includes("\r\n") ? "\r\n" : "\n";
   const lines = content.split(/\r?\n/);
-  if (from && Number.isFinite(from.line) && from.line >= 0 && from.line < lines.length) {
-    const lineIdx = Math.floor(from.line);
+  const fmEnd = getLinesFrontmatterEndLine(lines);
+
+  let effFrom = from ? { line: Math.floor(from.line || 0), ch: Math.floor(from.ch || 0) } : null;
+  let effTo = to ? { line: Math.floor(to.line || 0), ch: Math.floor(to.ch || 0) } : effFrom;
+
+  if (fmEnd >= 0 && (!effFrom || effFrom.line <= fmEnd)) {
+    if (fmEnd + 1 < lines.length) {
+      effFrom = { line: fmEnd + 1, ch: 0 };
+      effTo = { line: fmEnd + 1, ch: 0 };
+    } else {
+      lines.push("");
+      effFrom = { line: fmEnd + 1, ch: 0 };
+      effTo = { line: fmEnd + 1, ch: 0 };
+    }
+  }
+
+  if (effFrom && Number.isFinite(effFrom.line) && effFrom.line >= 0 && effFrom.line < lines.length) {
+    const lineIdx = Math.floor(effFrom.line);
     const lineStr = lines[lineIdx];
-    const ch = Math.max(0, Math.min(lineStr.length, Math.floor(from.ch || 0)));
-    const toLine = (to && Number.isFinite(to.line))
-      ? Math.max(lineIdx, Math.min(lines.length - 1, Math.floor(to.line)))
+    const ch = Math.max(0, Math.min(lineStr.length, Math.floor(effFrom.ch || 0)));
+    const toLine = (effTo && Number.isFinite(effTo.line))
+      ? Math.max(lineIdx, Math.min(lines.length - 1, Math.floor(effTo.line)))
       : lineIdx;
-    const toCh = (to && Number.isFinite(to.ch))
-      ? Math.max(0, Math.min(lines[toLine].length, Math.floor(to.ch)))
+    const toCh = (effTo && Number.isFinite(effTo.ch))
+      ? Math.max(0, Math.min(lines[toLine].length, Math.floor(effTo.ch)))
       : ch;
     const samePos = lineIdx === toLine && ch === toCh;
     const before = lineStr.slice(0, ch);
@@ -6094,7 +9695,17 @@ function insertTextIntoMarkdownString(content, text, from, to) {
       if (prev && !/\s/.test(prev) && !/[([{«“‘]/.test(prev)) prefix = " ";
       if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
     }
-    lines.splice(lineIdx, toLine - lineIdx + 1, `${before}${prefix}${text}${suffix}${after}`);
+    const insertion = `${prefix}${text}${suffix}`;
+    const insertedLines = `${before}${insertion}${after}`.split(/\r?\n/);
+    lines.splice(lineIdx, toLine - lineIdx + 1, ...insertedLines);
+    if (targetToUpdate) {
+      const insParts = insertion.split(/\r?\n/);
+      const nextCur = insParts.length === 1
+        ? { line: lineIdx, ch: ch + insParts[0].length }
+        : { line: lineIdx + insParts.length - 1, ch: insParts[insParts.length - 1].length };
+      targetToUpdate.from = nextCur;
+      targetToUpdate.to = nextCur;
+    }
     return lines.join(eol);
   }
   const trimmed = content.trimEnd();
@@ -6113,12 +9724,12 @@ async function insertIntoPinnedTarget(app, target, rawText) {
 
     if (matchingLeaf) {
       const editor = matchingLeaf.view.editor;
-      const { from, to } = normalizeEditorRange(editor, target.from, target.to || target.from);
+      const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, target.from, target.to || target.from);
       const samePosition = from.line === to.line && from.ch === to.ch;
 
-      let prefix = "";
+      let prefix = forceLeadingNewline ? "\n" : "";
       let suffix = "";
-      if (samePosition) {
+      if (samePosition && !forceLeadingNewline) {
         const line = editor.getLine(from.line) || "";
         const previous = from.ch > 0 ? line.charAt(from.ch - 1) : "";
         const next = line.charAt(from.ch) || "";
@@ -6150,10 +9761,10 @@ async function insertIntoPinnedTarget(app, target, rawText) {
     if (tfile) {
       try {
         if (typeof app.vault.process === "function") {
-          await app.vault.process(tfile, (content) => insertTextIntoMarkdownString(content, text, target.from, target.to));
+          await app.vault.process(tfile, (content) => insertTextIntoMarkdownString(content, text, target.from, target.to, target));
         } else {
           const content = await app.vault.read(tfile);
-          const updated = insertTextIntoMarkdownString(content, text, target.from, target.to);
+          const updated = insertTextIntoMarkdownString(content, text, target.from, target.to, target);
           await app.vault.modify(tfile, updated);
         }
         return { inserted: true, targetName: target.fileName || tfile.basename || target.filePath };
@@ -6237,12 +9848,12 @@ function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null) 
   if (!target?.editor) return false;
 
   const editor = target.editor;
-  const { from, to } = normalizeEditorRange(editor, target.from, target.to || target.from);
+  const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, target.from, target.to || target.from);
   const samePosition = from.line === to.line && from.ch === to.ch;
 
-  let prefix = "";
+  let prefix = forceLeadingNewline ? "\n" : "";
   let suffix = "";
-  if (samePosition) {
+  if (samePosition && !forceLeadingNewline) {
     const line = editor.getLine(from.line) || "";
     const previous = from.ch > 0 ? line.charAt(from.ch - 1) : "";
     const next = line.charAt(from.ch) || "";
@@ -6355,6 +9966,10 @@ class InlineRecorderUI {
     this.workEverywhere = options.workEverywhere !== false;
     this.boundReposition = () => this.scheduleReposition();
     this.boundFocusIn = (e) => {
+      // On mobile: ALWAYS sync mic/bar height above the keyboard on focusin, regardless of workEverywhere!
+      if (this.isMobile) {
+        this.scheduleMobileKeyboardSync(true);
+      }
       if ((this.isListening && !this.isPaused) || !this.workEverywhere) return;
       const el = e.target;
       if (this.options.isElementApiManaged?.(el)) {
@@ -6368,12 +9983,10 @@ class InlineRecorderUI {
         this.target.type = "dom";
         this.target.domEl = el;
         this.target.editor = null;
-        if (this.isMobile) this.scheduleMobileKeyboardSync(true);
-        else this.scheduleReposition();
+        if (!this.isMobile) this.scheduleReposition();
       } else if (el && el.closest?.(".cm-content")) {
         this.refreshTargetPosition();
-        if (this.isMobile) this.scheduleMobileKeyboardSync(true);
-        else this.scheduleReposition();
+        if (!this.isMobile) this.scheduleReposition();
       }
     };
     this.boundFocusOut = () => {
@@ -6420,22 +10033,27 @@ class InlineRecorderUI {
       document.addEventListener("focusout", this.boundFocusOut, true);
       window.addEventListener("orientationchange", this.orientationListener);
       window.addEventListener("resize", this.viewportResizeListener);
+      this.workspaceResizeRef = this.app.workspace.on("resize", this.viewportResizeListener);
       if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", this.viewportResizeListener);
         window.visualViewport.addEventListener("scroll", this.viewportResizeListener);
       }
-      // Watch Obsidian Mobile body keyboard height/class changes only (ignore unrelated class noise)
+      // Watch both <body> and <html> for Obsidian Mobile keyboard CSS var / class updates
       if (typeof MutationObserver !== "undefined" && document.body) {
         this._lastBodyKbVal = "";
         this.mobileBodyObserver = new MutationObserver(() => {
-          const kbVal = document.body.style.getPropertyValue("--keyboard-height") || "";
-          const kbClass = document.body.classList.contains("is-mobile-keyboard-open") ? "1" : "0";
-          const sig = `${kbVal}|${kbClass}`;
+          const bKb = document.body.style.getPropertyValue("--keyboard-height") || "";
+          const rKb = document.documentElement?.style?.getPropertyValue("--keyboard-height") || "";
+          const bCls = document.body.className || "";
+          const sig = `${bKb}|${rKb}|${bCls.includes("keyboard") ? "1" : "0"}`;
           if (sig === this._lastBodyKbVal) return;
           this._lastBodyKbVal = sig;
-          this.scheduleMobileKeyboardSync(false);
+          this.scheduleMobileKeyboardSync(true);
         });
         this.mobileBodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+        if (document.documentElement) {
+          this.mobileBodyObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+        }
       }
       this.scheduleMobileKeyboardSync(true);
     } else {
@@ -6458,7 +10076,7 @@ class InlineRecorderUI {
   scheduleMobileKeyboardSync(multiPass = false) {
     if (!this.isMobile) return;
     this.clearMobileSyncTimers();
-    const delays = multiPass ? [40, 180, 360] : [50, 220];
+    const delays = multiPass ? [30, 120, 260, 460] : [40, 180, 360];
     for (const ms of delays) {
       const id = window.setTimeout(() => {
         this.syncMobilePosition();
@@ -6943,6 +10561,7 @@ class InlineRecorderUI {
       bar.append(top, track);
       document.body.appendChild(bar);
       this.downloadBar = bar;
+      syncAvakFloatingStack();
     }
 
     const titleEl = this.downloadBar.querySelector(".vt-download-bar-title");
@@ -6973,6 +10592,7 @@ class InlineRecorderUI {
     if (this.downloadBar) {
       this.downloadBar.remove();
       this.downloadBar = null;
+      syncAvakFloatingStack();
     }
   }
 
@@ -7242,6 +10862,7 @@ class InlineRecorderUI {
           },
           onStateChange: (listening) => {
             this.isListening = listening;
+            this.options.onRecordingStateChange?.(listening);
             if (listening) {
               this.hideDownloadBar();
               if (this.didDownloadAssets) {
@@ -7472,6 +11093,11 @@ class AudioFileTranscriptionModal extends Modal {
     this.plugin = options.plugin || recognition?.plugin || null;
     this.pendingRestoredRange = null;
     this.includeTimestamps = (recognition?.settings?.timestampMode || "auto") !== "off";
+    this.addAudioToFrontmatter = this.plugin?.settings?.addAudioPathToFrontmatter !== false;
+    this.copyFileToVault = Boolean(this.plugin?.settings?.copyAudioToVaultByDefault);
+    this.historyDrawerOpen = false;
+    this.vaultPickerOpen = false;
+    this.mobileKbWatcher = null;
   }
 
   onOpen() {
@@ -7504,21 +11130,47 @@ class AudioFileTranscriptionModal extends Modal {
     const picker = bodyScroll.createDiv({ cls: "vt-file-picker vt-file-picker-compact" });
     this.fileInput = picker.createEl("input", {
       type: "file",
-      attr: { accept: "audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.webm,.flac,.mp4,.mov,.m4v,.mkv" },
+      attr: { accept: getMediaFileAcceptAttr() },
     });
     this.fileInput.addClass("vt-hidden-file-input");
+    makeVisuallyHiddenFileInput(this.fileInput);
 
-    this.chooseBtn = picker.createEl("button", {
+    const pickerActions = picker.createDiv({ cls: "vt-picker-actions" });
+
+    this.chooseBtn = pickerActions.createEl("button", {
       type: "button",
-      text: fa ? "انتخاب فایل صوتی یا ویدیویی" : "Choose audio or video file",
+      text: fa ? "انتخاب فایل" : "Choose file",
       cls: "mod-cta vt-picker-browse",
     });
     this.chooseBtn.addEventListener("click", () => this.fileInput.click());
+
+    this.vaultPickBtn = pickerActions.createEl("button", {
+      type: "button",
+      text: fa ? "از والت" : "From Vault",
+      cls: "vt-mini-btn",
+      attr: { title: fa ? "انتخاب فایل صوتی/ویدیویی موجود در والت" : "Pick media file from Vault" },
+    });
+    this.vaultPickBtn.addEventListener("click", () => this.toggleVaultPicker());
+
+    const histCount = Array.isArray(this.plugin?.settings?.fileHistory) ? this.plugin.settings.fileHistory.length : 0;
+    this.historyBtn = pickerActions.createEl("button", {
+      type: "button",
+      text: fa ? `تاریخچه (${histCount})` : `History (${histCount})`,
+      cls: "vt-mini-btn",
+      attr: { title: fa ? "تاریخچه فایل‌های قبلی" : "Recent files history" },
+    });
+    this.historyBtn.addEventListener("click", () => this.toggleHistoryDrawer());
 
     this.fileNameEl = picker.createDiv({
       cls: "vt-file-name",
       text: fa ? "فایلی انتخاب نشده (یا اینجا رها کنید)" : "No file selected (or drop here)",
     });
+
+    this.historyDrawerEl = bodyScroll.createDiv({ cls: "vt-history-drawer" });
+    this.historyDrawerEl.hide();
+
+    this.vaultPickerEl = bodyScroll.createDiv({ cls: "vt-history-drawer" });
+    this.vaultPickerEl.hide();
 
     const setDragover = (on) => picker.classList.toggle("is-dragover", on);
     picker.addEventListener("dragover", (e) => { e.preventDefault(); setDragover(true); });
@@ -7528,7 +11180,7 @@ class AudioFileTranscriptionModal extends Modal {
       setDragover(false);
       const file = e.dataTransfer?.files?.[0];
       if (!file) return;
-      if (!file.type.startsWith("audio/") && !file.type.startsWith("video/") && !/\.(wav|mp3|m4a|aac|ogg|webm|flac|mp4|mov|m4v|mkv)$/i.test(file.name)) {
+      if (!file.type.startsWith("audio/") && !file.type.startsWith("video/") && !MEDIA_EXTENSIONS_RE.test(file.name || "")) {
         avakNotice(fa ? "فقط فایل صوتی یا ویدیویی قابل قبول است." : "Only audio or video files are accepted.");
         return;
       }
@@ -7663,6 +11315,39 @@ class AudioFileTranscriptionModal extends Modal {
     this.savedNoteBadge = statusRow.createDiv({ cls: "vt-saved-badge" });
     this.savedNoteBadge.hide();
 
+    const fmCheckRow = bodyScroll.createDiv({ cls: "vt-fm-audio-row" });
+    const fmChecksWrap = fmCheckRow.createDiv({ cls: "vt-fm-checks-wrap" });
+
+    const fmCheckLabel = fmChecksWrap.createEl("label", { cls: "vt-fm-audio-check" });
+    this.fmAudioCheckbox = fmCheckLabel.createEl("input", { type: "checkbox" });
+    this.fmAudioCheckbox.checked = this.addAudioToFrontmatter;
+    fmCheckLabel.createSpan({
+      text: fa ? "افزودن آدرس به فرانت‌متر" : "Add path to frontmatter",
+    });
+
+    const copyCheckLabel = fmChecksWrap.createEl("label", { cls: "vt-fm-audio-check" });
+    this.copyVaultCheckbox = copyCheckLabel.createEl("input", { type: "checkbox" });
+    this.copyVaultCheckbox.checked = this.copyFileToVault;
+    this.copyVaultLabelSpan = copyCheckLabel.createSpan({
+      text: fa ? "کپی کردن فایل در والت" : "Copy file to Vault",
+    });
+
+    this.fmAudioPathHint = fmCheckRow.createSpan({ cls: "vt-fm-audio-hint", attr: { dir: "ltr" } });
+
+    this.fmAudioCheckbox.addEventListener("change", () => {
+      this.addAudioToFrontmatter = Boolean(this.fmAudioCheckbox.checked);
+      if (this.file && this.plugin?.rememberAudioSession) {
+        this.plugin.rememberAudioSession(this.file, this.selectedRange, this.includeTimestamps, this.addAudioToFrontmatter, this.copyFileToVault);
+      }
+    });
+    this.copyVaultCheckbox.addEventListener("change", () => {
+      this.copyFileToVault = Boolean(this.copyVaultCheckbox.checked);
+      if (this.file && this.plugin?.rememberAudioSession) {
+        this.plugin.rememberAudioSession(this.file, this.selectedRange, this.includeTimestamps, this.addAudioToFrontmatter, this.copyFileToVault);
+      }
+      this.refreshFrontmatterHint();
+    });
+
     this.progressContainerEl = bodyScroll.createDiv({ cls: "vt-progress-container" });
     this.progressLabelEl = this.progressContainerEl.createDiv();
     const bar = this.progressContainerEl.createDiv({ cls: "vt-progress-bar" });
@@ -7792,11 +11477,268 @@ class AudioFileTranscriptionModal extends Modal {
             : (fa ? "زمان‌دار: خاموش" : "Timestamps: OFF")
         );
       }
+      if (typeof remembered.addAudioToFrontmatter === "boolean" && this.fmAudioCheckbox) {
+        this.addAudioToFrontmatter = remembered.addAudioToFrontmatter;
+        this.fmAudioCheckbox.checked = this.addAudioToFrontmatter;
+      }
+      if (typeof remembered.copyFileToVault === "boolean" && this.copyVaultCheckbox) {
+        this.copyFileToVault = remembered.copyFileToVault;
+        this.copyVaultCheckbox.checked = this.copyFileToVault;
+      }
       this.setSelectedFile(remembered.file, {
         restored: true,
         savedRange: remembered.selectedRange ? { ...remembered.selectedRange } : null,
       });
     }
+
+    if (isMobilePlatform() && this.modalEl) {
+      this.mobileKbWatcher = attachMobileKeyboardWatcher(this.app, (bounds) => {
+        if (!this.modalEl) return;
+        const availH = Math.max(220, bounds.safeBottom - bounds.visTop - 24);
+        this.modalEl.style.maxHeight = `${availH}px`;
+        if (this.contentEl) {
+          this.contentEl.style.maxHeight = `${Math.max(200, availH - 12)}px`;
+        }
+        const container = this.modalEl.closest?.(".modal-container");
+        if (container) {
+          if (bounds.kbOpen) {
+            container.style.alignItems = "flex-start";
+            container.style.paddingTop = `${bounds.visTop + 10}px`;
+          } else {
+            container.style.alignItems = "";
+            container.style.paddingTop = "";
+          }
+        }
+      });
+    }
+  }
+
+  refreshFrontmatterHint() {
+    const fa = this.uiLanguage === "fa";
+    if (!this.file) {
+      if (this.fmAudioPathHint) this.fmAudioPathHint.setText("");
+      if (this.copyVaultCheckbox) this.copyVaultCheckbox.disabled = false;
+      return;
+    }
+    const pathInfo = resolveAudioPathInfo(this.app, this.file);
+    const alreadyInVault = Boolean(pathInfo.vaultPath && this.app?.vault?.getAbstractFileByPath?.(pathInfo.vaultPath));
+    if (this.copyVaultCheckbox) {
+      this.copyVaultCheckbox.disabled = alreadyInVault;
+    }
+    if (this.copyVaultLabelSpan) {
+      this.copyVaultLabelSpan.setText(
+        alreadyInVault
+          ? (fa ? "کپی در والت (موجود در والت)" : "Copy to Vault (already in Vault)")
+          : (fa ? "کپی کردن فایل در والت" : "Copy file to Vault")
+      );
+    }
+    if (this.fmAudioPathHint) {
+      const folder = safeNormalizePath(this.plugin?.settings?.audioSaveFolder || "Avak/Audio") || "Avak/Audio";
+      const previewVal = (!alreadyInVault && this.copyFileToVault)
+        ? `[[${folder}/${this.file.name}]]`
+        : (pathInfo.frontmatterValue || "");
+      this.fmAudioPathHint.setText(previewVal);
+      this.fmAudioPathHint.title = previewVal;
+    }
+  }
+
+  refreshHistoryButtonCount() {
+    if (!this.historyBtn) return;
+    const fa = this.uiLanguage === "fa";
+    const count = Array.isArray(this.plugin?.settings?.fileHistory) ? this.plugin.settings.fileHistory.length : 0;
+    this.historyBtn.setText(fa ? `تاریخچه (${count})` : `History (${count})`);
+  }
+
+  toggleHistoryDrawer() {
+    this.historyDrawerOpen = !this.historyDrawerOpen;
+    if (this.historyDrawerOpen) {
+      this.vaultPickerOpen = false;
+      this.vaultPickerEl?.hide();
+      this.renderHistoryDrawer();
+      this.historyDrawerEl?.show();
+    } else {
+      this.historyDrawerEl?.hide();
+    }
+  }
+
+  renderHistoryDrawer() {
+    if (!this.historyDrawerEl) return;
+    const fa = this.uiLanguage === "fa";
+    this.historyDrawerEl.empty();
+
+    const list = Array.isArray(this.plugin?.settings?.fileHistory) ? this.plugin.settings.fileHistory : [];
+
+    const head = this.historyDrawerEl.createDiv({ cls: "vt-history-head" });
+    const headTitle = head.createDiv({ cls: "vt-history-head-title" });
+    const hIcon = headTitle.createSpan({ cls: "vt-history-head-icon" });
+    setIcon(hIcon, "history");
+    headTitle.createSpan({
+      text: fa ? "تاریخچه فایل‌های اخیر" : "Recent media history",
+      cls: "vt-section-label",
+    });
+    if (list.length) {
+      headTitle.createSpan({ text: String(list.length), cls: "vt-media-count-badge" });
+    }
+
+    if (list.length) {
+      const clearBtn = head.createEl("button", {
+        type: "button",
+        text: fa ? "پاک کردن همه" : "Clear all",
+        cls: "vt-mini-btn",
+      });
+      clearBtn.addEventListener("click", async () => {
+        await this.plugin?.clearFileHistory?.();
+        this.refreshHistoryButtonCount();
+        this.renderHistoryDrawer();
+      });
+    }
+
+    if (!list.length) {
+      this.historyDrawerEl.createDiv({
+        cls: "vt-history-empty",
+        text: fa ? "هنوز فایلی در تاریخچه ثبت نشده است." : "No files in history yet.",
+      });
+      return;
+    }
+
+    const itemsWrap = this.historyDrawerEl.createDiv({ cls: "vt-media-list" });
+    for (const entry of list) {
+      const srcInfo = entry.vaultPath
+        ? { label: fa ? "والت" : "Vault", tone: "vault" }
+        : (entry.localPath && !isMobilePlatform()
+            ? { label: fa ? "سیستم" : "Disk", tone: "disk" }
+            : (this.plugin?.historyFileMap?.has(entry.id)
+                ? { label: fa ? "آماده" : "Ready", tone: "ready" }
+                : { label: "", tone: "" }));
+
+      const row = createMediaFileItem({
+        name: entry.name || entry.vaultPath || "audio",
+        path: entry.vaultPath || entry.localPath || "",
+        sizeBytes: entry.size || 0,
+        durationSec: entry.duration || 0,
+        sourceLabel: srcInfo.label,
+        sourceTone: srcInfo.tone,
+        compact: false,
+        fa,
+        onSelect: async () => {
+          const loaded = await this.plugin?.loadFileFromHistoryEntry?.(entry);
+          if (!loaded) {
+            avakNotice(
+              fa
+                ? `فایل «${entry.name}» در دسترس نیست؛ لطفاً دوباره از دستگاه انتخاب کنید.`
+                : `File "${entry.name}" is no longer accessible; please re-select it.`,
+              { type: "warning" }
+            );
+            this.fileInput?.click();
+            return;
+          }
+          this.historyDrawerOpen = false;
+          this.historyDrawerEl.hide();
+          this.setSelectedFile(loaded, {
+            savedRange: entry.lastRange ? { ...entry.lastRange } : null,
+          });
+        },
+        onDelete: async () => {
+          await this.plugin?.removeFileHistoryItem?.(entry.id);
+          this.refreshHistoryButtonCount();
+          this.renderHistoryDrawer();
+        },
+      });
+      itemsWrap.appendChild(row);
+    }
+  }
+
+  toggleVaultPicker() {
+    this.vaultPickerOpen = !this.vaultPickerOpen;
+    if (this.vaultPickerOpen) {
+      this.historyDrawerOpen = false;
+      this.historyDrawerEl?.hide();
+      this.renderVaultPicker();
+      this.vaultPickerEl?.show();
+    } else {
+      this.vaultPickerEl?.hide();
+    }
+  }
+
+  renderVaultPicker() {
+    if (!this.vaultPickerEl) return;
+    const fa = this.uiLanguage === "fa";
+    this.vaultPickerEl.empty();
+
+    const allMedia = (this.app?.vault?.getFiles?.() || [])
+      .filter((f) => MEDIA_EXTENSIONS_RE.test(f.name || ""))
+      .sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
+
+    const head = this.vaultPickerEl.createDiv({ cls: "vt-history-head" });
+    const headTitle = head.createDiv({ cls: "vt-history-head-title" });
+    const hIcon = headTitle.createSpan({ cls: "vt-history-head-icon" });
+    setIcon(hIcon, "folder-open");
+    headTitle.createSpan({
+      text: fa ? "فایل‌های صوتی و ویدیویی والت" : "Audio & video files in Vault",
+      cls: "vt-section-label",
+    });
+    const countBadge = headTitle.createSpan({ text: String(allMedia.length), cls: "vt-media-count-badge" });
+
+    if (!allMedia.length) {
+      this.vaultPickerEl.createDiv({
+        cls: "vt-history-empty",
+        text: fa ? "هیچ فایل صوتی یا ویدیویی داخل والت پیدا نشد." : "No audio or video files found in Vault.",
+      });
+      return;
+    }
+
+    const searchWrap = this.vaultPickerEl.createDiv({ cls: "vt-media-search-wrap" });
+    const searchIcon = searchWrap.createSpan({ cls: "vt-media-search-icon" });
+    setIcon(searchIcon, "search");
+    const searchInput = searchWrap.createEl("input", {
+      type: "search",
+      cls: "vt-media-search-input",
+      attr: { placeholder: fa ? "جستجو بر اساس نام یا پوشه…" : "Search by filename or folder…" },
+    });
+
+    const itemsWrap = this.vaultPickerEl.createDiv({ cls: "vt-media-list" });
+    const renderItems = (query = "") => {
+      itemsWrap.empty();
+      const q = query.trim().toLowerCase();
+      const filtered = q ? allMedia.filter((f) => f.path.toLowerCase().includes(q)) : allMedia;
+      countBadge.setText(String(filtered.length));
+      if (!filtered.length) {
+        itemsWrap.createDiv({
+          cls: "vt-history-empty",
+          text: fa ? "فایلی با این عبارت پیدا نشد." : "No matching media files found.",
+        });
+        return;
+      }
+      for (const tfile of filtered.slice(0, 40)) {
+        const itemEl = createMediaFileItem({
+          name: tfile.name,
+          path: tfile.path,
+          sizeBytes: tfile.stat?.size || 0,
+          sourceLabel: fa ? "والت" : "Vault",
+          sourceTone: "vault",
+          compact: false,
+          fa,
+          onSelect: async () => {
+            try {
+              const buf = await this.app.vault.readBinary(tfile);
+              const f = new File([buf], tfile.name, {
+                type: guessMediaMimeType(tfile.name),
+                lastModified: tfile.stat?.mtime || Date.now(),
+              });
+              f._avakVaultPath = tfile.path;
+              this.vaultPickerOpen = false;
+              this.vaultPickerEl.hide();
+              this.setSelectedFile(f);
+            } catch (_) {
+              avakNotice(fa ? "خواندن فایل از والت ناموفق بود." : "Could not read file from Vault.", { type: "error" });
+            }
+          },
+        });
+        itemsWrap.appendChild(itemEl);
+      }
+    };
+    searchInput.addEventListener("input", () => renderItems(searchInput.value));
+    renderItems("");
   }
 
   syncPreviewActionButtons() {
@@ -8164,8 +12106,21 @@ class AudioFileTranscriptionModal extends Modal {
     audio.src = url;
     this.previewAudio = audio;
 
+    // On iOS/Android WebViews, loadedmetadata may never fire without user interaction — avoid hanging forever
+    let metaResolved = false;
+    const metaFallbackTimer = window.setTimeout(() => {
+      if (metaResolved || this.previewAudio !== audio) return;
+      metaResolved = true;
+      this.sliderSection.hide();
+      this.previewPlayBtn.disabled = true;
+      this.rangeDurationBadge.setText(fa ? "ورود دستی بازه" : "Manual range");
+      this.updateRangeUI(false);
+    }, 2500);
+
     audio.addEventListener("loadedmetadata", () => {
       if (this.previewAudio !== audio) return;
+      metaResolved = true;
+      window.clearTimeout(metaFallbackTimer);
       const dur = audio.duration;
       if (!Number.isFinite(dur) || dur <= 0) {
         this.rangeDurationBadge.setText(fa ? "ورود دستی بازه" : "Manual range");
@@ -8173,6 +12128,10 @@ class AudioFileTranscriptionModal extends Modal {
         return;
       }
       this.fileDuration = Math.max(1, Math.floor(dur));
+      if (this.file && this.plugin?.recordFileHistory) {
+        this.plugin.recordFileHistory(this.file, { duration: this.fileDuration });
+        this.refreshHistoryButtonCount();
+      }
       if (this.pendingRestoredRange && Number.isFinite(this.pendingRestoredRange.start)) {
         const rs = Math.max(0, Math.min(this.fileDuration - 1, Math.floor(this.pendingRestoredRange.start)));
         const re = Number.isFinite(this.pendingRestoredRange.end) && this.pendingRestoredRange.end !== Infinity
@@ -8359,7 +12318,21 @@ class AudioFileTranscriptionModal extends Modal {
     this.transcribeBtn.disabled = !file || this.isBusy;
 
     if (file && this.plugin?.rememberAudioSession) {
-      this.plugin.rememberAudioSession(file, this.selectedRange, this.includeTimestamps);
+      this.plugin.rememberAudioSession(file, this.selectedRange, this.includeTimestamps, this.addAudioToFrontmatter, this.copyFileToVault);
+    }
+    if (file) {
+      const pathInfo = resolveAudioPathInfo(this.app, file);
+      this.refreshFrontmatterHint();
+      if (!opts.restored && this.plugin?.recordFileHistory) {
+        this.plugin.recordFileHistory(file, {
+          vaultPath: pathInfo.vaultPath,
+          localPath: pathInfo.localPath,
+          lastRange: this.selectedRange ? { ...this.selectedRange } : null,
+        });
+        this.refreshHistoryButtonCount();
+      }
+    } else {
+      this.refreshFrontmatterHint();
     }
 
     this.rangeEl.show();
@@ -8392,10 +12365,32 @@ class AudioFileTranscriptionModal extends Modal {
       return;
     }
     const targetPath = this.target?.filePath || this.app?.workspace?.getActiveFile?.()?.path || "";
-    if (targetPath && this.file && this.plugin?.rememberAudioSession && this.plugin?.bindAudioToNote) {
-      const rem = this.plugin.rememberAudioSession(this.file, this.selectedRange, this.includeTimestamps);
-      if (rem?.sessionId) {
-        this.plugin.bindAudioToNote(targetPath, { sessionId: rem.sessionId, title: this.file.name || "audio" });
+    if (targetPath && this.file) {
+      let copiedVaultPath = "";
+      if (this.copyFileToVault) {
+        const copyRes = await copyMediaFileToVault(this.app, this.file, this.plugin?.settings?.audioSaveFolder || "Avak/Audio");
+        if (copyRes.vaultPath) copiedVaultPath = copyRes.vaultPath;
+      }
+      const pathInfo = resolveAudioPathInfo(this.app, this.file, copiedVaultPath);
+      if (this.plugin?.rememberAudioSession && this.plugin?.bindAudioToNote) {
+        const rem = this.plugin.rememberAudioSession(this.file, this.selectedRange, this.includeTimestamps, this.addAudioToFrontmatter, this.copyFileToVault);
+        this.plugin.bindAudioToNote(targetPath, {
+          vaultPath: pathInfo.vaultPath,
+          localPath: pathInfo.localPath,
+          sessionId: rem?.sessionId || "",
+          title: this.file.name || "audio",
+        });
+      }
+      if (this.addAudioToFrontmatter && pathInfo.frontmatterValue) {
+        await writeAudioPathToNoteFrontmatter(
+          this.app,
+          targetPath,
+          pathInfo.frontmatterValue,
+          this.plugin?.settings?.frontmatterAudioKey || "audio"
+        );
+      }
+      if (this.lastWordTimings?.length && this.plugin?.saveWordTimingsForNote) {
+        await this.plugin.saveWordTimingsForNote(targetPath, this.lastWordTimings, { merge: Boolean(this.selectedRange) });
       }
     }
     avakNotice(fa ? "متن به یادداشت منتقل شد." : "Transferred to note.");
@@ -8462,16 +12457,39 @@ class AudioFileTranscriptionModal extends Modal {
     this.stopPreviewPlayback();
     if (!this.syncRangeFromInputs(true)) return;
 
-    // در حالت درج مستقیم: مودال فوراً بسته می‌شود و تبدیل با نوار شناور کوچک در پس‌زمینه ادامه می‌یابد
+    // در حالت درج مستقیم: ابتدا بایت‌های فایل خوانده می‌شوند (برای جلوگیری از خطای Android WebView پس از بستن مودال) و سپس تبدیل در پس‌زمینه ادامه می‌یابد
     if (this.options.autoInsertToNote && typeof this.options.onStartBackground === "function") {
+      const fa = this.uiLanguage === "fa";
       const fileToRun = this.file;
       const rangeToRun = this.selectedRange ? { ...this.selectedRange } : null;
       const langToRun = this.language;
       const targetToRun = this.target;
       const includeTs = this.includeTimestamps;
+      const addAudioFm = this.addAudioToFrontmatter;
+      const copyToVault = this.copyFileToVault;
       const onStartBg = this.options.onStartBackground;
+
+      let preloadedBuffer = null;
+      try {
+        this.isBusy = true;
+        this.transcribeBtn.disabled = true;
+        if (this.statusEl) this.statusEl.setText(fa ? "در حال خواندن فایل…" : "Reading file…");
+        preloadedBuffer = await readFileAsArrayBuffer(fileToRun);
+      } catch (readErr) {
+        this.isBusy = false;
+        this.transcribeBtn.disabled = false;
+        const msg = readErr instanceof Error ? readErr.message : String(readErr || "");
+        avakNotice(fa ? `خواندن فایل ناموفق بود: ${msg}` : `Failed to read file: ${msg}`, { type: "error", duration: 6000 });
+        return;
+      }
+      this.isBusy = false;
       this.close();
-      onStartBg(fileToRun, langToRun, rangeToRun, targetToRun, { includeTimestamps: includeTs });
+      onStartBg(fileToRun, langToRun, rangeToRun, targetToRun, {
+        includeTimestamps: includeTs,
+        addAudioToFrontmatter: addAudioFm,
+        copyFileToVault: copyToVault,
+        preloadedBuffer,
+      });
       return;
     }
 
@@ -8505,7 +12523,10 @@ class AudioFileTranscriptionModal extends Modal {
     try {
       await this.recognition.transcribeFile(this.file, this.language, this.selectedRange, {
         includeTimestamps: this.includeTimestamps,
+        addAudioToFrontmatter: this.addAudioToFrontmatter,
+        copyFileToVault: this.copyFileToVault,
         targetNotePath: this.target?.filePath || this.app?.workspace?.getActiveFile?.()?.path || "",
+        targetRef: this.target,
         onStatus: (status) => { if (this.statusEl) this.statusEl.setText(status); },
         onDownloadProgress: (progress) => {
           if (!progress) { this.progressContainerEl.hide(); return; }
@@ -8554,8 +12575,9 @@ class AudioFileTranscriptionModal extends Modal {
             }
           }
         },
-        onComplete: (text, savedNotePath) => {
+        onComplete: (text, savedNotePath, wordTimings) => {
           this.transcriptInput.value = text;
+          this.lastWordTimings = Array.isArray(wordTimings) ? wordTimings : null;
           completedSavedPath = savedNotePath || null;
           this.activeCheckpoint = null;
           this.crashPositionSec = null;
@@ -8618,6 +12640,15 @@ class AudioFileTranscriptionModal extends Modal {
   }
 
   onClose() {
+    if (this.mobileKbWatcher) {
+      this.mobileKbWatcher.dispose();
+      this.mobileKbWatcher = null;
+    }
+    const container = this.modalEl?.closest?.(".modal-container");
+    if (container) {
+      container.style.alignItems = "";
+      container.style.paddingTop = "";
+    }
     this.cleanupPreviewAudio();
     if (this.isBusy) this.recognition.cancelFileTranscription();
     if (this.transcriptInput) this.transcriptInput.value = "";
@@ -8715,6 +12746,24 @@ class AvakDictationModal extends Modal {
       this.close();
     });
 
+    if (isMobilePlatform() && this.modalEl) {
+      this.mobileKbWatcher = attachMobileKeyboardWatcher(this.app, (bounds) => {
+        if (!this.modalEl) return;
+        const availH = Math.max(200, bounds.safeBottom - bounds.visTop - 24);
+        this.modalEl.style.maxHeight = `${availH}px`;
+        const container = this.modalEl.closest?.(".modal-container");
+        if (container) {
+          if (bounds.kbOpen) {
+            container.style.alignItems = "flex-start";
+            container.style.paddingTop = `${bounds.visTop + 10}px`;
+          } else {
+            container.style.alignItems = "";
+            container.style.paddingTop = "";
+          }
+        }
+      });
+    }
+
     if (this.options.autoStart !== false) {
       this.startDictation();
     }
@@ -8790,6 +12839,15 @@ class AvakDictationModal extends Modal {
   }
 
   async onClose() {
+    if (this.mobileKbWatcher) {
+      this.mobileKbWatcher.dispose();
+      this.mobileKbWatcher = null;
+    }
+    const container = this.modalEl?.closest?.(".modal-container");
+    if (container) {
+      container.style.alignItems = "";
+      container.style.paddingTop = "";
+    }
     await this.stopIfNeeded(true);
     this.finish(null);
     this.contentEl.empty();
@@ -9512,7 +13570,44 @@ function createAvakTimestampEditorExtension(plugin) {
           ? `پخش از ${this.clock} (آواک)`
           : `Play from ${this.clock} (Avak)`;
 
-        // Prevent editor cursor from jumping into raw [MM:SS] when tapping/clicking the pill
+        let touchStartPos = null;
+        let lastTouchTapAt = 0;
+
+        const activatePill = () => {
+          preserveScrollPositions(plugin?.app, span);
+          const notePath = plugin?.app?.workspace?.getActiveFile?.()?.path || "";
+          plugin?.playTimestampFromNote?.(this.sec, notePath);
+        };
+
+        // On mobile WebViews, stopping touchend default prevents .cm-content from taking focus
+        // and snapping scrollTop back to line 0, while still allowing vertical scroll swipes!
+        span.addEventListener("touchstart", (e) => {
+          const t = e.touches?.[0];
+          touchStartPos = t ? { x: t.clientX, y: t.clientY } : null;
+          e.stopPropagation();
+        }, { passive: true });
+
+        span.addEventListener("touchmove", (e) => {
+          if (!touchStartPos) return;
+          const t = e.touches?.[0];
+          if (!t) return;
+          const dx = t.clientX - touchStartPos.x;
+          const dy = t.clientY - touchStartPos.y;
+          if (dx * dx + dy * dy > 144) {
+            touchStartPos = null;
+          }
+        }, { passive: true });
+
+        span.addEventListener("touchend", (e) => {
+          if (!touchStartPos) return;
+          touchStartPos = null;
+          lastTouchTapAt = Date.now();
+          e.preventDefault();
+          e.stopPropagation();
+          activatePill();
+        });
+
+        // Prevent editor cursor from jumping into raw [MM:SS] when clicking with mouse
         span.addEventListener("mousedown", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -9520,8 +13615,8 @@ function createAvakTimestampEditorExtension(plugin) {
         span.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const notePath = plugin?.app?.workspace?.getActiveFile?.()?.path || "";
-          plugin?.playTimestampFromNote?.(this.sec, notePath);
+          if (Date.now() - lastTouchTapAt < 450) return;
+          activatePill();
         });
         return span;
       }
@@ -9535,19 +13630,35 @@ function createAvakTimestampEditorExtension(plugin) {
             event.type === "pointerdown" ||
             event.type === "pointerup" ||
             event.type === "touchstart" ||
+            event.type === "touchmove" ||
             event.type === "touchend")
         );
       }
     }
 
+    const resolveViewFilePath = (cmViewInst) => {
+      try {
+        const leaves = plugin?.app?.workspace?.getLeavesOfType?.("markdown") || [];
+        for (const leaf of leaves) {
+          if (leaf?.view?.editor?.cm === cmViewInst) {
+            return leaf?.view?.file?.path || "";
+          }
+        }
+      } catch (_) {}
+      return plugin?.app?.workspace?.getActiveFile?.()?.path || "";
+    };
+
     return ViewPlugin.fromClass(
       class {
         constructor(view) {
           this.hasAnyPills = false;
+          this.lastFilterVer = plugin?._folderFilterVersion || 0;
           this.decorations = this.buildDecorations(view);
         }
         update(update) {
-          if (update.docChanged || update.viewportChanged) {
+          const curVer = plugin?._folderFilterVersion || 0;
+          if (update.docChanged || update.viewportChanged || curVer !== this.lastFilterVer) {
+            this.lastFilterVer = curVer;
             this.decorations = this.buildDecorations(update.view);
           } else if (update.selectionSet && this.hasAnyPills) {
             this.decorations = this.buildDecorations(update.view);
@@ -9555,6 +13666,11 @@ function createAvakTimestampEditorExtension(plugin) {
         }
         buildDecorations(view) {
           const builder = new RangeSetBuilder();
+          const viewPath = resolveViewFilePath(view);
+          if (viewPath && plugin && typeof plugin.isPathAllowed === "function" && !plugin.isPathAllowed(viewPath)) {
+            this.hasAnyPills = false;
+            return builder.finish();
+          }
           // Only render unified widget pills in Live Preview; keep Source Mode raw & clean
           if (editorLivePreviewField) {
             try {
@@ -9615,12 +13731,22 @@ function createAvakTimestampEditorExtension(plugin) {
 class AvakPlugin extends Plugin {
   async onload() {
     await this.loadSettings();
+    applyAvakHighlightColorToDom(this.settings?.playbackHighlightColor || "accent");
 
     this.apiSessionCount = 0;
     this.apiManagedContainers = new WeakSet();
     this.noteMediaMap = new Map();
+    this.manualNoteMediaMap = new Map();
+    this.historyFileMap = new Map();
+    this.mobileToolbarObserver = null;
+    this.mobileToolbarTimer = null;
+    this.mobileOverlayGuardObserver = null;
+    this.mobileOverlayGuardTimer = null;
+    this.fileProgressKbWatcher = null;
+    this.lastActiveEditorCursor = null;
     this.lastAudioSession = null;
     this.lastFocusedDomEl = null;
+    this._folderFilterVersion = 0;
 
     this.registerDomEvent(document, "focusin", (e) => {
       if (this.settings?.workEverywhere === false) return;
@@ -9637,7 +13763,10 @@ class AvakPlugin extends Plugin {
       }
       if (isEditableDomElement(el)) {
         this.lastFocusedDomEl = el;
+        const isNoteScopedField = Boolean(el.closest?.(".inline-title, .metadata-container"));
+        const folderOk = !isNoteScopedField || this.isActiveNoteAllowed();
         if (
+          folderOk &&
           this.settings?.autoShowMicOnFocus !== false &&
           this.apiSessionCount === 0 &&
           !this.inlineRecorder &&
@@ -9657,6 +13786,8 @@ class AvakPlugin extends Plugin {
     });
 
     this.sessionMediaMap = new Map();
+    this.timingStore = new AvakWordTimingStore(this.app, this);
+    this.playbackHighlighter = new AvakPlaybackHighlighter(this.app, this);
     this.miniPlayer = new AvakMiniPlayer(this.app, this);
     this.modelManager = new ModelManager();
     this.engine = new TinyAsrEngine();
@@ -9681,6 +13812,7 @@ class AvakPlugin extends Plugin {
 
     // Render clean [01:20] timestamps cleanly with LTR isolation & click-to-play in Reading View
     this.registerMarkdownPostProcessor((el, ctx) => {
+      if (ctx?.sourcePath && !this.isPathAllowed(ctx.sourcePath)) return;
       const links = el.querySelectorAll('a[href^="obsidian://avak-play"]');
       links.forEach((a) => {
         a.classList.add("vt-ts-link");
@@ -9747,19 +13879,137 @@ class AvakPlugin extends Plugin {
     if (livePartialExt && livePartialExt.field) {
       this.registerEditorExtension(livePartialExt.field);
     }
+    // Zero-reflow Telegram-style audio-synced word/sentence highlight decoration
+    const syncHlExt = getAvakSyncHighlightExtension();
+    if (syncHlExt && syncHlExt.field) {
+      this.registerEditorExtension(syncHlExt.field);
+    }
 
-    // Delegated click handler for clean [01:20] timestamps in Reading View
+    // Keep word timing cache aligned when notes are renamed or deleted
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        if (file?.path && oldPath) {
+          this.timingStore?.renameNote?.(oldPath, file.path).catch(() => {});
+          this.playbackHighlighter?.invalidateNote?.(oldPath);
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => {
+        if (file?.path) {
+          this.timingStore?.deleteNote?.(file.path).catch(() => {});
+          this.playbackHighlighter?.invalidateNote?.(file.path);
+        }
+      })
+    );
+
+    // Track latest active editor cursor so mobile MiniPlayer stamp button always inserts at exact spot
+    const trackEditorCursor = (ev) => {
+      const t = ev?.target;
+      if (t && t.closest?.(".vt-mini-player, .vt-ts-pill, .vt-ts-link")) return;
+      const view = this.app?.workspace?.getActiveViewOfType?.(MarkdownView);
+      if (!view?.editor || !view?.file?.path) return;
+      const activeEl = document.activeElement;
+      const editorFocused = Boolean(activeEl && activeEl.closest?.(".cm-content"));
+      try {
+        const from = clampEditorPos(view.editor, view.editor.getCursor("from"));
+        const to = clampEditorPos(view.editor, view.editor.getCursor("to"));
+        // Never overwrite a real saved cursor with {0,0} when editor isn't focused
+        if (
+          !editorFocused &&
+          from.line === 0 &&
+          from.ch === 0 &&
+          this.lastActiveEditorCursor &&
+          this.lastActiveEditorCursor.filePath === view.file.path &&
+          (this.lastActiveEditorCursor.from.line > 0 || this.lastActiveEditorCursor.from.ch > 0)
+        ) {
+          return;
+        }
+        this.lastActiveEditorCursor = { filePath: view.file.path, from, to };
+      } catch (_) {}
+    };
+    this.registerDomEvent(document, "selectionchange", trackEditorCursor);
+    this.registerDomEvent(document, "keyup", trackEditorCursor);
+    this.registerDomEvent(document, "mouseup", trackEditorCursor);
+    this.registerDomEvent(document, "touchend", trackEditorCursor);
+
+    // Delegated touch & click handler for clean [01:20] timestamps in Reading View (zero scroll jump on mobile)
+    let rvPillTouchStart = null;
+    let rvPillLastTouchAt = 0;
+
+    this.registerDomEvent(document, "touchstart", (e) => {
+      const pill = e.target?.closest?.(".vt-ts-pill:not(.vt-ts-widget)");
+      if (!pill) {
+        rvPillTouchStart = null;
+        return;
+      }
+      const t = e.touches?.[0];
+      rvPillTouchStart = t ? { pill, x: t.clientX, y: t.clientY } : null;
+    }, { passive: true });
+
+    this.registerDomEvent(document, "touchmove", (e) => {
+      if (!rvPillTouchStart) return;
+      const t = e.touches?.[0];
+      if (!t) return;
+      const dx = t.clientX - rvPillTouchStart.x;
+      const dy = t.clientY - rvPillTouchStart.y;
+      if (dx * dx + dy * dy > 144) rvPillTouchStart = null;
+    }, { passive: true });
+
+    this.registerDomEvent(document, "touchend", (e) => {
+      if (!rvPillTouchStart) return;
+      const { pill } = rvPillTouchStart;
+      rvPillTouchStart = null;
+      const sec = parseFloat(pill.dataset.avakSec || "");
+      if (!Number.isFinite(sec)) return;
+      rvPillLastTouchAt = Date.now();
+      e.preventDefault();
+      e.stopPropagation();
+      preserveScrollPositions(this.app, pill);
+      const notePath = pill.dataset.avakNote || this.app?.workspace?.getActiveFile?.()?.path || "";
+      this.playTimestampFromNote(sec, notePath);
+    });
+
     this.registerDomEvent(document, "click", (e) => {
       const pill = e.target?.closest?.(".vt-ts-pill:not(.vt-ts-widget)");
       if (!pill) return;
+      if (Date.now() - rvPillLastTouchAt < 450) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const sel = window.getSelection?.();
       if (sel && !sel.isCollapsed) return;
       const sec = parseFloat(pill.dataset.avakSec || "");
       if (!Number.isFinite(sec)) return;
       e.preventDefault();
       e.stopPropagation();
+      preserveScrollPositions(this.app, pill);
       const notePath = pill.dataset.avakNote || this.app?.workspace?.getActiveFile?.()?.path || "";
       this.playTimestampFromNote(sec, notePath);
+    });
+
+    // Legacy obsidian://avak-play links in Reading View — prevent mobile scroll jump
+    this.registerDomEvent(document, "click", (e) => {
+      const link = e.target?.closest?.('a.vt-ts-link[href^="obsidian://avak-play"]');
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      preserveScrollPositions(this.app, link);
+      try {
+        const href = link.getAttribute("href") || "";
+        const qIdx = href.indexOf("?");
+        const sp = new URLSearchParams(qIdx >= 0 ? href.slice(qIdx + 1) : "");
+        const sec = Math.max(0, parseFloat(sp.get("t") || "0") || 0);
+        this.miniPlayer?.openAndPlay({
+          file: sp.get("file") || "",
+          sid: sp.get("sid") || "",
+          time: sec,
+          title: sp.get("title") || "",
+          notePath: this.app?.workspace?.getActiveFile?.()?.path || "",
+          autoPlay: true,
+        });
+      } catch (_) {}
     });
 
     this.api = this.buildApi();
@@ -9780,12 +14030,41 @@ class AvakPlugin extends Plugin {
     this.addCommand({
       id: "open-voice-type-recorder",
       name: ui.command,
+      icon: "mic",
       callback: () => this.toggleOrOpenRecorder(),
     });
     this.addCommand({
       id: "transcribe-voice-type-audio-file",
       name: this.settings.uiLanguage === "fa" ? "تبدیل فایل صوتی / ویدیویی به متن" : "Transcribe audio / video file",
+      icon: "file-audio",
       callback: () => this.openFileTranscriber(),
+    });
+
+    this.addCommand({
+      id: "open-avak-review-player",
+      name: this.settings.uiLanguage === "fa"
+        ? "باز کردن پخش‌کننده مرور صوتی"
+        : "Open audio review player",
+      icon: "headphones",
+      callback: () => this.openAudioReviewPlayer(),
+    });
+
+    this.addCommand({
+      id: "stamp-avak-current-time",
+      name: this.settings.uiLanguage === "fa"
+        ? "درج زمان فعلی پخش‌کننده در متن"
+        : "Stamp current audio player time at cursor",
+      icon: "bookmark-plus",
+      callback: () => this.stampCurrentPlayerTime(),
+    });
+
+    this.addCommand({
+      id: "link-avak-audio-to-frontmatter",
+      name: this.settings.uiLanguage === "fa"
+        ? "اتصال / تغییر فایل صوتی یادداشت (فرانت‌متر)"
+        : "Attach / change note audio file (frontmatter)",
+      icon: "link",
+      callback: () => this.openAudioReviewPlayer({ openChooser: true }),
     });
 
     this.addCommand({
@@ -9793,6 +14072,7 @@ class AvakPlugin extends Plugin {
       name: this.settings.uiLanguage === "fa"
         ? "حذف همه برچسب‌های زمانی آواک از یادداشت فعال"
         : "Remove all Avak timestamps from active note",
+      icon: "eraser",
       callback: () => this.stripTimestampsInActiveNote(),
     });
 
@@ -9803,6 +14083,7 @@ class AvakPlugin extends Plugin {
         name: this.settings.uiLanguage === "fa"
           ? `تنظیم برچسب‌های زمانی آواک (${signLabel} ثانیه)`
           : `Shift Avak timestamps (${signLabel}s)`,
+        icon: "clock",
         callback: () => this.shiftTimestampsInActiveNote(delta),
       });
     }
@@ -9810,17 +14091,70 @@ class AvakPlugin extends Plugin {
     this.addCommand({
       id: "show-avak-whats-new",
       name: this.settings.uiLanguage === "fa" ? "مشاهده تازه‌ها و آپدیت‌های Avak" : "Show Avak What's New & Updates",
+      icon: "sparkles",
       callback: () => this.openWhatsNewModal({ isAutoPopup: false }),
     });
 
-    // Quick right-click options in editor whenever the note contains Avak timestamps
+    // Update folder-filtered UI whenever user switches active note
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.refreshFolderFilterState();
+      })
+    );
+
+    // Note three-dot menu (file-menu): open review player & attach/change audio link in frontmatter
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (!file || file.extension !== "md") return;
+        if (!this.isPathAllowed(file.path)) return;
+        const fa = this.settings.uiLanguage === "fa";
+        menu.addItem((item) => {
+          item
+            .setTitle(fa ? "Avak: باز کردن پخش‌کننده مرور صوتی" : "Avak: Open audio review player")
+            .setIcon("headphones")
+            .onClick(() => this.openAudioReviewPlayer({ notePath: file.path }));
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle(fa ? "Avak: اتصال / تغییر فایل صوتی (فرانت‌متر)" : "Avak: Attach / change audio file (frontmatter)")
+            .setIcon("link")
+            .onClick(() => this.openAudioReviewPlayer({ notePath: file.path, openChooser: true }));
+        });
+      })
+    );
+
+    // Quick right-click options in editor
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor) => {
         if (!editor) return;
+        const activeNotePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+        if (activeNotePath && !this.isPathAllowed(activeNotePath)) return;
+        const fa = this.settings.uiLanguage === "fa";
+
+        if (this.miniPlayer?.isOpen && this.miniPlayer?.hasLoadedMedia?.()) {
+          menu.addItem((item) => {
+            item
+              .setTitle(fa ? "Avak: درج زمان فعلی پخش‌کننده" : "Avak: Stamp current player time")
+              .setIcon("bookmark-plus")
+              .onClick(() => this.stampCurrentPlayerTime(editor));
+          });
+        }
+        menu.addItem((item) => {
+          item
+            .setTitle(fa ? "Avak: باز کردن پخش‌کننده مرور صوتی" : "Avak: Open audio review player")
+            .setIcon("headphones")
+            .onClick(() => this.openAudioReviewPlayer());
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle(fa ? "Avak: اتصال / تغییر فایل صوتی (فرانت‌متر)" : "Avak: Attach / change audio file (frontmatter)")
+            .setIcon("link")
+            .onClick(() => this.openAudioReviewPlayer({ openChooser: true }));
+        });
+
         const selected = editor.getSelection?.() || "";
         const sourceText = selected || editor.getValue?.() || "";
         if (!hasAvakTimestamps(sourceText)) return;
-        const fa = this.settings.uiLanguage === "fa";
         for (const delta of [-5, -1, 1, 5]) {
           const sign = delta > 0 ? `+${delta}` : `${delta}`;
           menu.addItem((item) => {
@@ -9851,7 +14185,260 @@ class AvakPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(() => {
       this.checkAndShowWhatsNewOnUpdate();
+      this.setupMobileToolbarIntegration();
+      this.setupMobileOverlayVisibilityGuard();
     });
+  }
+
+
+  setupMobileOverlayVisibilityGuard() {
+    if (!isMobilePlatform()) return;
+
+    const scheduleCheck = (delay = 35) => {
+      if (this.mobileOverlayGuardTimer !== null) {
+        window.clearTimeout(this.mobileOverlayGuardTimer);
+      }
+      this.mobileOverlayGuardTimer = window.setTimeout(() => {
+        this.mobileOverlayGuardTimer = null;
+        this.syncMobileOverlayVisibility();
+      }, delay);
+    };
+
+    const syncNow = () => {
+      this.syncMobileOverlayVisibility();
+      scheduleCheck(180);
+    };
+
+    this.registerEvent(this.app.workspace.on("layout-change", syncNow));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", syncNow));
+    this.registerEvent(this.app.workspace.on("resize", () => scheduleCheck(50)));
+    this.registerDomEvent(document, "click", () => scheduleCheck(40), true);
+    this.registerDomEvent(document, "touchend", () => scheduleCheck(80), true);
+    this.registerDomEvent(document, "transitionend", (e) => {
+      const t = e?.target;
+      if (t && t.closest?.(".workspace-drawer, .workspace-drawer-backdrop, .modal-container")) {
+        scheduleCheck(20);
+      }
+    }, true);
+
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      this.mobileOverlayGuardObserver = new MutationObserver(() => {
+        scheduleCheck(30);
+      });
+      // Watch direct children of body (Settings modal, Command Palette, Prompts, Tab Switcher, Menus)
+      this.mobileOverlayGuardObserver.observe(document.body, {
+        childList: true,
+        subtree: false,
+        attributes: true,
+        attributeFilter: ["class"],
+      });
+      // Also watch mobile sidebar drawers & backdrops for open/close class/style changes
+      const drawers = document.querySelectorAll(".workspace-drawer, .workspace-drawer-backdrop");
+      drawers.forEach((el) => {
+        try {
+          this.mobileOverlayGuardObserver.observe(el, {
+            attributes: true,
+            attributeFilter: ["class", "style"],
+          });
+        } catch (_) {}
+      });
+    }
+
+    this.syncMobileOverlayVisibility();
+  }
+
+  shouldHideMobileOverlays() {
+    if (!isMobilePlatform()) return false;
+
+    const isVisibleEl = (el) => {
+      if (!el || !el.isConnected) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) <= 0.02) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 12 && r.height > 12;
+    };
+
+    try {
+      // 1) Any modal (Settings, Community Plugins, File Modal, Confirm, What's New), Command Palette, Quick Switcher, Tab Switcher, or Menu
+      const blockers = document.querySelectorAll(
+        ".modal-container, .prompt, .mobile-tab-switcher, .workspace-tab-switcher, .menu"
+      );
+      for (const el of blockers) {
+        if (isVisibleEl(el)) return true;
+      }
+
+      // 2) Mobile Left or Right Sidebar Drawer open (via Obsidian API)
+      const leftSplit = this.app?.workspace?.leftSplit;
+      const rightSplit = this.app?.workspace?.rightSplit;
+      if ((leftSplit && leftSplit.collapsed === false) || (rightSplit && rightSplit.collapsed === false)) {
+        return true;
+      }
+
+      // 3) Mobile Sidebar Drawer / Backdrop open (via DOM fallback during swipe/animation)
+      const backdrops = document.querySelectorAll(".workspace-drawer-backdrop");
+      for (const bd of backdrops) {
+        if (isVisibleEl(bd)) return true;
+      }
+      const drawers = document.querySelectorAll(".workspace-drawer");
+      for (const dr of drawers) {
+        if (dr.classList.contains("is-collapsed")) continue;
+        if (!isVisibleEl(dr)) continue;
+        const r = dr.getBoundingClientRect();
+        if (r.right > 8 && r.left < (window.innerWidth || 400) - 8) return true;
+      }
+
+      // 4) Non-markdown active view (e.g., Graph view, Empty tab, Canvas, etc.)
+      const activeLeaf = this.app?.workspace?.getMostRecentLeaf?.() || this.app?.workspace?.activeLeaf;
+      const viewType = activeLeaf?.view?.getViewType?.() || "";
+      if (viewType && viewType !== "markdown") return true;
+    } catch (_) {}
+
+    return false;
+  }
+
+  syncMobileOverlayVisibility() {
+    if (!isMobilePlatform() || !document.body) return;
+    const hide = this.shouldHideMobileOverlays();
+    document.body.classList.toggle("avak-mobile-overlays-hidden", hide);
+  }
+
+  setupMobileToolbarIntegration() {
+    if (!isMobilePlatform()) return;
+    this.syncMobileToolbarButton();
+    const schedule = () => {
+      if (this.mobileToolbarTimer !== null) window.clearTimeout(this.mobileToolbarTimer);
+      this.mobileToolbarTimer = window.setTimeout(() => {
+        this.mobileToolbarTimer = null;
+        this.syncMobileToolbarButton();
+      }, 120);
+    };
+    this.registerEvent(this.app.workspace.on("layout-change", schedule));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", schedule));
+    this.registerEvent(this.app.workspace.on("resize", schedule));
+    this.registerDomEvent(document, "focusin", schedule);
+    if (typeof MutationObserver !== "undefined" && document.body) {
+      this.mobileToolbarObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.addedNodes && m.addedNodes.length > 0) {
+            schedule();
+            return;
+          }
+        }
+      });
+      this.mobileToolbarObserver.observe(document.body, { childList: true, subtree: false });
+    }
+  }
+
+  removeMobileToolbarButtons() {
+    try {
+      document.querySelectorAll(".vt-mobile-toolbar-btn").forEach((el) => el.remove());
+    } catch (_) {}
+  }
+
+  updateMobileToolbarRecordingVisual(isRecording) {
+    try {
+      document.querySelectorAll(".vt-mobile-toolbar-btn").forEach((el) => {
+        el.classList.toggle("is-recording", Boolean(isRecording));
+        const iconHost = el.querySelector(".clickable-icon") || el;
+        iconHost.empty();
+        setIcon(iconHost, isRecording ? "square" : "mic");
+      });
+    } catch (_) {}
+  }
+
+  isPathAllowed(notePath = "") {
+    return isNotePathAllowedByFolderFilter(notePath, this.settings);
+  }
+
+  isActiveNoteAllowed() {
+    const activePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+    if (!activePath) return true;
+    return this.isPathAllowed(activePath);
+  }
+
+  guardFolderAllowed(notePath = "", notify = true) {
+    const targetPath = notePath || this.app?.workspace?.getActiveFile?.()?.path || "";
+    if (!targetPath || this.isPathAllowed(targetPath)) return true;
+    if (notify) {
+      const fa = (this.settings?.uiLanguage || "fa") === "fa";
+      const mode = this.settings?.folderFilterMode || "all";
+      avakNotice(
+        mode === "include"
+          ? (fa ? "آواک فقط برای پوشه‌های انتخاب‌شده فعال است (تنظیمات فیلتر پوشه‌ها)." : "Avak is restricted to specific folders (check Folder Filter settings).")
+          : (fa ? "این پوشه در لیست استثنای آواک قرار دارد (تنظیمات فیلتر پوشه‌ها)." : "This folder is excluded in Avak (check Folder Filter settings)."),
+        { type: "warning", duration: 3500 }
+      );
+    }
+    return false;
+  }
+
+  refreshFolderFilterState() {
+    this._folderFilterVersion = (this._folderFilterVersion || 0) + 1;
+    const allowed = this.isActiveNoteAllowed();
+
+    if (this.inlineRecorder && !this.inlineRecorder.isListening) {
+      if (!allowed) {
+        this.inlineRecorder.setSuppressed(true);
+      } else if (this.apiSessionCount === 0 && !this.isElementInApiManagedContext(document.activeElement)) {
+        this.inlineRecorder.setSuppressed(false);
+      }
+    }
+
+    if (isMobilePlatform()) {
+      this.syncMobileToolbarButton();
+    }
+
+    // Trigger lightweight decoration refresh on open Markdown editors
+    try {
+      const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
+      for (const leaf of leaves) {
+        const cm = leaf?.view?.editor?.cm;
+        if (cm && typeof cm.dispatch === "function") {
+          cm.dispatch({});
+        }
+      }
+    } catch (_) {}
+  }
+
+  syncMobileToolbarButton() {
+    if (!isMobilePlatform()) return;
+    if (this.settings?.showInMobileToolbar === false || !this.isActiveNoteAllowed()) {
+      this.removeMobileToolbarButtons();
+      return;
+    }
+    const list =
+      document.querySelector(".mobile-toolbar .mobile-toolbar-options-list") ||
+      document.querySelector(".mobile-toolbar-options-list") ||
+      document.querySelector(".mobile-toolbar .mobile-toolbar-options-container");
+    if (!list) return;
+    if (list.querySelector(".vt-mobile-toolbar-btn")) {
+      this.updateMobileToolbarRecordingVisual(Boolean(this.inlineRecorder?.isListening || this.recognition?.isRecording));
+      return;
+    }
+
+    const fa = (this.settings?.uiLanguage || "fa") === "fa";
+    const wrapper = document.createElement("div");
+    wrapper.className = "mobile-toolbar-option vt-mobile-toolbar-btn";
+    wrapper.setAttribute("aria-label", fa ? "آواک — تایپ صوتی" : "Avak — Voice typing");
+
+    const iconBtn = document.createElement("div");
+    iconBtn.className = "clickable-icon mobile-toolbar-option-icon";
+    setIcon(iconBtn, (this.inlineRecorder?.isListening || this.recognition?.isRecording) ? "square" : "mic");
+
+    wrapper.appendChild(iconBtn);
+    wrapper.addEventListener("mousedown", (e) => e.preventDefault());
+    wrapper.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.toggleOrOpenRecorder();
+    });
+
+    if (list.firstChild) {
+      list.insertBefore(wrapper, list.firstChild);
+    } else {
+      list.appendChild(wrapper);
+    }
+    this.updateMobileToolbarRecordingVisual(Boolean(this.inlineRecorder?.isListening || this.recognition?.isRecording));
   }
 
   async checkAndShowWhatsNewOnUpdate() {
@@ -9920,7 +14507,7 @@ class AvakPlugin extends Plugin {
     }
   }
 
-  rememberAudioSession(file, selectedRange = undefined, includeTimestamps = undefined) {
+  rememberAudioSession(file, selectedRange = undefined, includeTimestamps = undefined, addAudioToFrontmatter = undefined, copyFileToVault = undefined) {
     if (!file) return this.lastAudioSession;
     const sameFile =
       this.lastAudioSession &&
@@ -9937,6 +14524,12 @@ class AvakPlugin extends Plugin {
       if (typeof includeTimestamps === "boolean") {
         this.lastAudioSession.includeTimestamps = includeTimestamps;
       }
+      if (typeof addAudioToFrontmatter === "boolean") {
+        this.lastAudioSession.addAudioToFrontmatter = addAudioToFrontmatter;
+      }
+      if (typeof copyFileToVault === "boolean") {
+        this.lastAudioSession.copyFileToVault = copyFileToVault;
+      }
       return this.lastAudioSession;
     }
 
@@ -9948,27 +14541,152 @@ class AvakPlugin extends Plugin {
       includeTimestamps: typeof includeTimestamps === "boolean"
         ? includeTimestamps
         : (this.settings?.timestampMode || "auto") !== "off",
+      addAudioToFrontmatter: typeof addAudioToFrontmatter === "boolean"
+        ? addAudioToFrontmatter
+        : (this.settings?.addAudioPathToFrontmatter !== false),
+      copyFileToVault: typeof copyFileToVault === "boolean"
+        ? copyFileToVault
+        : Boolean(this.settings?.copyAudioToVaultByDefault),
     };
     return this.lastAudioSession;
   }
 
+  recordFileHistory(file, extra = {}) {
+    if (!file) return null;
+    if (!Array.isArray(this.settings.fileHistory)) {
+      this.settings.fileHistory = [];
+    }
+    const info = resolveAudioPathInfo(this.app, file, extra.vaultPath || "");
+    const vaultPath = info.vaultPath || "";
+    const localPath = extra.localPath || info.localPath || "";
+    const name = file.name || vaultPath.split("/").pop() || localPath.split(/[\\/]/).pop() || "audio";
+    const size = Number(file.size) || 0;
+
+    const list = this.settings.fileHistory;
+    const existingIdx = list.findIndex((item) =>
+      (vaultPath && item.vaultPath === vaultPath) ||
+      (localPath && item.localPath === localPath) ||
+      (item.name === name && (!size || !item.size || item.size === size))
+    );
+
+    const prev = existingIdx >= 0 ? list[existingIdx] : null;
+    const id = prev?.id || `fh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const entry = {
+      id,
+      name,
+      vaultPath: vaultPath || prev?.vaultPath || "",
+      localPath: localPath || prev?.localPath || "",
+      size: size || prev?.size || 0,
+      duration: Number(extra.duration) > 0 ? Math.floor(extra.duration) : (prev?.duration || 0),
+      lastRange: extra.lastRange !== undefined ? extra.lastRange : (prev?.lastRange || null),
+      notePath: extra.notePath || prev?.notePath || "",
+      lastUsedAt: Date.now(),
+    };
+
+    if (existingIdx >= 0) list.splice(existingIdx, 1);
+    list.unshift(entry);
+    if (list.length > 30) list.length = 30;
+
+    this.historyFileMap.set(id, file);
+    if (this.historyFileMap.size > 15) {
+      const oldest = this.historyFileMap.keys().next().value;
+      this.historyFileMap.delete(oldest);
+    }
+
+    this.saveData(this.settings).catch(() => {});
+    return entry;
+  }
+
+  async loadFileFromHistoryEntry(entry) {
+    if (!entry) return null;
+    // 1) Instant in-memory File object from current session
+    if (entry.id && this.historyFileMap.has(entry.id)) {
+      return this.historyFileMap.get(entry.id);
+    }
+    // 2) Vault file (works across restarts on both Desktop and Mobile)
+    let vaultTFile = entry.vaultPath ? this.app?.vault?.getAbstractFileByPath?.(normalizePath(entry.vaultPath)) : null;
+    if (!vaultTFile && entry.name && this.app?.vault?.getFiles) {
+      const lower = entry.name.toLowerCase();
+      const matches = this.app.vault.getFiles().filter((f) => (f.name || "").toLowerCase() === lower);
+      if (matches.length === 1) vaultTFile = matches[0];
+      else if (matches.length > 1 && entry.size) vaultTFile = matches.find((f) => f.stat?.size === entry.size) || matches[0];
+    }
+    if (vaultTFile && typeof this.app.vault.readBinary === "function") {
+      try {
+        const buf = await this.app.vault.readBinary(vaultTFile);
+        const f = new File([buf], vaultTFile.name, {
+          type: guessMediaMimeType(vaultTFile.name),
+          lastModified: vaultTFile.stat?.mtime || Date.now(),
+        });
+        f._avakVaultPath = vaultTFile.path;
+        if (entry.id) this.historyFileMap.set(entry.id, f);
+        return f;
+      } catch (_) {}
+    }
+    // 3) Desktop local OS path via Node fs
+    if (entry.localPath) {
+      const buf = loadDesktopFileBuffer(entry.localPath);
+      if (buf) {
+        const baseName = entry.name || entry.localPath.split(/[\\/]/).pop() || "audio";
+        const f = new File([buf], baseName, { type: guessMediaMimeType(baseName) });
+        f._avakLocalPath = entry.localPath;
+        if (entry.id) this.historyFileMap.set(entry.id, f);
+        return f;
+      }
+    }
+    return null;
+  }
+
+  async removeFileHistoryItem(id) {
+    if (!Array.isArray(this.settings.fileHistory)) return;
+    this.settings.fileHistory = this.settings.fileHistory.filter((item) => item.id !== id);
+    this.historyFileMap.delete(id);
+    await this.saveData(this.settings);
+  }
+
+  async clearFileHistory() {
+    this.settings.fileHistory = [];
+    this.historyFileMap.clear();
+    await this.saveData(this.settings);
+  }
+
+  setManualAudioForNote(notePath, meta = {}) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    if (!cleanPath) return;
+    this.manualNoteMediaMap.set(cleanPath, {
+      vaultPath: meta.vaultPath || "",
+      localPath: meta.localPath || "",
+      sessionId: meta.sessionId || "",
+      title: meta.title || "",
+    });
+    this.bindAudioToNote(cleanPath, meta);
+  }
+
+  async saveWordTimingsForNote(notePath, tuples, options = {}) {
+    if (!notePath || !Array.isArray(tuples) || !tuples.length || !this.timingStore) return;
+    await this.timingStore.saveForNote(notePath, tuples, options);
+    this.playbackHighlighter?.invalidateNote?.(notePath);
+  }
+
   bindAudioToNote(notePath, meta = {}) {
-    const cleanPath = normalizePath(notePath || "");
+    const cleanPath = safeNormalizePath(notePath || "");
     if (!cleanPath) return;
     const entry = {
       vaultPath: meta.vaultPath || "",
+      localPath: meta.localPath || "",
       sessionId: meta.sessionId || "",
       title: meta.title || "",
     };
-    if (!entry.vaultPath && !entry.sessionId) return;
+    if (!entry.vaultPath && !entry.localPath && !entry.sessionId) return;
     this.noteMediaMap.set(cleanPath, entry);
 
-    if (entry.vaultPath) {
+    if (entry.vaultPath || entry.localPath) {
       if (!this.settings.noteAudioBindings || typeof this.settings.noteAudioBindings !== "object") {
         this.settings.noteAudioBindings = {};
       }
       this.settings.noteAudioBindings[cleanPath] = {
         vaultPath: entry.vaultPath,
+        localPath: entry.localPath,
         title: entry.title || "",
       };
       const keys = Object.keys(this.settings.noteAudioBindings);
@@ -9981,8 +14699,68 @@ class AvakPlugin extends Plugin {
     }
   }
 
+  resolveFrontmatterAudioForNote(notePath) {
+    const rawTarget = readAudioPathFromNoteFrontmatter(
+      this.app,
+      notePath,
+      this.settings?.frontmatterAudioKey || "audio"
+    );
+    if (!rawTarget) return null;
+
+    // 1) Resolve as Obsidian wikilink / vault path
+    if (this.app?.metadataCache?.getFirstLinkpathDest) {
+      const linked = this.app.metadataCache.getFirstLinkpathDest(rawTarget, notePath);
+      if (linked) {
+        return { vaultPath: linked.path, title: linked.name, fromFrontmatter: true };
+      }
+    }
+    const cleanRawVault = safeNormalizePath(rawTarget);
+    const directVault = cleanRawVault ? this.app?.vault?.getAbstractFileByPath?.(cleanRawVault) : null;
+    if (directVault) {
+      return { vaultPath: directVault.path, title: directVault.name, fromFrontmatter: true };
+    }
+
+    // 2) Match by filename inside Vault
+    const targetBase = rawTarget.split(/[\\/]/).pop() || rawTarget;
+    if (targetBase && this.app?.vault?.getFiles) {
+      const lower = targetBase.toLowerCase();
+      const found = this.app.vault.getFiles().find((f) => (f.name || "").toLowerCase() === lower);
+      if (found) {
+        return { vaultPath: found.path, title: found.name, fromFrontmatter: true };
+      }
+    }
+
+    // 3) Desktop absolute OS path
+    if (!isMobilePlatform() && (/^\//.test(rawTarget) || /^[A-Za-z]:[\\/]/.test(rawTarget))) {
+      return { localPath: rawTarget, title: targetBase, fromFrontmatter: true };
+    }
+
+    // 4) Match in current session media cache
+    for (const [sid, val] of this.sessionMediaMap.entries()) {
+      if ((val?.name || "").toLowerCase() === targetBase.toLowerCase()) {
+        return { sessionId: sid, title: val.name, fromFrontmatter: true };
+      }
+    }
+
+    // 5) Return title hint so missing-file prompt shows the exact frontmatter file name
+    return { vaultPath: rawTarget, title: targetBase, fromFrontmatter: true };
+  }
+
   resolveMediaForNote(notePath = "") {
-    const cleanPath = normalizePath(notePath || "");
+    const cleanPath = safeNormalizePath(notePath || "");
+
+    // 1) Explicit manual override chosen by user inside the mini-player for this note
+    if (cleanPath && this.manualNoteMediaMap.has(cleanPath)) {
+      return this.manualNoteMediaMap.get(cleanPath);
+    }
+
+    // 2) Default: read audio file path from note frontmatter (when enabled in settings)
+    if (cleanPath && this.settings?.readAudioFromFrontmatter !== false) {
+      const fmMedia = this.resolveFrontmatterAudioForNote(cleanPath);
+      if (fmMedia) return fmMedia;
+    }
+
+    // 3) Fallbacks: in-memory note binding, persisted binding, or recent session media
     if (cleanPath && this.noteMediaMap.has(cleanPath)) {
       return this.noteMediaMap.get(cleanPath);
     }
@@ -10008,13 +14786,99 @@ class AvakPlugin extends Plugin {
   }
 
   playTimestampFromNote(seconds, notePath = "") {
+    if (notePath && !this.guardFolderAllowed(notePath, true)) return;
+    preserveScrollPositions(this.app);
     const media = this.resolveMediaForNote(notePath);
     this.miniPlayer?.openAndPlay({
       file: media?.vaultPath || "",
+      localPath: media?.localPath || "",
       sid: media?.sessionId || "",
       time: Math.max(0, Number(seconds) || 0),
       title: media?.title || "",
+      notePath,
+      fromFrontmatter: Boolean(media?.fromFrontmatter),
+      autoPlay: true,
     });
+  }
+
+  openAudioReviewPlayer(options = {}) {
+    const notePath = options.notePath || this.app?.workspace?.getActiveFile?.()?.path || "";
+    if (notePath && !this.guardFolderAllowed(notePath, true)) return;
+    preserveScrollPositions(this.app);
+    const media = this.resolveMediaForNote(notePath);
+    this.miniPlayer?.openAndPlay({
+      file: media?.vaultPath || "",
+      localPath: media?.localPath || "",
+      sid: media?.sessionId || "",
+      time: Math.max(0, Number(options.time) || 0),
+      title: media?.title || "",
+      notePath,
+      fromFrontmatter: Boolean(media?.fromFrontmatter),
+      autoPlay: Boolean(options.autoPlay),
+      openChooser: Boolean(options.openChooser) || !media,
+      reviewMode: true,
+    });
+  }
+
+  insertTimestampAtCursor(seconds, explicitEditor = null) {
+    const fa = (this.settings?.uiLanguage || "fa") === "fa";
+    const view = resolveActiveMarkdownView(this.app);
+    const editor = explicitEditor || view?.editor || null;
+    if (!editor) {
+      avakNotice(fa ? "ابتدا وارد یک یادداشت قابل ویرایش شوید." : "Open an editable note first.", { type: "warning" });
+      return false;
+    }
+
+    const activePath = view?.file?.path || "";
+    let fromPos = clampEditorPos(editor, editor.getCursor("from"));
+    let toPos = clampEditorPos(editor, editor.getCursor("to"));
+    if (
+      !explicitEditor &&
+      fromPos.line === 0 &&
+      fromPos.ch === 0 &&
+      this.lastActiveEditorCursor &&
+      this.lastActiveEditorCursor.filePath === activePath &&
+      (this.lastActiveEditorCursor.from.line > 0 || this.lastActiveEditorCursor.from.ch > 0)
+    ) {
+      fromPos = clampEditorPos(editor, this.lastActiveEditorCursor.from);
+      toPos = clampEditorPos(editor, this.lastActiveEditorCursor.to);
+    }
+
+    const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, fromPos, toPos);
+    const tsTag = buildTimestampMarkdown(seconds);
+    const samePos = from.line === to.line && from.ch === to.ch;
+
+    let prefix = forceLeadingNewline ? "\n" : "";
+    let suffix = "";
+    if (samePos && !forceLeadingNewline) {
+      const line = editor.getLine(from.line) || "";
+      const prev = from.ch > 0 ? line.charAt(from.ch - 1) : "";
+      const next = line.charAt(from.ch) || "";
+      if (prev && !/\s/.test(prev) && !/[([{«“‘]/.test(prev)) prefix = " ";
+      if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
+      else if (!next) suffix = " ";
+    }
+
+    const scrollGuard = preserveScrollPositions(this.app);
+    const insertion = `${prefix}${tsTag}${suffix}`;
+    const nextCur = safeAtomicReplaceAndCursor(editor, insertion, from, to, false, false);
+    scrollGuard.restore();
+    if (!nextCur) return false;
+    if (activePath) {
+      this.lastActiveEditorCursor = { filePath: activePath, from: nextCur, to: nextCur };
+    }
+    avakNotice(fa ? `زمان ${tsTag} درج شد` : `Stamped ${tsTag}`, { type: "success", duration: 1600 });
+    return true;
+  }
+
+  stampCurrentPlayerTime(explicitEditor = null) {
+    const fa = (this.settings?.uiLanguage || "fa") === "fa";
+    if (!this.miniPlayer?.isOpen || !this.miniPlayer?.hasLoadedMedia?.()) {
+      avakNotice(fa ? "پخش‌کننده مرور صوتی باز نیست؛ ابتدا فایل صوتی را باز کنید." : "Audio review player is not active; opening it now.", { type: "warning" });
+      this.openAudioReviewPlayer();
+      return false;
+    }
+    return this.insertTimestampAtCursor(this.miniPlayer.getCurrentSeconds(), explicitEditor);
   }
 
   shiftTimestampsInActiveNote(deltaSec, explicitEditor = null) {
@@ -10050,13 +14914,34 @@ class AvakPlugin extends Plugin {
       return 0;
     }
 
+    const scrollGuard = preserveScrollPositions(this.app);
     const lastLine = Math.max(0, editor.lineCount() - 1);
     const lastCh = (editor.getLine(lastLine) || "").length;
     const savedCursor = clampEditorPos(editor, editor.getCursor());
-    editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
-    try {
-      editor.setCursor(clampEditorPos(editor, savedCursor));
-    } catch (_) {}
+    const cm = editor.cm;
+    if (cm && cm.state && cm.state.doc && typeof cm.dispatch === "function") {
+      try {
+        const oldOffset = editorPosToOffset(cm, savedCursor);
+        const safeAnchor = Math.max(0, Math.min(text.length, oldOffset));
+        cm.dispatch({
+          changes: { from: 0, to: cm.state.doc.length, insert: text },
+          selection: { anchor: safeAnchor },
+          scrollIntoView: false,
+        });
+      } catch (_) {
+        editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
+      }
+    } else {
+      editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
+      try { editor.setCursor(clampEditorPos(editor, savedCursor)); } catch (_) {}
+    }
+    scrollGuard.restore();
+    const activeNotePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+    if (activeNotePath && this.timingStore) {
+      this.timingStore.shiftForNote(activeNotePath, deltaSec).then(() => {
+        this.playbackHighlighter?.invalidateNote?.(activeNotePath);
+      }).catch(() => {});
+    }
     avakNotice(
       fa
         ? `${updated} زمان در یادداشت ${signLabel} ثانیه جابجا شد.`
@@ -10121,13 +15006,28 @@ class AvakPlugin extends Plugin {
       return 0;
     }
 
+    const scrollGuard = preserveScrollPositions(this.app);
     const lastLine = Math.max(0, editor.lineCount() - 1);
     const lastCh = (editor.getLine(lastLine) || "").length;
     const savedCursor = clampEditorPos(editor, editor.getCursor());
-    editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
-    try {
-      editor.setCursor(clampEditorPos(editor, savedCursor));
-    } catch (_) {}
+    const cm = editor.cm;
+    if (cm && cm.state && cm.state.doc && typeof cm.dispatch === "function") {
+      try {
+        const oldOffset = editorPosToOffset(cm, savedCursor);
+        const safeAnchor = Math.max(0, Math.min(text.length, oldOffset));
+        cm.dispatch({
+          changes: { from: 0, to: cm.state.doc.length, insert: text },
+          selection: { anchor: safeAnchor },
+          scrollIntoView: false,
+        });
+      } catch (_) {
+        editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
+      }
+    } else {
+      editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
+      try { editor.setCursor(clampEditorPos(editor, savedCursor)); } catch (_) {}
+    }
+    scrollGuard.restore();
     avakNotice(
       fa ? `${removed} برچسب زمانی از یادداشت حذف شد.` : `Removed ${removed} timestamp(s) from note.`,
       { type: "success" }
@@ -10480,8 +15380,10 @@ class AvakPlugin extends Plugin {
         isElementApiManaged: (el) => this.isElementInApiManagedContext(el),
         isApiBusy: () => this.apiSessionCount > 0,
         onBeforeStart: () => this.confirmStopActiveTask("live"),
+        onRecordingStateChange: (listening) => this.updateMobileToolbarRecordingVisual(listening),
         onDismiss: () => {
           this.inlineRecorder = null;
+          this.updateMobileToolbarRecordingVisual(false);
         },
       }
     );
@@ -10495,6 +15397,9 @@ class AvakPlugin extends Plugin {
       workEverywhere,
       fallbackDomEl: this.lastFocusedDomEl,
     });
+    if (target?.type === "editor" && target.filePath && !this.guardFolderAllowed(target.filePath, true)) {
+      return;
+    }
 
     // اگر ضبط زنده در جای دیگری فعال است، از کاربر بپرس که آیا قبلی را متوقف کند یا نه
     if (this.inlineRecorder?.isListening) {
@@ -10527,8 +15432,10 @@ class AvakPlugin extends Plugin {
         isElementApiManaged: (el) => this.isElementInApiManagedContext(el),
         isApiBusy: () => this.apiSessionCount > 0,
         onBeforeStart: () => this.confirmStopActiveTask("live"),
+        onRecordingStateChange: (listening) => this.updateMobileToolbarRecordingVisual(listening),
         onDismiss: () => {
           this.inlineRecorder = null;
+          this.updateMobileToolbarRecordingVisual(false);
         },
       }
     );
@@ -10540,6 +15447,10 @@ class AvakPlugin extends Plugin {
 
   async openFileTranscriber() {
     this.syncRecognitionConfig();
+    const activeNotePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+    if (activeNotePath && !this.guardFolderAllowed(activeNotePath, true)) {
+      return;
+    }
     if (this.getActiveTaskKind() || this.coordinator?.readRemoteLock()) {
       const ok = await this.confirmStopActiveTask("file");
       if (!ok) return;
@@ -10566,10 +15477,15 @@ class AvakPlugin extends Plugin {
   }
 
   removeFileProgressBar() {
+    if (this.fileProgressKbWatcher) {
+      this.fileProgressKbWatcher.dispose();
+      this.fileProgressKbWatcher = null;
+    }
     if (this.fileProgressBarEl) {
       this.fileProgressBarEl.remove();
       this.fileProgressBarEl = null;
     }
+    syncAvakFloatingStack();
   }
 
   async startBackgroundFileTranscription(file, language, range, target, extraOpts = {}) {
@@ -10649,6 +15565,14 @@ class AvakPlugin extends Plugin {
     bar.append(info, actionsWrap);
     document.body.appendChild(bar);
     this.fileProgressBarEl = bar;
+    if (isMobilePlatform()) {
+      this.fileProgressKbWatcher = attachMobileKeyboardWatcher(this.app, (bounds) => {
+        if (!this.fileProgressBarEl) return;
+        syncAvakFloatingStack(bounds);
+      });
+    } else {
+      syncAvakFloatingStack();
+    }
 
     let completedSavedPath = null;
     let finalTranscript = "";
@@ -10674,7 +15598,11 @@ class AvakPlugin extends Plugin {
     try {
       finalTranscript = await this.recognition.transcribeFile(file, language, range, {
         includeTimestamps: extraOpts?.includeTimestamps,
+        addAudioToFrontmatter: extraOpts?.addAudioToFrontmatter,
+        copyFileToVault: extraOpts?.copyFileToVault,
+        preloadedBuffer: extraOpts?.preloadedBuffer || null,
         targetNotePath: target?.filePath || this.app?.workspace?.getActiveFile?.()?.path || "",
+        targetRef: target,
         onStatus: (status) => {
           if (statusEl && !this.recognition.isFilePaused) statusEl.textContent = status;
         },
@@ -10813,12 +15741,37 @@ class AvakPlugin extends Plugin {
 
   async saveSettings() {
     this.syncRecognitionConfig();
+    applyAvakHighlightColorToDom(this.settings?.playbackHighlightColor || "accent");
     await this.saveData(this.settings);
   }
 
   async onunload() {
+    if (this.mobileToolbarTimer !== null) {
+      window.clearTimeout(this.mobileToolbarTimer);
+      this.mobileToolbarTimer = null;
+    }
+    if (this.mobileToolbarObserver) {
+      try { this.mobileToolbarObserver.disconnect(); } catch (_) {}
+      this.mobileToolbarObserver = null;
+    }
+    if (this.mobileOverlayGuardTimer !== null) {
+      window.clearTimeout(this.mobileOverlayGuardTimer);
+      this.mobileOverlayGuardTimer = null;
+    }
+    if (this.mobileOverlayGuardObserver) {
+      try { this.mobileOverlayGuardObserver.disconnect(); } catch (_) {}
+      this.mobileOverlayGuardObserver = null;
+    }
+    try {
+      document.body?.classList?.remove("avak-mobile-overlays-hidden");
+      if (document.body?.dataset?.avakHlColor) delete document.body.dataset.avakHlColor;
+    } catch (_) {}
+    this.removeMobileToolbarButtons();
+    this.historyFileMap?.clear();
+    this.manualNoteMediaMap?.clear();
     this.coordinator?.dispose();
     this.inlineRecorder?.close();
+    this.playbackHighlighter?.clear?.();
     this.miniPlayer?.close();
     if (this.sessionMediaMap) {
       for (const entry of this.sessionMediaMap.values()) {
