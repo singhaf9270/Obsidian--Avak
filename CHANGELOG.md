@@ -1,5 +1,33 @@
-# Avak Changelog
-## [1.1.0] - 2026-12-09
+# Avak Plugin — Changelog
+
+## [1.1.9] - 1405/09/19
+
+### ⚡ Performance Improvements & Optimization
+- **Faster Live Speech-to-Text:** Optimized audio processing and speech recognition to reduce latency and display recognized words faster while speaking.
+- **Optimized Mobile Audio Processing:** Improved the performance of AudioWorklet, Worker, and WebAssembly to reduce processing overhead and provide smoother speech recognition on mobile devices.
+- **Optimized Text Updates:** Reduced unnecessary editor operations during text insertion and revision to prevent cursor jumping and UI slowdowns.
+- **Smarter Model Memory Management:** Improved speech recognition engine retention in mobile memory to reduce startup time when resuming recording.
+
+### 📱 Mobile UI Improvements
+- **Fixed Floating Microphone Position:** Improved floating microphone behavior to prevent unwanted movement while scrolling, typing, or navigating the cursor.
+- **Improved Keyboard Awareness:** Enhanced microphone and recording control positioning when the mobile keyboard opens or closes, making better use of the visible screen area.
+- **Improved Recording Controls:** Refined the mobile recording control bar and made recording actions more accessible while preventing controls from being hidden behind the keyboard.
+- **Improved Text Preview Positioning:** Fixed the positioning and behavior of the text preview and confirmation controls during typing.
+
+### 🔌 API & Third-Party Plugin Compatibility
+- **Improved Microphone Management During API Usage:** Prevented Avak's floating microphone from appearing unexpectedly inside other plugins that use the Avak API for recording or speech-to-text.
+- **More Accurate API Input Detection:** Improved detection of input fields connected through `attachToInput` and their integration with the recording workflow.
+- **Prevented UI Conflicts:** Refined floating microphone visibility and state management when using API methods such as `startRecording` and `dictate` from other plugins.
+
+### 🕒 Timestamp Improvements
+- **Fixed Timestamp Display in Persian and English:** Improved RTL and LTR text direction handling to prevent numbers and timestamp markers from appearing in the wrong order.
+- **Fixed Bracket and Timestamp Formatting:** Resolved formatting issues involving brackets and timestamp markers in Persian text.
+- **Consistent Timestamp Rendering:** Improved the appearance and readability of timestamps in mixed Persian and English content.
+
+### 🛠 Fixes & Stability
+- **Fixed Cursor Position Issues:** Improved synchronization between text insertion and cursor position changes during keyboard interactions.
+- **Improved Long Recording Stability:** Refined audio processing queue management and speech recognition engine state handling for more reliable recording sessions.
+- **Fixed UI Conflicts:** Resolved several unexpected UI behaviors when using Avak alongside other Obsidian plugins.## [1.1.0] - 2026-12-09
 
 ### ✨ New Features
 * **Video-to-text transcription support:** Added support for selecting and dragging-and-dropping video files (`MP4`, `MOV`, `M4V`, `WebM`, `MKV`) alongside audio files for offline speech-to-text transcription.
