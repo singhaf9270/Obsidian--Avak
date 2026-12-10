@@ -1,5 +1,37 @@
 # Avak Plugin — Changelog
+## [1.1.2] - 2026-12-10
 
+### ✨ New Features
+- **Live Audio-Synced Text Highlight (Telegram-style):** Real-time word-by-word or sentence-by-sentence highlighting in both Live Preview and Reading View without adding any markup to your note, featuring 7 theme-adaptive colors and quick mode/color toggle buttons inside the mini player.
+- **Standalone Audio Review Player:** Open the review player directly from the command palette, note three-dot menu, or editor context menu in any note (even notes without timestamps).
+- **Live Timestamp Stamp During Playback:** Added a "Stamp" button in the mini player header and a dedicated command (bindable to a hotkey) to insert `[MM:SS]` at the cursor during review without losing editor focus.
+- **Folder Filter (Exclude or Include Specific Folders):** Disable Avak in selected folders (`Exclude`) or restrict it to specific folders (`Include`), with full support for subfolders and Vault root notes (`/`).
+- **Avak Icon in Mobile Toolbar:** Adds Avak's mic button directly to Obsidian's mobile keyboard toolbar (with live recording indicator and a toggle in settings), plus icons for all commands for easy customization.
+
+### 🎧 Audio Management & Frontmatter
+- **Frontmatter Audio Linking & Auto-Read:** Automatically saves Vault audio links as `[[path/to/file]]` and external desktop files as clickable `file:///...` links in the `audio` property (customizable in settings) and reads them by default during playback.
+- **Copy External Audio to Vault (`Copy to Vault`):** Automatically copies external audio/video files into your Vault audio folder (`Avak/Audio`) without creating duplicates — ideal for desktop-to-mobile sync.
+- **File History & Vault Media Picker:** Keeps a history of up to 30 recent audio/video files alongside a searchable Vault media picker with clean file cards showing extension badges, size, duration, and source.
+- **Collapsible Compact Mini Player:** Collapse the floating mini player into a sleek single-line strip with a quick play/pause button.
+
+### ⚙️ Settings & UI Improvements
+- **Tabbed Settings Layout:** Reorganized all plugin settings into 5 clean tabs (`General`, `Audio & Review`, `Frontmatter`, `Engine & Models`, and `Folders & About`) with a full-width bar on desktop and smooth horizontal scrolling on mobile.
+- **Minimal Frontmatter Studio:** Side-by-side YAML template editor and live preview (stacked on mobile), segmented preset switcher, `{{audio}}` variable support (auto-omitted when no audio is attached), and an expandable "More" drawer for extra calendar variables.
+- **Smart Floating Stack Layout:** Automatically stacks the mini player, background file progress bar, and model download bar without overlapping on desktop and mobile.
+
+### ⚡ Performance & Mobile
+- **Restored Persian Dictation Accuracy on Mobile:** Re-enabled `noiseSuppression` on mobile while keeping low-latency capture (`echoCancellation: false`), and increased the Worker queue ceiling to `1.5s` to prevent dropping short syllables under CPU spikes.
+- **Full Mobile Keyboard Compatibility:** Automatically adapts the mini player, file progress bar, and transcription modals to the mobile keyboard height and toolbar.
+
+### 🛠 Bug Fixes & Stability
+- **Fixed Scroll Jump on Timestamp Tap:** Preserves note scroll position when tapping or clicking `[MM:SS]` markers on both mobile and desktop.
+- **Auto-Hide Mobile Floating Overlays in Settings:** Prevents the floating mic button, mini player, and progress bars from overlapping Settings, sidebars, and non-note views on mobile.
+- **Fixed Settings Scroll Reset:** Preserves scroll position when toggling conditional options (such as voice commands, frontmatter, or folder filters) across all settings tabs.
+- **Fixed Mobile Mic Positioning with Keyboard:** Corrected floating mic synchronization when `workEverywhere` is disabled.
+- **Fixed Invalid `/` Path in macOS Frontmatter:** Handled empty normalized paths properly and added `webUtils.getPathForFile` support for external files on newer Obsidian versions.
+- **Prevented Inserting Text Over Frontmatter:** Ensures text is always inserted after the closing YAML delimiter (`---`) rather than inside or above frontmatter.
+
+---
 ## [1.1.1] - 1405/09/19
 
 ### ⚡ Performance Improvements & Optimization
