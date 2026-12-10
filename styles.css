@@ -1658,68 +1658,51 @@
 .vt-file-quickbar.is-paused .vt-file-quickbar-fill {
   background: #f59e0b;
 }
-
-/* اعلان‌های زیبا و مدرن آواک (Corner Notices) */
-.notice.vt-notice-host {
-  padding: 0;
-  background: transparent;
+/* اعلان‌های ساده و تمیز آواک */
+.notice-container .notice.vt-notice-host,
+.notice-container .notice:has(.vt-notice) {
+  padding: 9px 13px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  color: var(--text-normal);
   box-shadow: none;
-  border: 0;
+  max-width: 320px;
 }
+
 .vt-notice {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--background-modifier-border);
-  border-inline-start-width: 3.5px;
-  background: var(--background-primary);
-  color: var(--text-normal);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  gap: 8px;
   font-size: var(--font-ui-small);
-  line-height: 1.55;
-  max-width: 340px;
+  line-height: 1.5;
 }
-.vt-notice.is-info {
-  border-inline-start-color: var(--interactive-accent);
-}
-.vt-notice.is-success {
-  border-inline-start-color: #22c55e;
-}
-.vt-notice.is-warning {
-  border-inline-start-color: #f59e0b;
-}
-.vt-notice.is-error {
-  border-inline-start-color: #ef4444;
-}
+
 .vt-notice-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  flex: 0 0 auto;
   color: var(--interactive-accent);
 }
+
 .vt-notice.is-success .vt-notice-icon {
-  background: hsla(142, 71%, 45%, 0.14);
-  color: #22c55e;
+  color: var(--color-green);
 }
+
 .vt-notice.is-warning .vt-notice-icon {
-  background: hsla(38, 92%, 50%, 0.16);
-  color: #d97706;
+  color: var(--color-orange);
 }
+
 .vt-notice.is-error .vt-notice-icon {
-  background: hsla(0, 84%, 60%, 0.14);
-  color: #ef4444;
+  color: var(--color-red);
 }
+
 .vt-notice-icon svg {
   width: 15px;
   height: 15px;
 }
+
 .vt-notice-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -1814,4 +1797,281 @@
   min-height: 34px;
   padding: 0 14px;
   border-radius: 8px;
+}
+
+
+/* برچسب API و دکمه زمان‌دار در مودال فایل */
+.vt-badge-api {
+  color: var(--interactive-accent);
+  border-color: color-mix(in srgb, var(--interactive-accent) 40%, var(--background-modifier-border));
+}
+.vt-ts-toggle-chip {
+  padding: 2px 9px;
+  min-height: 24px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.vt-ts-toggle-chip.is-active {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--interactive-accent);
+  font-weight: var(--font-medium);
+}
+
+/* لینک‌های برچسب زمانی قابل کلیک در متن (شبیه OneNote) */
+.markdown-rendered a.vt-ts-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  margin-inline-end: 4px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 35%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  color: var(--interactive-accent);
+  font-family: var(--font-monospace);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+  direction: ltr;
+  unicode-bidi: isolate;
+  white-space: nowrap;
+  text-decoration: none;
+  vertical-align: baseline;
+}
+.markdown-rendered a.vt-ts-link:hover {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  text-decoration: none;
+}
+
+/* پخش‌کننده مینی شناور همگام با زمان (AvakMiniPlayer) */
+.vt-mini-player {
+  position: fixed;
+  z-index: 10002;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(92vw, 440px);
+  padding: 10px 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 14px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vt-mini-player-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vt-mini-player-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vt-mini-player-time {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--font-monospace);
+  font-variant-numeric: tabular-nums;
+}
+.vt-mini-player-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.vt-mini-player-icon-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+.vt-mini-player-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.vt-mini-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.vt-mini-player-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  cursor: pointer;
+}
+.vt-mini-player-play svg {
+  width: 15px;
+  height: 15px;
+}
+.vt-mini-player-step {
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--font-monospace);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.vt-mini-player-step:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+.vt-mini-player-seek {
+  flex: 1 1 auto;
+  min-width: 60px;
+  accent-color: var(--interactive-accent);
+  cursor: pointer;
+}
+.vt-mini-player-missing {
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.vt-mini-player-missing-text {
+  flex: 1 1 180px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+/* باکس تنظیمات پروفایل API و دکمه‌های دستورات صوتی */
+.vt-api-profile-box {
+  margin: 8px 0 16px;
+  padding: 6px 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+.vt-vc-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin: -4px 0 14px;
+}
+
+/* === Avak v1.2.2: Mobile fixed mic, clean LTR-isolated timestamps & sync bar === */
+.vt-inline-mic.is-mobile-fixed {
+  width: 46px;
+  height: 46px;
+  transition: bottom 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s ease, transform 0.15s ease;
+}
+.vt-inline-mic.is-mobile-fixed svg {
+  width: 20px;
+  height: 20px;
+}
+.vt-inline-pause.is-mobile-fixed {
+  transition: bottom 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s ease;
+}
+
+/* Clean clickable [01:20] timestamps (Reading View & Live Preview) */
+.vt-ts-pill,
+.vt-ts-cm-mark {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: var(--font-monospace);
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 30%, var(--background-modifier-border));
+  border-radius: 6px;
+  padding: 0 5px;
+  margin-inline: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.vt-ts-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: baseline;
+}
+.vt-ts-pill::before {
+  content: "▶";
+  font-size: 0.72em;
+  opacity: 0.85;
+}
+.vt-ts-pill:hover,
+.vt-ts-cm-mark:hover {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* Mini player timestamp sync & bulk clear row */
+.vt-mini-player-sync {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.vt-mini-player-sync-label,
+.vt-preview-ts-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.vt-mini-player-shift-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.vt-mini-player-clear {
+  margin-inline-start: auto;
+  color: var(--text-error);
+  border-color: color-mix(in srgb, var(--text-error) 35%, var(--background-modifier-border));
+}
+.vt-mini-player-clear:hover {
+  background: color-mix(in srgb, var(--text-error) 14%, transparent);
+  border-color: var(--text-error);
+  color: var(--text-error);
+}
+
+/* File modal preview timestamp shift row */
+.vt-preview-ts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
 }
