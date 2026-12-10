@@ -1,6 +1,6 @@
 # Avak Plugin — Changelog
 
-## [1.1.9] - 1405/09/19
+## [1.1.1] - 1405/09/19
 
 ### ⚡ Performance Improvements & Optimization
 - **Faster Live Speech-to-Text:** Optimized audio processing and speech recognition to reduce latency and display recognized words faster while speaking.
