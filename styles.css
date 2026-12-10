@@ -1658,7 +1658,8 @@
 .vt-file-quickbar.is-paused .vt-file-quickbar-fill {
   background: #f59e0b;
 }
-/* اعلان‌های ساده و تمیز آواک */
+
+/* اعلان‌های ساده، تک‌لایه و بدون هاله آواک */
 .notice-container .notice.vt-notice-host,
 .notice-container .notice:has(.vt-notice) {
   padding: 9px 13px;
@@ -1669,7 +1670,6 @@
   box-shadow: none;
   max-width: 320px;
 }
-
 .vt-notice {
   display: flex;
   align-items: center;
@@ -1677,7 +1677,6 @@
   font-size: var(--font-ui-small);
   line-height: 1.5;
 }
-
 .vt-notice-icon {
   display: inline-flex;
   align-items: center;
@@ -1685,24 +1684,19 @@
   flex: 0 0 auto;
   color: var(--interactive-accent);
 }
-
 .vt-notice.is-success .vt-notice-icon {
   color: var(--color-green);
 }
-
 .vt-notice.is-warning .vt-notice-icon {
   color: var(--color-orange);
 }
-
 .vt-notice.is-error .vt-notice-icon {
   color: var(--color-red);
 }
-
 .vt-notice-icon svg {
   width: 15px;
   height: 15px;
 }
-
 .vt-notice-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -1997,37 +1991,37 @@
   transition: bottom 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s ease;
 }
 
-/* Clean clickable [01:20] timestamps (Reading View & Live Preview) */
-.vt-ts-pill,
-.vt-ts-cm-mark {
+/* Single unified clickable timestamp pill (Reading View & Live Preview) */
+.vt-ts-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   direction: ltr;
   unicode-bidi: isolate;
   font-family: var(--font-monospace);
-  font-size: 0.82em;
+  font-size: 0.8em;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
   color: var(--interactive-accent);
   background: color-mix(in srgb, var(--interactive-accent) 11%, transparent);
   border: 1px solid color-mix(in srgb, var(--interactive-accent) 30%, var(--background-modifier-border));
   border-radius: 6px;
-  padding: 0 5px;
-  margin-inline: 2px;
+  padding: 1px 6px;
+  margin-inline: 3px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-.vt-ts-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
   vertical-align: baseline;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 .vt-ts-pill::before {
   content: "▶";
-  font-size: 0.72em;
+  font-size: 0.68em;
   opacity: 0.85;
+  line-height: 1;
 }
-.vt-ts-pill:hover,
-.vt-ts-cm-mark:hover {
+.vt-ts-pill:hover {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
 }
@@ -2074,4 +2068,76 @@
   border-radius: var(--radius-s);
   background: var(--background-secondary);
   border: 1px solid var(--background-modifier-border);
+}
+
+/* === Avak v1.2.4: Rock-solid Mobile Direct Recording Bar & Smooth Top Transitions === */
+.vt-inline-mic.is-mobile-fixed {
+  z-index: 10050;
+  transition: top 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s ease, transform 0.15s ease;
+}
+.vt-inline-pause.is-mobile-fixed {
+  z-index: 10050;
+  transition: top 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s ease;
+}
+.vt-quickbar,
+.vt-quickbar-preview-panel {
+  z-index: 10051;
+}
+.vt-direct-bar {
+  position: fixed;
+  z-index: 10052;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  max-width: calc(100vw - 20px);
+  padding: 5px 10px 5px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: top 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.vt-direct-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  flex-shrink: 0;
+  animation: vt-recording-pulse 1.2s ease-in-out infinite;
+}
+.vt-direct-bar.is-paused .vt-direct-dot {
+  background: #f59e0b;
+  animation: none;
+}
+.vt-direct-bar.is-preparing .vt-direct-dot {
+  background: var(--interactive-accent);
+}
+.vt-direct-timer {
+  min-width: 40px;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--text-normal);
+}
+.vt-direct-stop {
+  background: #ef4444;
+  color: #fff;
+}
+.vt-direct-bar.is-preparing .vt-direct-stop {
+  opacity: 0.55;
+}
+
+/* === Avak v1.2.6: Zero-Reflow Inline Live Dictation Span === */
+.vt-live-interim {
+  color: var(--text-muted);
+  border-bottom: 1.5px dashed color-mix(in srgb, var(--interactive-accent) 55%, transparent);
+  padding-inline: 1px;
 }
