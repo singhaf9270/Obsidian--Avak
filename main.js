@@ -1,5 +1,5 @@
 /*
- * Avak for Obsidian (v1.2.2)
+ * Avak for Obsidian (v1.1.0)
  * Offline, live speech-to-text powered by TinyASR (https://github.com/dkaraush/tinyasr)
  * License: GPL-3.0-or-later
  */
@@ -15,6 +15,7 @@ const {
   Plugin,
   PluginSettingTab,
   Setting,
+  editorLivePreviewField,
   normalizePath,
   requestUrl,
   setIcon,
@@ -29,6 +30,46 @@ function isMobilePlatform() {
   if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
   if (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua)) return true;
   return typeof window !== "undefined" && window.innerWidth <= 600 && ("ontouchstart" in window);
+}
+
+function getMobileSafeRect() {
+  const vv = window.visualViewport;
+  const docH = document.documentElement?.clientHeight || window.innerHeight || 640;
+  const docW = document.documentElement?.clientWidth || window.innerWidth || 360;
+  const visTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+  const visLeft = vv ? Math.max(0, Math.round(vv.offsetLeft)) : 0;
+  const visH = vv ? Math.round(vv.height) : docH;
+  const visW = vv ? Math.round(vv.width) : docW;
+
+  // Bottom of actual visible viewport (already above keyboard on iOS & Android adjustResize)
+  let safeBottom = visTop + visH;
+
+  // Fallback for Capacitor/Android overlay WebViews that set --keyboard-height without shrinking viewport
+  try {
+    const bodyKb = parseFloat(window.getComputedStyle(document.body).getPropertyValue("--keyboard-height") || "0") || 0;
+    const rootKb = parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue("--keyboard-height") || "0") || 0;
+    const kbCss = Math.max(bodyKb, rootKb);
+    if (kbCss > 80 && Math.abs(visH - docH) < 40) {
+      safeBottom = Math.min(safeBottom, docH - kbCss);
+    }
+  } catch (_) {}
+
+  // Respect Obsidian Mobile's .mobile-toolbar (above keyboard) and .mobile-navbar (bottom bar)
+  try {
+    const bars = document.querySelectorAll(".mobile-toolbar, .mobile-navbar");
+    for (const el of bars) {
+      const st = window.getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height >= 20 && r.width >= 80 && r.top > visTop + 80 && r.top < safeBottom) {
+        safeBottom = Math.round(r.top);
+      }
+    }
+  } catch (_) {}
+
+  const safeTop = visTop + 52;
+  safeBottom = Math.max(safeTop + 72, Math.min(visTop + visH, safeBottom));
+  return { visTop, visLeft, visH, visW, safeTop, safeBottom };
 }
 
 const AVAK_GITHUB_REPO = "singhaf9270/Obsidian--Avak";
@@ -173,11 +214,12 @@ class CrossVaultCoordinator {
 
   markActive(kind) {
     this.activeKind = kind;
+    if (isMobilePlatform()) return;
     this.writeLock(kind);
     if (this.heartbeatId !== null) window.clearInterval(this.heartbeatId);
     this.heartbeatId = window.setInterval(() => {
       if (this.activeKind) this.writeLock(this.activeKind);
-    }, 4000);
+    }, 6000);
   }
 
   markIdle() {
@@ -234,8 +276,8 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.targetRate = (options.processorOptions && options.processorOptions.targetRate) || 16000;
-    this.chunkSize = 1024; // 64ms = 2 x 512 Silero VAD frames for lower live latency
-    this.ringSize = 4096;
+    this.chunkSize = (options.processorOptions && options.processorOptions.chunkSize) || 512;
+    this.ringSize = Math.max(8192, this.chunkSize * 8);
     this.ring = new Float32Array(this.ringSize);
     this.writePos = 0;
     this.readPos = 0;
@@ -244,6 +286,22 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
     this.prevSample = 0;
     this.rmsSumSq = 0;
     this.rmsCount = 0;
+    this.directPort = null;
+    this.sendToMain = true;
+    this.port.onmessage = (ev) => {
+      const d = ev.data;
+      if (!d) return;
+      if (d.type === "setDirectPort") {
+        this.directPort = d.port || null;
+        this.sendToMain = Boolean(d.sendToMain);
+      } else if (d.type === "clearDirectPort") {
+        if (this.directPort) {
+          try { this.directPort.close(); } catch (_) {}
+          this.directPort = null;
+        }
+        this.sendToMain = true;
+      }
+    };
   }
 
   pushSample(sample) {
@@ -266,10 +324,12 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
     const len = channel.length;
     const ratio = sampleRate / this.targetRate;
 
-    for (let i = 0; i < len; i++) {
-      this.rmsSumSq += channel[i] * channel[i];
+    if (this.sendToMain) {
+      for (let i = 0; i < len; i++) {
+        this.rmsSumSq += channel[i] * channel[i];
+      }
+      this.rmsCount += len;
     }
-    this.rmsCount += len;
 
     if (Math.abs(ratio - 1) < 0.001) {
       for (let i = 0; i < len; i++) {
@@ -298,10 +358,22 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
       }
       this.readPos = (this.readPos + this.chunkSize) % this.ringSize;
       this.buffered -= this.chunkSize;
-      const rms = this.rmsCount > 0 ? Math.sqrt(this.rmsSumSq / this.rmsCount) : 0;
-      this.rmsSumSq = 0;
-      this.rmsCount = 0;
-      this.port.postMessage({ type: "pcm", pcm: chunk, rms }, [chunk.buffer]);
+
+      if (this.directPort) {
+        if (this.sendToMain) {
+          const copyForMain = new Float32Array(chunk);
+          const rms = this.rmsCount > 0 ? Math.sqrt(this.rmsSumSq / this.rmsCount) : 0;
+          this.rmsSumSq = 0;
+          this.rmsCount = 0;
+          this.port.postMessage({ type: "pcm", pcm: copyForMain, rms }, [copyForMain.buffer]);
+        }
+        this.directPort.postMessage(chunk, [chunk.buffer]);
+      } else {
+        const rms = this.rmsCount > 0 ? Math.sqrt(this.rmsSumSq / this.rmsCount) : 0;
+        this.rmsSumSq = 0;
+        this.rmsCount = 0;
+        this.port.postMessage({ type: "pcm", pcm: chunk, rms }, [chunk.buffer]);
+      }
     }
 
     return true;
@@ -617,18 +689,25 @@ class AudioCapture {
     }
 
     try {
+      const mobile = isMobilePlatform();
+      // echoCancellation: false avoids Android MODE_IN_COMMUNICATION + heavy WebRTC DSP buffer delay
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
+          echoCancellation: false,
+          noiseSuppression: !mobile,
           autoGainControl: true,
         },
         video: false,
       });
 
+      // Use native hardware sample rate (never force 16kHz on Android/iOS HAL which adds huge buffer latency)
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      this.context = new AudioCtx();
+      try {
+        this.context = new AudioCtx({ latencyHint: "interactive" });
+      } catch (_) {
+        this.context = new AudioCtx();
+      }
       if (this.context.state === "suspended") {
         await this.context.resume();
       }
@@ -658,9 +737,19 @@ class AudioCapture {
     this.workletUrl = URL.createObjectURL(blob);
     await this.context.audioWorklet.addModule(this.workletUrl);
 
+    // 512 samples (32ms = exact 1 Silero VAD frame) when streaming directly to Worker (Worker self-batches under load)
+    const hasDirectPort = Boolean(callbacks.directPort);
+    const liveChunkSize = hasDirectPort ? 512 : 1024;
     this.workletNode = new AudioWorkletNode(this.context, "vt-pcm-processor", {
-      processorOptions: { targetRate: TARGET_SAMPLE_RATE },
+      processorOptions: { targetRate: TARGET_SAMPLE_RATE, chunkSize: liveChunkSize },
     });
+
+    if (hasDirectPort) {
+      this.workletNode.port.postMessage(
+        { type: "setDirectPort", port: callbacks.directPort, sendToMain: Boolean(callbacks.sendPcmToMain) },
+        [callbacks.directPort]
+      );
+    }
 
     this.workletNode.port.onmessage = (event) => {
       if (!this.active || this.paused) return;
@@ -731,6 +820,7 @@ class AudioCapture {
     this.paused = false;
 
     if (this.workletNode) {
+      try { this.workletNode.port.postMessage({ type: "clearDirectPort" }); } catch (_) {}
       this.workletNode.port.onmessage = null;
       try { this.workletNode.disconnect(); } catch (_) {}
       this.workletNode = null;
@@ -1007,6 +1097,14 @@ let M = 0;
 let S = 0;
 let pcmPtr = 0;
 let pcmCap = 0;
+let sessionClock0 = 0;
+let sessionPushedSamples = 0;
+let audioPort = null;
+let directQueue = [];
+let directQueuedSamples = 0;
+let directDrainScheduled = false;
+let lastDirectPushEnd = 0;
+const MAX_DIRECT_QUEUE_SAMPLES = 13600; // 0.85s strict latency ceiling
 const BEAM = 1;
 const decoder = new TextDecoder("utf-8");
 const encoder = new TextEncoder();
@@ -1059,6 +1157,68 @@ function withPcm(f32, fn) {
   return fn(p);
 }
 
+function extractWordText(w) {
+  if (typeof w === "string") return w;
+  if (w && typeof w === "object") {
+    for (const k of ["text", "word", "w", "t"]) {
+      if (typeof w[k] === "string" && w[k]) return w[k];
+    }
+  }
+  return "";
+}
+
+function extractNumField(obj, keys) {
+  if (!obj || typeof obj !== "object") return null;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+function normalizeWorkerAudioSec(rawTs, clock0, maxAudioSec) {
+  if (typeof rawTs !== "number" || !Number.isFinite(rawTs)) return null;
+  const maxSec = Math.max(1, maxAudioSec || 0);
+  // 1) Relative to sessionClock0 (seconds)
+  if (clock0 > 10 && rawTs >= clock0 - 2 && rawTs <= clock0 + maxSec + 6) {
+    return Math.max(0, rawTs - clock0);
+  }
+  // 2) Relative to sessionClock0 (milliseconds)
+  const clock0Ms = clock0 * 1000;
+  if (clock0 > 10 && rawTs >= clock0Ms - 2000 && rawTs <= clock0Ms + (maxSec + 6) * 1000) {
+    return Math.max(0, (rawTs - clock0Ms) / 1000);
+  }
+  // 3) 0-based seconds
+  if (rawTs >= 0 && rawTs <= maxSec + 3) {
+    return rawTs;
+  }
+  // 4) 0-based milliseconds
+  if (rawTs > maxSec + 3 && rawTs >= 50 && rawTs <= (maxSec + 3) * 1000) {
+    return rawTs / 1000;
+  }
+  return null;
+}
+
+const START_TS_KEYS = ["start", "t0", "start_sec", "startSec", "from", "s", "begin", "start_ms", "ts", "offset"];
+const END_TS_KEYS = ["end", "t1", "end_sec", "endSec", "to", "e", "end_ms", "te"];
+
+function extractTimedWords(arr, clock0, maxAudioSec) {
+  if (!Array.isArray(arr) || !arr.length) return null;
+  const result = [];
+  let hasAnyTs = false;
+  for (const w of arr) {
+    const txt = extractWordText(w).trim();
+    if (!txt) continue;
+    const rawS = extractNumField(w, START_TS_KEYS);
+    const rawE = extractNumField(w, END_TS_KEYS);
+    const startSec = normalizeWorkerAudioSec(rawS, clock0, maxAudioSec);
+    const endSec = normalizeWorkerAudioSec(rawE, clock0, maxAudioSec);
+    if (startSec !== null) hasAnyTs = true;
+    result.push({ text: txt, startSec, endSec });
+  }
+  return hasAnyTs ? result : null;
+}
+
 function wordsToText(arr) {
   if (!arr) return "";
   let raw = "";
@@ -1066,11 +1226,7 @@ function wordsToText(arr) {
     raw = arr.trim();
   } else if (Array.isArray(arr)) {
     raw = arr
-      .map((w) => {
-        if (typeof w === "string") return w;
-        if (w && typeof w === "object") return w.text ?? w.word ?? w.w ?? w.t ?? "";
-        return "";
-      })
+      .map(extractWordText)
       .filter(Boolean)
       .join(" ");
   }
@@ -1080,21 +1236,51 @@ function wordsToText(arr) {
     .trim();
 }
 
-function parseEvents(rawJson) {
+function parseEvents(rawJson, clock0, maxAudioSec) {
   if (!rawJson) return [];
   let ev = [];
   try { ev = JSON.parse(rawJson); } catch (_) { return []; }
   const out = [];
   for (const e of ev) {
     if (e.type === "commit") {
-      out.push({ type: "commit", text: wordsToText(e.words) });
+      const words = extractTimedWords(e.words, clock0, maxAudioSec);
+      const firstWordTs = words ? (words.find((w) => w.startSec !== null)?.startSec ?? null) : null;
+      const lastWordTs = words ? ([...words].reverse().find((w) => w.endSec !== null || w.startSec !== null) || null) : null;
+      const evStart = firstWordTs !== null
+        ? firstWordTs
+        : normalizeWorkerAudioSec(extractNumField(e, START_TS_KEYS), clock0, maxAudioSec);
+      const evEnd = lastWordTs
+        ? (lastWordTs.endSec ?? lastWordTs.startSec)
+        : normalizeWorkerAudioSec(extractNumField(e, END_TS_KEYS), clock0, maxAudioSec);
+      out.push({
+        type: "commit",
+        text: wordsToText(e.words),
+        startSec: evStart,
+        endSec: evEnd,
+        words,
+      });
     } else if (e.type === "replace") {
-      out.push({ type: "replace", text: wordsToText(e.words) });
+      const words = extractTimedWords(e.words, clock0, maxAudioSec);
+      const firstWordTs = words ? (words.find((w) => w.startSec !== null)?.startSec ?? null) : null;
+      out.push({
+        type: "replace",
+        text: wordsToText(e.words),
+        startSec: firstWordTs !== null
+          ? firstWordTs
+          : normalizeWorkerAudioSec(extractNumField(e, START_TS_KEYS), clock0, maxAudioSec),
+        words,
+      });
     } else if (e.type === "partial") {
       const openText = wordsToText(e.open);
       const tailText = wordsToText(e.tail);
       const combined = [openText, tailText].filter(Boolean).join(" ").trim();
-      out.push({ type: "partial", text: combined });
+      const openTimed = extractTimedWords(e.open, clock0, maxAudioSec);
+      const tailTimed = !openTimed ? extractTimedWords(e.tail, clock0, maxAudioSec) : null;
+      const firstTimed = openTimed || tailTimed;
+      const startSec = firstTimed
+        ? (firstTimed.find((w) => w.startSec !== null)?.startSec ?? null)
+        : normalizeWorkerAudioSec(extractNumField(e, START_TS_KEYS), clock0, maxAudioSec);
+      out.push({ type: "partial", text: combined, startSec });
     } else if (e.type === "language") {
       out.push({ type: "language", text: "", language: e.lang });
     }
@@ -1102,10 +1288,96 @@ function parseEvents(rawJson) {
   return out;
 }
 
+function clearDirectQueue() {
+  directQueue.length = 0;
+  directQueuedSamples = 0;
+  directDrainScheduled = false;
+}
+
+function flushDirectBatch() {
+  if (!S || directQueue.length === 0) {
+    clearDirectQueue();
+    return;
+  }
+  let pcm;
+  if (directQueue.length === 1) {
+    pcm = directQueue.shift();
+  } else {
+    pcm = new Float32Array(directQueuedSamples);
+    let offset = 0;
+    for (let i = 0; i < directQueue.length; i++) {
+      pcm.set(directQueue[i], offset);
+      offset += directQueue[i].length;
+    }
+    directQueue.length = 0;
+  }
+  directQueuedSamples = 0;
+
+  sessionPushedSamples += pcm.length;
+  const audioSecNow = sessionPushedSamples / 16000;
+  const jsonStr = withPcm(pcm, (p) => str(x.tinyasr_session_push(S, p, pcm.length)));
+  const events = parseEvents(jsonStr, sessionClock0, audioSecNow);
+  if (events.length) {
+    postMessage({ type: "push_result", events, ack: false });
+  }
+  lastDirectPushEnd = performance.now();
+}
+
+function detachAudioPort() {
+  clearDirectQueue();
+  if (audioPort) {
+    try {
+      audioPort.onmessage = null;
+      audioPort.close();
+    } catch (_) {}
+    audioPort = null;
+  }
+}
+
 self.onmessage = (msg) => {
   const m = msg.data;
   try {
-    if (m.type === "load") {
+    if (m.type === "attachAudioPort") {
+      detachAudioPort();
+      audioPort = m.port || null;
+      if (audioPort) {
+        audioPort.onmessage = (ev) => {
+          try {
+            const chunk = ev.data;
+            if (!S || !(chunk instanceof Float32Array) || chunk.length === 0) return;
+            if (directQueuedSamples + chunk.length > MAX_DIRECT_QUEUE_SAMPLES) {
+              while (directQueue.length > 0 && directQueuedSamples + chunk.length > MAX_DIRECT_QUEUE_SAMPLES) {
+                const dropped = directQueue.shift();
+                directQueuedSamples -= dropped.length;
+              }
+            }
+            directQueue.push(chunk);
+            directQueuedSamples += chunk.length;
+            if (!directDrainScheduled) {
+              if (performance.now() - lastDirectPushEnd > 4) {
+                flushDirectBatch();
+              } else {
+                directDrainScheduled = true;
+                setTimeout(() => {
+                  directDrainScheduled = false;
+                  try { flushDirectBatch(); } catch (e) {
+                    postMessage({ type: "error", message: e instanceof Error ? e.message : String(e) });
+                  }
+                }, 0);
+              }
+            }
+          } catch (e) {
+            postMessage({ type: "error", message: e instanceof Error ? e.message : String(e) });
+          }
+        };
+        if (typeof audioPort.start === "function") audioPort.start();
+      }
+      return;
+    } else if (m.type === "detachAudioPort") {
+      detachAudioPort();
+      return;
+    } else if (m.type === "load") {
+      detachAudioPort();
       pcmPtr = 0;
       pcmCap = 0;
       const mod = new WebAssembly.Module(m.wasm);
@@ -1133,9 +1405,12 @@ self.onmessage = (msg) => {
       postMessage({ type: "loaded" });
     } else if (m.type === "start") {
       if (!M) throw new Error("TinyASR model is not loaded.");
+      clearDirectQueue();
       if (S) { x.tinyasr_session_free(S); S = 0; }
       const l = putStr(m.lang);
-      S = x.tinyasr_session_new(M, l[0], 0, x.tinyasr_clock(), BEAM, 0);
+      sessionPushedSamples = 0;
+      sessionClock0 = x.tinyasr_clock();
+      S = x.tinyasr_session_new(M, l[0], 0, sessionClock0, BEAM, 0);
       free(l);
       if (!S) throw new Error("tinyasr_session_new failed");
       postMessage({ type: "started" });
@@ -1145,16 +1420,20 @@ self.onmessage = (msg) => {
         return;
       }
       const pcm = m.pcm;
+      sessionPushedSamples += pcm.length;
+      const audioSecNow = sessionPushedSamples / 16000;
       const jsonStr = withPcm(pcm, (p) => str(x.tinyasr_session_push(S, p, pcm.length)));
-      const events = parseEvents(jsonStr);
+      const events = parseEvents(jsonStr, sessionClock0, audioSecNow);
       if (events.length || m.ack) {
         postMessage({ type: "push_result", events, ack: Boolean(m.ack) });
       }
     } else if (m.type === "stop") {
       let events = [];
       if (S) {
+        if (directQueue.length > 0) flushDirectBatch();
+        const audioSecNow = sessionPushedSamples / 16000;
         const jsonStr = str(x.tinyasr_session_finish(S));
-        events = parseEvents(jsonStr);
+        events = parseEvents(jsonStr, sessionClock0, audioSecNow);
         x.tinyasr_session_free(S);
         S = 0;
       }
@@ -1222,18 +1501,18 @@ class TinyAsrEngine {
         this._state = "ready";
         this.resolvePending();
       } else if (data.type === "push_result") {
+        // Kick off next queued push BEFORE running UI listeners so Worker never sits idle waiting on DOM/CM6
+        if (data.ack && !this.pendingResolve) {
+          this.isLivePushing = false;
+          this.flushLiveQueue();
+        }
         if (Array.isArray(data.events) && data.events.length) {
           for (const evItem of data.events) {
             for (const listener of this.listeners) listener(evItem);
           }
         }
-        if (data.ack) {
-          if (this.pendingResolve) {
-            this.resolvePending();
-          } else {
-            this.isLivePushing = false;
-            this.flushLiveQueue();
-          }
+        if (data.ack && this.pendingResolve) {
+          this.resolvePending();
         }
       } else if (data.type === "pushed") {
         if (this.pendingResolve) {
@@ -1262,9 +1541,10 @@ class TinyAsrEngine {
       this.rejectPending(err);
     };
 
-    const wasmCopy = toArrayBuffer(wasmBuffer).slice(0);
-    const modelCopy = toArrayBuffer(modelBuffer).slice(0);
-    const vadCopy = toArrayBuffer(vadBuffer).slice(0);
+    // IndexedDB returns fresh ArrayBuffers; transfer directly without extra 33MB RAM copy
+    const wasmCopy = toArrayBuffer(wasmBuffer);
+    const modelCopy = toArrayBuffer(modelBuffer);
+    const vadCopy = toArrayBuffer(vadBuffer);
 
     await this.sendAndWait(
       { type: "load", wasm: wasmCopy, model: modelCopy, vad: vadCopy },
@@ -1286,10 +1566,27 @@ class TinyAsrEngine {
     await this.sendAndWait({ type: "start", lang: langParam });
   }
 
+  attachDirectAudioPort(port) {
+    if (!this.worker || !port) return false;
+    try {
+      this.worker.postMessage({ type: "attachAudioPort", port }, [port]);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  detachDirectAudioPort() {
+    if (!this.worker) return;
+    try {
+      this.worker.postMessage({ type: "detachAudioPort" });
+    } catch (_) {}
+  }
+
   pushAudioChunk(pcm16kMono) {
     if (this._state !== "listening" || !this.worker) return;
-    // Cap queued live audio to 0.5s so mobile CPUs never accumulate noticeable latency
-    const MAX_QUEUED_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.5);
+    // Keep fallback queue capped at 0.85s so live dictation never enters a multi-second lag spiral
+    const MAX_QUEUED_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.85);
     if (this.liveQueuedSamples + pcm16kMono.length > MAX_QUEUED_SAMPLES) {
       while (this.liveQueue.length > 0 && this.liveQueuedSamples + pcm16kMono.length > MAX_QUEUED_SAMPLES) {
         const dropped = this.liveQueue.shift();
@@ -1518,8 +1815,13 @@ function normalizePersianMatch(str) {
     .toLowerCase();
 }
 
+let _cachedVoiceCommandsKey = null;
+let _cachedVoiceCommandsRules = [];
+
 function parseVoiceCommands(rawText) {
-  const lines = String(rawText ?? DEFAULT_VOICE_COMMANDS_TEXT).split(/\r?\n/);
+  const key = String(rawText ?? DEFAULT_VOICE_COMMANDS_TEXT);
+  if (key === _cachedVoiceCommandsKey) return _cachedVoiceCommandsRules;
+  const lines = key.split(/\r?\n/);
   const rules = [];
   for (const line of lines) {
     const trimmed = line.trim();
@@ -1543,6 +1845,8 @@ function parseVoiceCommands(rawText) {
     });
   }
   rules.sort((a, b) => b.words.length - a.words.length || b.phrase.length - a.phrase.length);
+  _cachedVoiceCommandsKey = key;
+  _cachedVoiceCommandsRules = rules;
   return rules;
 }
 
@@ -1659,8 +1963,8 @@ const AVAK_LRI = "\u2066";
 const AVAK_PDI = "\u2069";
 const AVAK_RLM = "\u200F";
 
-// Clean, zero-clutter timestamp format: [01:20]
-// Uses only direction-neutral punctuation & digits so Persian (RTL) and English (LTR) flow naturally.
+// Clean, zero-clutter timestamp format: [01:20] with NO invisible Unicode control characters.
+// Rendered as a single unified, LTR-isolated pill widget in both Live Preview and Reading View.
 function buildTimestampMarkdown(seconds) {
   const sec = Math.max(0, Math.floor(Number(seconds) || 0));
   return `[${formatSecondsClock(sec)}]`;
@@ -1698,13 +2002,14 @@ function shiftAvakTimestamps(text, deltaSec) {
   });
 
   // 2) Clean timestamps: [01:20] or [1:02:15] (never touches [[wikilinks]] or [md](links))
+  // Also strips any legacy invisible LRI/PDI/RLM characters around plain timestamps.
   const plainRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?)(\d{1,2}:\d{2}(?::\d{2})?)(\u2069?\]\u2069?)(?!\]|\()/g;
   out = out.replace(plainRe, (full, lead, pre, clockStr, post) => {
     const baseSec = parseTimeTokenToSeconds(clockStr);
     if (!Number.isFinite(baseSec)) return full;
     const nextSec = Math.max(0, baseSec + delta);
     updated++;
-    return `${lead}${pre}${formatSecondsClock(nextSec)}${post}`;
+    return `${lead}[${formatSecondsClock(nextSec)}]`;
   });
 
   return { text: out, updated };
@@ -2295,12 +2600,146 @@ function safeReplaceRange(editor, text, fromPos, toPos) {
   }
 }
 
+// Zero-reflow CM6 Live Partial Widget: displays live interim dictation right at the cursor
+// via in-place DOM textContent updates (0ms doc mutations, 0 Markdown re-parses, 0 plugin triggers!).
+let _avakLivePartialExt = null;
+function getAvakLivePartialExtension() {
+  if (_avakLivePartialExt !== null) return _avakLivePartialExt;
+  try {
+    const cmView = require("@codemirror/view");
+    const cmState = require("@codemirror/state");
+    if (!cmView?.EditorView || !cmView?.Decoration || !cmView?.WidgetType || !cmState?.StateEffect || !cmState?.StateField) {
+      _avakLivePartialExt = false;
+      return false;
+    }
+    const { EditorView, Decoration, WidgetType } = cmView;
+    const { StateEffect, StateField } = cmState;
+
+    const setEffect = StateEffect.define();
+
+    class LiveInterimWidget extends WidgetType {
+      constructor(controller) {
+        super();
+        this.controller = controller;
+      }
+      eq(other) {
+        return other instanceof LiveInterimWidget && other.controller === this.controller;
+      }
+      toDOM() {
+        const span = document.createElement("span");
+        span.className = "vt-live-interim";
+        span.setAttribute("dir", "auto");
+        span.textContent = this.controller.text || "";
+        this.controller.domEl = span;
+        return span;
+      }
+      destroy() {
+        if (this.controller) this.controller.domEl = null;
+      }
+      ignoreEvent() {
+        return false;
+      }
+    }
+
+    const field = StateField.define({
+      create() {
+        return Decoration.none;
+      },
+      update(decos, tr) {
+        let sawEffect = false;
+        for (const e of tr.effects) {
+          if (e.is(setEffect)) {
+            sawEffect = true;
+            const payload = e.value;
+            if (!payload || !payload.controller) {
+              decos = Decoration.none;
+            } else {
+              const safePos = Math.max(0, Math.min(tr.state.doc.length, payload.pos));
+              decos = Decoration.set([
+                Decoration.widget({
+                  widget: new LiveInterimWidget(payload.controller),
+                  side: 1,
+                }).range(safePos),
+              ]);
+            }
+          }
+        }
+        if (!sawEffect) {
+          if (tr.docChanged) {
+            decos = Decoration.none;
+          } else {
+            decos = decos.map(tr.changes);
+          }
+        }
+        return decos;
+      },
+      provide: (f) => EditorView.decorations.from(f),
+    });
+
+    _avakLivePartialExt = { setEffect, field };
+    return _avakLivePartialExt;
+  } catch (_) {
+    _avakLivePartialExt = false;
+    return false;
+  }
+}
+
+function editorPosToOffset(cm, pos) {
+  const doc = cm.state.doc;
+  const line = doc.line(Math.min(Math.max(1, (pos?.line || 0) + 1), doc.lines));
+  return Math.min(line.from + Math.max(0, pos?.ch || 0), line.to);
+}
+
+// Single atomic CodeMirror 6 transaction: replaces text, clears live widget, & advances selection
+// without extra reflows or forcing soft-keyboard focus on mobile.
+function safeAtomicReplaceAndCursor(editor, text, fromPos, toPos, scrollIntoView = false, clearLiveWidget = false) {
+  if (!editor) return null;
+  const { from, to } = normalizeEditorRange(editor, fromPos, toPos);
+  const cm = editor.cm;
+  if (cm && cm.state && cm.state.doc && typeof cm.dispatch === "function") {
+    try {
+      const doc = cm.state.doc;
+      const fromLine = doc.line(Math.min(from.line + 1, doc.lines));
+      const toLine = doc.line(Math.min(to.line + 1, doc.lines));
+      const fromOff = Math.min(fromLine.from + from.ch, fromLine.to);
+      const toOff = Math.min(toLine.from + to.ch, toLine.to);
+      const insertStr = String(text ?? "");
+      const anchor = fromOff + insertStr.length;
+      const spec = {
+        changes: { from: fromOff, to: toOff, insert: insertStr },
+        selection: { anchor },
+        scrollIntoView: Boolean(scrollIntoView),
+      };
+      if (clearLiveWidget) {
+        const ext = getAvakLivePartialExtension();
+        if (ext && cm.state.field(ext.field, false) !== undefined) {
+          spec.effects = [ext.setEffect.of(null)];
+        }
+      }
+      cm.dispatch(spec);
+      const newDoc = cm.state.doc;
+      const clampedAnchor = Math.max(0, Math.min(newDoc.length, anchor));
+      const newLine = newDoc.lineAt(clampedAnchor);
+      return { line: newLine.number - 1, ch: clampedAnchor - newLine.from };
+    } catch (_) {}
+  }
+  if (!safeReplaceRange(editor, text, from, to)) return null;
+  const lines = String(text || "").split("\n");
+  const nextPos = lines.length === 1
+    ? { line: from.line, ch: from.ch + lines[0].length }
+    : { line: from.line + lines.length - 1, ch: lines[lines.length - 1].length };
+  const clamped = clampEditorPos(editor, nextPos);
+  try { editor.setCursor(clamped); } catch (_) {}
+  return clamped;
+}
+
 class EditorIntegration {
   constructor() {
     this.resetSession();
   }
 
-  resetSession() {
+  resetSession(editor = null) {
+    this.clearLiveWidget(editor || this.liveWidgetCtrl?.editor || null);
     this.sessionStart = null;
     this.committedEnd = null;
     this.interimEnd = null;
@@ -2308,6 +2747,49 @@ class EditorIntegration {
     this.lastPartialRaw = "";
     this.lastInsertedInterimText = "";
     this.frozenUtteranceText = "";
+  }
+
+  canUseLiveWidget(editor) {
+    const ext = getAvakLivePartialExtension();
+    const cm = editor?.cm;
+    return Boolean(ext && cm && cm.state && typeof cm.dispatch === "function" && cm.state.field(ext.field, false) !== undefined);
+  }
+
+  clearLiveWidget(editor = null) {
+    const targetEd = editor || this.liveWidgetCtrl?.editor;
+    if (this.liveWidgetCtrl) {
+      if (this.liveWidgetCtrl.domEl) {
+        try { this.liveWidgetCtrl.domEl.textContent = ""; } catch (_) {}
+      }
+      this.liveWidgetCtrl = null;
+    }
+    const ext = getAvakLivePartialExtension();
+    const cm = targetEd?.cm;
+    if (ext && cm && cm.state && typeof cm.dispatch === "function" && cm.state.field(ext.field, false) !== undefined) {
+      try {
+        cm.dispatch({ effects: [ext.setEffect.of(null)] });
+      } catch (_) {}
+    }
+  }
+
+  finalizeLiveWidget(editor) {
+    if (!editor) {
+      this.clearLiveWidget();
+      return;
+    }
+    const pendingText = this.liveWidgetCtrl?.text || "";
+    const hasWidget = Boolean(this.liveWidgetCtrl);
+    this.clearLiveWidget(editor);
+    if (hasWidget && pendingText && this.committedEnd) {
+      const start = clampEditorPos(editor, this.committedEnd);
+      const nextCur = safeAtomicReplaceAndCursor(editor, pendingText, start, start, true, true);
+      if (nextCur) {
+        this.committedEnd = nextCur;
+        this.interimEnd = null;
+        this.lastInsertedInterimText = "";
+        this.lastCursorPos = { line: nextCur.line, ch: nextCur.ch };
+      }
+    }
   }
 
   isSamePos(a, b) {
@@ -2320,18 +2802,28 @@ class EditorIntegration {
     if (this.isSamePos(cur, this.lastCursorPos)) return false;
 
     // User moved cursor, pressed Enter/Tab, or typed manually!
-    // Freeze whatever partial was already written before their edit so we never overwrite or push it.
+    // If a zero-reflow live partial widget was showing, flush it cleanly at the old spot before moving.
+    if (this.liveWidgetCtrl) {
+      const widgetText = this.liveWidgetCtrl.text || "";
+      const oldEnd = this.committedEnd ? clampEditorPos(editor, this.committedEnd) : null;
+      this.clearLiveWidget(editor);
+      if (widgetText && oldEnd) {
+        safeReplaceRange(editor, widgetText, oldEnd, oldEnd);
+        try { editor.setCursor(clampEditorPos(editor, editor.getCursor())); } catch (_) {}
+      }
+    }
     if (this.lastPartialRaw) {
       this.frozenUtteranceText = this.frozenUtteranceText
         ? `${this.frozenUtteranceText} ${this.lastPartialRaw}`.trim()
         : this.lastPartialRaw;
       this.lastPartialRaw = "";
     }
-    this.sessionStart = { line: cur.line, ch: cur.ch };
-    this.committedEnd = { line: cur.line, ch: cur.ch };
+    const freshCur = clampEditorPos(editor, editor.getCursor());
+    this.sessionStart = { line: freshCur.line, ch: freshCur.ch };
+    this.committedEnd = { line: freshCur.line, ch: freshCur.ch };
     this.interimEnd = null;
     this.lastInsertedInterimText = "";
-    this.lastCursorPos = { line: cur.line, ch: cur.ch };
+    this.lastCursorPos = { line: freshCur.line, ch: freshCur.ch };
     return true;
   }
 
@@ -2376,7 +2868,44 @@ class EditorIntegration {
     const needsSpace = text.length > 0 && this.shouldInsertLeadingSpace(editor, start, text);
     const insertText = needsSpace ? ` ${text}` : text;
 
-    // Skip identical partial updates (zero CodeMirror transaction / reflow)
+    // FAST PATH: Zero-reflow CM6 inline widget (updates DOM textContent in-place: ~0.05ms, ZERO doc mutation!)
+    if (this.canUseLiveWidget(editor)) {
+      if (!insertText) {
+        if (this.liveWidgetCtrl) this.clearLiveWidget(editor);
+        this.lastInsertedInterimText = "";
+        return;
+      }
+      if (insertText === this.lastInsertedInterimText && this.liveWidgetCtrl?.domEl?.isConnected) {
+        return;
+      }
+      const cm = editor.cm;
+      const offset = editorPosToOffset(cm, start);
+      if (
+        this.liveWidgetCtrl &&
+        this.liveWidgetCtrl.editor === editor &&
+        this.liveWidgetCtrl.pos === offset &&
+        this.liveWidgetCtrl.domEl &&
+        this.liveWidgetCtrl.domEl.isConnected
+      ) {
+        this.liveWidgetCtrl.text = insertText;
+        this.liveWidgetCtrl.domEl.textContent = insertText;
+        this.lastInsertedInterimText = insertText;
+        return;
+      }
+      const ext = getAvakLivePartialExtension();
+      const ctrl = { editor, pos: offset, text: insertText, domEl: null };
+      this.liveWidgetCtrl = ctrl;
+      this.lastInsertedInterimText = insertText;
+      this.committedEnd = start;
+      this.interimEnd = null;
+      this.lastCursorPos = { line: start.line, ch: start.ch };
+      try {
+        cm.dispatch({ effects: [ext.setEffect.of({ pos: offset, text: insertText, controller: ctrl })] });
+      } catch (_) {}
+      return;
+    }
+
+    // Fallback path when CM6 StateField is unavailable
     if (this.interimEnd && insertText === this.lastInsertedInterimText) {
       return;
     }
@@ -2384,7 +2913,6 @@ class EditorIntegration {
       return;
     }
 
-    // Diff-patch only from the first differing character for silky smooth live dictation
     const prevText = this.interimEnd ? (this.lastInsertedInterimText || "") : "";
     let common = 0;
     const minLen = Math.min(prevText.length, insertText.length);
@@ -2397,15 +2925,12 @@ class EditorIntegration {
       : start;
     const patchText = insertText.slice(common);
 
-    if (safeReplaceRange(editor, patchText, patchFrom, end)) {
+    const nextCur = safeAtomicReplaceAndCursor(editor, patchText, patchFrom, end, false);
+    if (nextCur) {
       this.committedEnd = start;
       this.lastInsertedInterimText = insertText;
-      this.interimEnd = insertText
-        ? clampEditorPos(editor, this.advancePosition(start, insertText))
-        : null;
-      const nextCur = this.interimEnd || start;
+      this.interimEnd = insertText ? nextCur : null;
       this.lastCursorPos = { line: nextCur.line, ch: nextCur.ch };
-      try { editor.setCursor(nextCur); } catch (_) {}
     }
   }
 
@@ -2429,13 +2954,18 @@ class EditorIntegration {
     const start = clampEditorPos(editor, this.committedEnd);
     const end = clampEditorPos(editor, this.interimEnd || start);
 
+    const hadWidget = Boolean(this.liveWidgetCtrl);
+    if (hadWidget) {
+      this.liveWidgetCtrl = null;
+    }
+
     if (!text) {
+      if (hadWidget) this.clearLiveWidget(editor);
       if (this.interimEnd) {
-        safeReplaceRange(editor, "", start, end);
+        const cur = safeAtomicReplaceAndCursor(editor, "", start, end, false, true);
         this.interimEnd = null;
         this.lastInsertedInterimText = "";
-        this.lastCursorPos = { line: start.line, ch: start.ch };
-        try { editor.setCursor(start); } catch (_) {}
+        if (cur) this.lastCursorPos = { line: cur.line, ch: cur.ch };
       }
       return;
     }
@@ -2443,8 +2973,8 @@ class EditorIntegration {
     const needsSpace = this.shouldInsertLeadingSpace(editor, start, text);
     const finalText = needsSpace ? ` ${text}` : text;
 
-    // If committed text already matches displayed interim text, lock it in with zero reflow
-    if (this.interimEnd && finalText === this.lastInsertedInterimText) {
+    // If committed text already matches displayed doc interim text, lock it in with zero reflow
+    if (!hadWidget && this.interimEnd && finalText === this.lastInsertedInterimText) {
       this.committedEnd = end;
       this.interimEnd = null;
       this.lastInsertedInterimText = "";
@@ -2452,12 +2982,13 @@ class EditorIntegration {
       return;
     }
 
-    if (safeReplaceRange(editor, finalText, start, end)) {
-      this.committedEnd = clampEditorPos(editor, this.advancePosition(start, finalText));
+    // Atomically clear the live partial widget AND write finalized sentence into the doc in 1 dispatch!
+    const nextCur = safeAtomicReplaceAndCursor(editor, finalText, start, end, true, true);
+    if (nextCur) {
+      this.committedEnd = nextCur;
       this.interimEnd = null;
       this.lastInsertedInterimText = "";
-      this.lastCursorPos = { line: this.committedEnd.line, ch: this.committedEnd.ch };
-      try { editor.setCursor(this.committedEnd); } catch (_) {}
+      this.lastCursorPos = { line: nextCur.line, ch: nextCur.ch };
     }
   }
 
@@ -2524,13 +3055,14 @@ class EditorIntegration {
   }
 
   cancelSession(editor) {
+    this.clearLiveWidget(editor);
     if (editor && this.sessionStart) {
       const start = clampEditorPos(editor, this.sessionStart);
       const end = clampEditorPos(editor, this.interimEnd || this.committedEnd || start);
       safeReplaceRange(editor, "", start, end);
       try { editor.setCursor(start); } catch (_) {}
     }
-    this.resetSession();
+    this.resetSession(editor);
   }
 
   anchorToCurrentCursor(editor) {
@@ -2955,7 +3487,10 @@ class RecognitionManager {
     this.autoUnloadOnIdleMobile = false;
     this.idleDisposeMinutes = 2;
     this.committedChunks = [];
+    this.committedTextCache = "";
     this.currentPartial = "";
+    this.pendingPartialRaf = null;
+    this.pendingPartialFn = null;
     this.idleDisposeTimer = null;
     this.transcribeAbort = null;
     this.recordedPcmChunks = [];
@@ -2967,6 +3502,8 @@ class RecognitionManager {
     this.pendingAudioFilePath = "";
     this.liveLastTimestampSec = -9999;
     this.liveUtteranceStartSec = null;
+    this.livePartialWordTimes = [];
+    this.liveSessionElapsedOffsetSec = 0;
     this.liveUtteranceDisplayed = "";
     this.liveLockedWordCount = 0;
     this.streamCommittedStartIndex = 0;
@@ -3141,6 +3678,9 @@ class RecognitionManager {
     this.currentPartial = "";
     this.liveUtteranceDisplayed = "";
     this.liveLockedWordCount = 0;
+    this.liveUtteranceStartSec = null;
+    this.livePartialWordTimes = [];
+    this.liveSessionElapsedOffsetSec = this.getElapsedRecordingSec();
 
     // Start a fresh ASR stream session (model stays in RAM -> instant ~1ms)
     if (!this.apiLiveActive) {
@@ -3193,8 +3733,29 @@ class RecognitionManager {
     return false;
   }
 
+  cancelPendingPartialRaf() {
+    if (this.pendingPartialRaf !== null) {
+      window.cancelAnimationFrame(this.pendingPartialRaf);
+      this.pendingPartialRaf = null;
+    }
+    this.pendingPartialFn = null;
+  }
+
+  schedulePartialUiWork(fn) {
+    this.pendingPartialFn = fn;
+    if (this.pendingPartialRaf !== null) return;
+    this.pendingPartialRaf = window.requestAnimationFrame(() => {
+      this.pendingPartialRaf = null;
+      const run = this.pendingPartialFn;
+      this.pendingPartialFn = null;
+      if (run) run();
+    });
+  }
+
   clearInMemoryBuffers() {
+    this.cancelPendingPartialRaf();
     this.committedChunks = [];
+    this.committedTextCache = "";
     this.currentPartial = "";
     this.recordedPcmChunks = [];
     this.recordedSampleCount = 0;
@@ -3267,7 +3828,7 @@ class RecognitionManager {
     return Math.max(0, Math.floor((Date.now() - this.startedAt - this.pausedTotalMs - activePause) / 1000));
   }
 
-  joinCommittedChunks() {
+  rebuildCommittedCache() {
     let out = "";
     for (const part of this.committedChunks) {
       if (!part) continue;
@@ -3279,12 +3840,24 @@ class RecognitionManager {
         out += " " + part;
       }
     }
-    return out.trim();
+    this.committedTextCache = out.trim();
+    return this.committedTextCache;
+  }
+
+  joinCommittedChunks() {
+    return this.committedTextCache;
   }
 
   appendToCommittedChunks(piece) {
     if (!piece) return;
     this.committedChunks.push(piece);
+    if (!this.committedTextCache) {
+      this.committedTextCache = piece.trim();
+    } else if (/^[\s.,!?;:،؛؟]/.test(piece) || /\s$/.test(this.committedTextCache)) {
+      this.committedTextCache = (this.committedTextCache.replace(/[ ]+$/, "") + piece).trim();
+    } else {
+      this.committedTextCache = (this.committedTextCache + " " + piece).trim();
+    }
   }
 
   deleteLastWordFromCommittedChunks() {
@@ -3293,9 +3866,11 @@ class RecognitionManager {
       const trimmed = removeLastWordFromString(last);
       if (trimmed) {
         this.committedChunks.push(trimmed);
+        this.rebuildCommittedCache();
         return;
       }
     }
+    this.committedTextCache = "";
   }
 
   handleCommittedSpeechPiece(rawText, callbacks, timestampSec = null, sourceMeta = null) {
@@ -3438,6 +4013,8 @@ class RecognitionManager {
     this.domIntegration.resetSession();
     this.liveLastTimestampSec = -9999;
     this.liveUtteranceStartSec = null;
+    this.livePartialWordTimes = [];
+    this.liveSessionElapsedOffsetSec = 0;
     this.liveUtteranceDisplayed = "";
     this.liveLockedWordCount = 0;
     this.streamCommittedStartIndex = 0;
@@ -3482,19 +4059,44 @@ class RecognitionManager {
       const getCombinedText = () =>
         [this.joinCommittedChunks(), this.currentPartial].filter(Boolean).join(" ").trim();
 
+      const wantsLiveTs = this.shouldEmitTimestamps(Boolean(liveSourceMeta && liveSourceMeta.vaultPath));
+
       this.unsubscribeEngine = this.engine.onResult((event) => {
         const revLimit = Number(this.settings?.maxRevisionWords) || 0;
 
         if (event.type === "partial") {
           let nextPartial = String(event.text || "").trim();
 
-          if (nextPartial && this.liveUtteranceStartSec === null) {
-            this.liveUtteranceStartSec = Math.max(0, this.getElapsedRecordingSec() - 1);
-          }
-
-          // Deduplicate identical partial emissions to keep live dictation ultra-fast
+          // Deduplicate identical partial emissions FIRST (zero allocations/word splits)
           if (nextPartial === this.liveUtteranceDisplayed) {
             return;
+          }
+
+          if (wantsLiveTs) {
+            if (nextPartial) {
+              const pWords = nextPartial.split(/\s+/).filter(Boolean);
+              const nowSec = this.getElapsedRecordingSec();
+              const eventStart = typeof event.startSec === "number" && Number.isFinite(event.startSec)
+                ? Math.max(0, this.liveSessionElapsedOffsetSec + event.startSec)
+                : null;
+              if (this.livePartialWordTimes.length === 0) {
+                const baseSec = eventStart !== null ? eventStart : Math.max(0, nowSec - 0.8);
+                for (let k = 0; k < pWords.length; k++) {
+                  this.livePartialWordTimes.push(baseSec + k * 0.25);
+                }
+              } else if (pWords.length > this.livePartialWordTimes.length) {
+                const tWord = Math.max(this.livePartialWordTimes[this.livePartialWordTimes.length - 1] || 0, nowSec - 0.6);
+                while (this.livePartialWordTimes.length < pWords.length) {
+                  this.livePartialWordTimes.push(tWord);
+                }
+              } else if (pWords.length < this.livePartialWordTimes.length) {
+                this.livePartialWordTimes.length = pWords.length;
+              }
+              this.liveUtteranceStartSec = this.livePartialWordTimes[0] ?? eventStart ?? Math.max(0, nowSec - 0.8);
+            } else {
+              this.livePartialWordTimes.length = 0;
+              this.liveUtteranceStartSec = null;
+            }
           }
 
           if (revLimit < 0) {
@@ -3529,27 +4131,47 @@ class RecognitionManager {
 
           this.liveUtteranceDisplayed = nextPartial;
           this.currentPartial = nextPartial;
-          callbacks?.onTranscriptUpdate?.(this.joinCommittedChunks(), this.currentPartial);
-          if (this.liveInsertInEditor) {
-            // Avoid expensive workspace scan on every partial frame when current target is still valid
-            const needsTargetRefresh =
-              (!this.targetEditor && (!this.targetDomEl || !this.targetDomEl.isConnected)) ||
-              (this.targetDomEl && !this.targetDomEl.isConnected);
-            if (needsTargetRefresh) {
-              this.syncLiveTargetToCurrent();
+          this.schedulePartialUiWork(() => {
+            if (!this.isRecording || this.isPaused) return;
+            callbacks?.onTranscriptUpdate?.(this.committedTextCache, this.currentPartial);
+            if (this.liveInsertInEditor) {
+              const needsTargetRefresh =
+                (!this.targetEditor && (!this.targetDomEl || !this.targetDomEl.isConnected)) ||
+                (this.targetDomEl && !this.targetDomEl.isConnected);
+              if (needsTargetRefresh) {
+                this.syncLiveTargetToCurrent();
+              }
+              if (this.targetEditor) {
+                this.editorIntegration.updateInterim(this.targetEditor, this.currentPartial);
+              } else if (this.targetDomEl) {
+                this.domIntegration.applySessionText(this.targetDomEl, getCombinedText());
+              }
             }
-            if (this.targetEditor) {
-              this.editorIntegration.updateInterim(this.targetEditor, nextPartial);
-            } else if (this.targetDomEl) {
-              this.domIntegration.applySessionText(this.targetDomEl, getCombinedText());
-            }
-          }
+          });
         } else if (event.type === "commit") {
+          this.cancelPendingPartialRaf();
           let commitText = String(event.text || "").trim();
-          const utteranceTs = this.liveUtteranceStartSec !== null
-            ? this.liveUtteranceStartSec
-            : this.getElapsedRecordingSec();
-          this.liveUtteranceStartSec = null;
+          const commitWordCount = commitText ? commitText.split(/\s+/).filter(Boolean).length : 0;
+          const nowLiveSec = this.getElapsedRecordingSec();
+          let utteranceTs;
+          if (typeof event.startSec === "number" && Number.isFinite(event.startSec)) {
+            utteranceTs = Math.max(0, this.liveSessionElapsedOffsetSec + event.startSec);
+          } else if (this.livePartialWordTimes.length > 0) {
+            utteranceTs = this.livePartialWordTimes[0];
+          } else if (this.liveUtteranceStartSec !== null) {
+            utteranceTs = this.liveUtteranceStartSec;
+          } else {
+            const estDur = Math.min(10, Math.max(0.8, commitWordCount * 0.35 + 0.6));
+            utteranceTs = Math.max(0, nowLiveSec - estDur);
+          }
+          if (commitWordCount > 0 && this.livePartialWordTimes.length > 0) {
+            this.livePartialWordTimes = this.livePartialWordTimes.slice(
+              Math.min(commitWordCount, this.livePartialWordTimes.length)
+            );
+          } else {
+            this.livePartialWordTimes.length = 0;
+          }
+          this.liveUtteranceStartSec = this.livePartialWordTimes.length > 0 ? this.livePartialWordTimes[0] : null;
           if (revLimit > 0 && this.liveLockedWordCount > 0 && commitText) {
             const words = commitText.split(/\s+/).filter(Boolean);
             commitText = words.slice(this.liveLockedWordCount).join(" ").trim();
@@ -3567,10 +4189,12 @@ class RecognitionManager {
             }
           }
         } else if (event.type === "replace") {
+          this.cancelPendingPartialRaf();
           const preservedPrefix = this.committedChunks.slice(0, this.streamCommittedStartIndex);
           const streamOnlyText = this.committedChunks.slice(this.streamCommittedStartIndex).join(" ").trim();
           const adjusted = applyRevisionWindow(streamOnlyText, event.text || "", revLimit);
           this.committedChunks = adjusted ? [...preservedPrefix, adjusted] : [...preservedPrefix];
+          this.rebuildCommittedCache();
           this.currentPartial = "";
           this.liveUtteranceDisplayed = "";
           this.liveLockedWordCount = 0;
@@ -3593,11 +4217,28 @@ class RecognitionManager {
 
     try {
       const maxRecordSamples = TARGET_SAMPLE_RATE * 3600;
-      const liveChunkLimitSec = Math.max(3, Math.min(20, Number(activeProfile?.liveChunkSeconds) || 5));
+      const liveChunkLimitSec = Math.max(2, Math.min(20, Number(activeProfile?.liveChunkSeconds) || 4));
       const liveChunkMaxSamples = TARGET_SAMPLE_RATE * liveChunkLimitSec;
-      const minSpeechSamples = Math.floor(TARGET_SAMPLE_RATE * 0.8);
+      const minSpeechSamples = Math.floor(TARGET_SAMPLE_RATE * 0.55);
+
+      // Direct MessageChannel pipe: AudioWorklet -> TinyASR Worker with ZERO main-thread hop!
+      let directPortForWorklet = null;
+      if (!this.apiLiveActive && typeof MessageChannel !== "undefined") {
+        try {
+          const ch = new MessageChannel();
+          if (this.engine.attachDirectAudioPort(ch.port2)) {
+            directPortForWorklet = ch.port1;
+          } else {
+            try { ch.port1.close(); ch.port2.close(); } catch (_) {}
+          }
+        } catch (_) {
+          directPortForWorklet = null;
+        }
+      }
 
       await this.audio.start({
+        directPort: directPortForWorklet,
+        sendPcmToMain: this.apiLiveActive || this.recordAudioEnabled,
         onPcmChunk: (chunk) => {
           if (this.recordAudioEnabled && this.recordedSampleCount < maxRecordSamples) {
             this.recordedPcmChunks.push(new Float32Array(chunk));
@@ -3608,7 +4249,7 @@ class RecognitionManager {
             this.apiLivePcmChunks.push(new Float32Array(chunk));
             this.apiLiveSamples += chunk.length;
             const now = Date.now();
-            const silentLongEnough = this.apiLiveSpeechDetected && this.apiLiveLastVoiceMs > 0 && (now - this.apiLiveLastVoiceMs > 1100);
+            const silentLongEnough = this.apiLiveSpeechDetected && this.apiLiveLastVoiceMs > 0 && (now - this.apiLiveLastVoiceMs > 650);
             if (
               (silentLongEnough && this.apiLiveSamples >= minSpeechSamples) ||
               this.apiLiveSamples >= liveChunkMaxSamples
@@ -3621,7 +4262,7 @@ class RecognitionManager {
                 this.apiLiveSamples = 0;
               }
             }
-          } else if (this.engine.state === "listening") {
+          } else if (!directPortForWorklet && this.engine.state === "listening") {
             this.engine.pushAudioChunk(chunk);
           }
         },
@@ -3729,6 +4370,7 @@ class RecognitionManager {
       this.pausedAt = 0;
       this.pausedTotalMs = 0;
       await this.audio.stop();
+      this.engine.detachDirectAudioPort();
 
       if (this.apiLiveActive) {
         this.callbacks?.onStatus?.(ui.finalizing);
@@ -3753,6 +4395,9 @@ class RecognitionManager {
         this.unsubscribeEngine = null;
       }
 
+      if (this.liveInsertInEditor && this.targetEditor) {
+        this.editorIntegration.finalizeLiveWidget(this.targetEditor);
+      }
       const fullText = stripFeedTrailingPeriods([this.joinCommittedChunks(), this.currentPartial].filter(Boolean).join(" ").trim());
       if (this.liveInsertInEditor && this.targetDomEl) {
         this.domIntegration.finalizeSession(this.targetDomEl);
@@ -3827,6 +4472,8 @@ class RecognitionManager {
     let fileDurationSec = 0;
     let effectiveRangeStartSec = (range && Number.isFinite(range.start)) ? Math.max(0, Math.floor(range.start)) : 0;
     let effectiveRangeEndSec = (range && Number.isFinite(range.end) && range.end !== Infinity) ? Math.max(0, Math.floor(range.end)) : 0;
+    let exactRangeStartSec = (range && Number.isFinite(range.start)) ? Math.max(0, range.start) : 0;
+    let exactRangeEndSec = 0;
     let lastPositionSec = effectiveRangeStartSec;
     let lastPercent = 0;
 
@@ -3922,6 +4569,8 @@ class RecognitionManager {
       let endSample = decoded.length;
       effectiveRangeStartSec = 0;
       effectiveRangeEndSec = fileDurationSec;
+      exactRangeStartSec = 0;
+      exactRangeEndSec = decoded.duration || (decoded.length / srcRate) || fileDurationSec;
 
       if (range && Number.isFinite(range.start)) {
         const rangeStartSec = Math.max(0, range.start);
@@ -3940,6 +4589,8 @@ class RecognitionManager {
           endSample = Math.max(startSample + 1, Math.min(decoded.length, Math.floor(rangeEndSec * srcRate)));
           effectiveRangeStartSec = Math.floor(rangeStartSec);
           effectiveRangeEndSec = Math.max(effectiveRangeStartSec + 1, Math.floor(rangeEndSec));
+          exactRangeStartSec = startSample / srcRate;
+          exactRangeEndSec = endSample / srcRate;
         }
       }
       lastPositionSec = effectiveRangeStartSec;
@@ -4144,39 +4795,129 @@ class RecognitionManager {
             : (fa ? "در حال تبدیل فایل به متن…" : "Transcribing audio file…")
         );
 
+        const segStartExactSec = exactRangeStartSec + segStart / TARGET_SAMPLE_RATE;
+        let currentChunkStartSec = segStartExactSec;
+        let currentChunkEndSec = segStartExactSec;
+        let segLastEmittedSec = segStartExactSec;
+        let partialWordTimes = [];
+
         currentSegCommitted = "";
         partialText = "";
         let segCommitCount = 0;
         let segPartialCount = 0;
-        let utteranceStartSec = null;
+
+        const appendCommitPiece = (decorated) => {
+          if (!decorated) return;
+          currentSegCommitted = currentSegCommitted
+            ? (decorated.startsWith("\n") ? `${currentSegCommitted}${decorated}` : `${currentSegCommitted} ${decorated}`)
+            : decorated;
+          callbacks?.onCommitChunk?.(decorated);
+        };
+
+        const emitTimedWordsOrChunk = (cleanCommit, timedWords, fallbackStartSec) => {
+          if (!cleanCommit) return;
+          if (includeTimestamps && Array.isArray(timedWords) && timedWords.length > 0) {
+            let groupWords = [];
+            let groupStartSec = null;
+            const flushGroup = () => {
+              if (!groupWords.length) return;
+              const chunkText = stripFeedTrailingPeriods(
+                groupWords.join(" ").replace(/\s+([.,!?;:،؛؟])/g, "$1").trim()
+              );
+              if (chunkText) {
+                const secToUse = groupStartSec !== null ? groupStartSec : fallbackStartSec;
+                const clampedSec = Math.min(exactRangeEndSec, Math.max(segLastEmittedSec, secToUse));
+                segLastEmittedSec = clampedSec;
+                appendCommitPiece(decorateChunkWithTimestamp(chunkText, clampedSec));
+              }
+              groupWords = [];
+              groupStartSec = null;
+            };
+
+            for (const w of timedWords) {
+              const wAbsSec = typeof w.startSec === "number" && Number.isFinite(w.startSec)
+                ? Math.min(exactRangeEndSec, Math.max(segStartExactSec, segStartExactSec + w.startSec))
+                : null;
+              if (
+                groupWords.length > 0 &&
+                wAbsSec !== null &&
+                tsInterval > 0 &&
+                lastStampedFileSec >= 0 &&
+                (Math.floor(wAbsSec) - lastStampedFileSec >= tsInterval)
+              ) {
+                flushGroup();
+              }
+              if (groupStartSec === null && wAbsSec !== null) {
+                groupStartSec = wAbsSec;
+              }
+              groupWords.push(w.text);
+            }
+            flushGroup();
+            return;
+          }
+
+          const clampedSec = Math.min(exactRangeEndSec, Math.max(segLastEmittedSec, fallbackStartSec));
+          segLastEmittedSec = clampedSec;
+          appendCommitPiece(decorateChunkWithTimestamp(cleanCommit, clampedSec));
+        };
 
         await this.engine.startStream(language);
         streamStarted = true;
 
         this.unsubscribeEngine = this.engine.onResult((event) => {
           if (event.type === "partial") {
-            if (utteranceStartSec === null && String(event.text || "").trim()) {
-              // Compensate ~1s VAD onset buffer so timestamp lands cleanly at start of speech
-              utteranceStartSec = Math.max(effectiveRangeStartSec, lastPositionSec - 1);
-            }
+            const nextP = String(event.text || "").trim();
             partialText = event.text;
+            if (nextP) {
+              const pWords = nextP.split(/\s+/).filter(Boolean);
+              const evStartAbs = typeof event.startSec === "number" && Number.isFinite(event.startSec)
+                ? Math.min(exactRangeEndSec, Math.max(segStartExactSec, segStartExactSec + event.startSec))
+                : null;
+              if (partialWordTimes.length === 0) {
+                const anchor = evStartAbs !== null
+                  ? evStartAbs
+                  : Math.max(segLastEmittedSec, segStartExactSec, currentChunkStartSec - 0.65);
+                const spanEnd = Math.max(anchor, currentChunkEndSec - 0.35);
+                for (let k = 0; k < pWords.length; k++) {
+                  const frac = pWords.length > 1 ? k / (pWords.length - 1) : 0;
+                  partialWordTimes.push(anchor + (spanEnd - anchor) * frac);
+                }
+              } else if (pWords.length > partialWordTimes.length) {
+                const prevLast = partialWordTimes[partialWordTimes.length - 1] ?? segStartExactSec;
+                const newWordSec = Math.max(prevLast, currentChunkStartSec - 0.45);
+                while (partialWordTimes.length < pWords.length) {
+                  partialWordTimes.push(newWordSec);
+                }
+              } else if (pWords.length < partialWordTimes.length) {
+                partialWordTimes.length = pWords.length;
+              }
+            } else {
+              partialWordTimes.length = 0;
+            }
             if (++segPartialCount % 25 === 0) {
               const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
               callbacks?.onTranscriptUpdate?.(combinedCommitted, partialText);
             }
           } else if (event.type === "commit") {
             const cleanCommit = stripFeedTrailingPeriods(event.text);
-            const stampSec = utteranceStartSec !== null
-              ? utteranceStartSec
-              : Math.max(effectiveRangeStartSec, lastPositionSec - 1);
-            utteranceStartSec = null;
-            if (cleanCommit) {
-              const decorated = decorateChunkWithTimestamp(cleanCommit, stampSec);
-              currentSegCommitted = currentSegCommitted
-                ? (decorated.startsWith("\n") ? `${currentSegCommitted}${decorated}` : `${currentSegCommitted} ${decorated}`)
-                : decorated;
-              callbacks?.onCommitChunk?.(decorated);
+            const commitWordCount = cleanCommit ? cleanCommit.split(/\s+/).filter(Boolean).length : 0;
+            let stampSec;
+            if (typeof event.startSec === "number" && Number.isFinite(event.startSec)) {
+              stampSec = segStartExactSec + event.startSec;
+            } else if (partialWordTimes.length > 0) {
+              stampSec = partialWordTimes[0];
+            } else {
+              const estDur = Math.min(12, Math.max(0.8, commitWordCount * 0.36 + 0.7));
+              stampSec = Math.max(segLastEmittedSec, segStartExactSec, currentChunkEndSec - estDur);
             }
+
+            if (commitWordCount > 0 && partialWordTimes.length > 0) {
+              partialWordTimes = partialWordTimes.slice(Math.min(commitWordCount, partialWordTimes.length));
+            } else {
+              partialWordTimes.length = 0;
+            }
+
+            emitTimedWordsOrChunk(cleanCommit, event.words, stampSec);
             partialText = "";
             if (++segCommitCount % 2 === 0) {
               const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
@@ -4184,11 +4925,14 @@ class RecognitionManager {
             }
           } else if (event.type === "replace") {
             const cleanRep = stripFeedTrailingPeriods(event.text || "");
-            utteranceStartSec = null;
+            partialWordTimes.length = 0;
             if (!includeTimestamps) {
               currentSegCommitted = cleanRep;
             } else if (cleanRep && !currentSegCommitted) {
-              currentSegCommitted = decorateChunkWithTimestamp(cleanRep, effectiveRangeStartSec + segIdx * SEGMENT_SECONDS);
+              const repSec = typeof event.startSec === "number" && Number.isFinite(event.startSec)
+                ? segStartExactSec + event.startSec
+                : segStartExactSec;
+              emitTimedWordsOrChunk(cleanRep, event.words, repSec);
             }
             partialText = "";
             const combinedCommitted = [transcriptSoFar, currentSegCommitted].filter(Boolean).join(" ").trim();
@@ -4212,6 +4956,8 @@ class RecognitionManager {
           }
 
           const count = Math.min(chunkSize, segEnd - offset);
+          currentChunkStartSec = exactRangeStartSec + offset / TARGET_SAMPLE_RATE;
+          currentChunkEndSec = exactRangeStartSec + (offset + count) / TARGET_SAMPLE_RATE;
           const chunk = monoData.slice(offset, offset + count);
           const t0 = performance.now();
           await this.engine.pushAudioChunkAndWait(chunk, 60000);
@@ -4272,7 +5018,10 @@ class RecognitionManager {
         const cleanLeftoverPartial = stripFeedTrailingPeriods(partialText);
         let decoratedLeftover = "";
         if (cleanLeftoverPartial) {
-          const leftoverSec = utteranceStartSec !== null ? utteranceStartSec : lastPositionSec;
+          const leftoverWords = cleanLeftoverPartial.split(/\s+/).filter(Boolean).length;
+          const leftoverSec = partialWordTimes.length > 0
+            ? partialWordTimes[0]
+            : Math.max(segLastEmittedSec, segStartExactSec, currentChunkEndSec - Math.min(10, leftoverWords * 0.36 + 0.5));
           decoratedLeftover = decorateChunkWithTimestamp(cleanLeftoverPartial, leftoverSec);
           callbacks?.onCommitChunk?.(decoratedLeftover);
         }
@@ -4409,6 +5158,7 @@ class RecognitionManager {
     this.clearTimer();
     this.clearInMemoryBuffers();
     await this.audio.stop();
+    this.engine.detachDirectAudioPort();
 
     if (this.engine.state === "listening") await this.engine.forceReset();
     if (this.targetEditor) this.editorIntegration.cancelSession(this.targetEditor);
@@ -5578,6 +6328,10 @@ class InlineRecorderUI {
     this.recordAudio = Boolean(options.recordAudio);
     this.micButton = null;
     this.pauseButton = null;
+    this.directBar = null;
+    this.directTimerEl = null;
+    this.directPauseBtn = null;
+    this.directStopBtn = null;
     this.toolbar = null;
     this.toolbarPauseBtn = null;
     this.isPaused = false;
@@ -5590,12 +6344,8 @@ class InlineRecorderUI {
     this.rafId = null;
     this._lastRepositionAt = 0;
     this.isMobile = isMobilePlatform();
-    this.mobileKbOpen = false;
-    this.mobileLastKbHeight = 0;
-    this.mobileBaseHeight = typeof window !== "undefined"
-      ? Math.max(window.innerHeight || 0, window.visualViewport?.height || 0)
-      : 0;
-    this.mobileResizeTimer = null;
+    this.mobileSyncTimers = [];
+    this.mobileBodyObserver = null;
     this.suppressed = false;
     this.isCloseMode = false;
     this.longPressTimer = null;
@@ -5618,18 +6368,20 @@ class InlineRecorderUI {
         this.target.type = "dom";
         this.target.domEl = el;
         this.target.editor = null;
-        if (!this.isMobile) this.scheduleReposition();
+        if (this.isMobile) this.scheduleMobileKeyboardSync(true);
+        else this.scheduleReposition();
       } else if (el && el.closest?.(".cm-content")) {
         this.refreshTargetPosition();
-        if (!this.isMobile) this.scheduleReposition();
+        if (this.isMobile) this.scheduleMobileKeyboardSync(true);
+        else this.scheduleReposition();
       }
     };
-    this.viewportResizeListener = () => this.scheduleMobileKeyboardSync();
+    this.boundFocusOut = () => {
+      if (this.isMobile) this.scheduleMobileKeyboardSync(true);
+    };
+    this.viewportResizeListener = () => this.scheduleMobileKeyboardSync(false);
     this.orientationListener = () => {
-      this.mobileBaseHeight = Math.max(window.innerHeight || 0, window.visualViewport?.height || 0);
-      this.mobileKbOpen = false;
-      this.mobileLastKbHeight = 0;
-      this.scheduleMobileKeyboardSync();
+      this.scheduleMobileKeyboardSync(true);
     };
     this.boundOutsidePointerDown = (e) => {
       if (this.isCloseMode && this.micButton && !this.micButton.contains(e.target)) {
@@ -5645,6 +6397,7 @@ class InlineRecorderUI {
     const disp = next ? "none" : "";
     if (this.micButton) this.micButton.style.display = disp;
     if (this.pauseButton) this.pauseButton.style.display = disp;
+    if (this.directBar) this.directBar.style.display = disp;
   }
 
   open() {
@@ -5664,13 +6417,27 @@ class InlineRecorderUI {
     document.addEventListener("pointerdown", this.boundOutsidePointerDown, true);
 
     if (this.isMobile) {
-      // On mobile: NEVER move mic on scroll/selection/keyup! Only smoothly rise on keyboard open/close.
+      document.addEventListener("focusout", this.boundFocusOut, true);
       window.addEventListener("orientationchange", this.orientationListener);
+      window.addEventListener("resize", this.viewportResizeListener);
       if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", this.viewportResizeListener);
-      } else {
-        window.addEventListener("resize", this.viewportResizeListener);
+        window.visualViewport.addEventListener("scroll", this.viewportResizeListener);
       }
+      // Watch Obsidian Mobile body keyboard height/class changes only (ignore unrelated class noise)
+      if (typeof MutationObserver !== "undefined" && document.body) {
+        this._lastBodyKbVal = "";
+        this.mobileBodyObserver = new MutationObserver(() => {
+          const kbVal = document.body.style.getPropertyValue("--keyboard-height") || "";
+          const kbClass = document.body.classList.contains("is-mobile-keyboard-open") ? "1" : "0";
+          const sig = `${kbVal}|${kbClass}`;
+          if (sig === this._lastBodyKbVal) return;
+          this._lastBodyKbVal = sig;
+          this.scheduleMobileKeyboardSync(false);
+        });
+        this.mobileBodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+      }
+      this.scheduleMobileKeyboardSync(true);
     } else {
       document.addEventListener("selectionchange", this.boundReposition);
       document.addEventListener("keyup", this.boundReposition);
@@ -5681,14 +6448,33 @@ class InlineRecorderUI {
     }
   }
 
-  scheduleMobileKeyboardSync() {
-    if (this.mobileResizeTimer !== null) {
-      window.clearTimeout(this.mobileResizeTimer);
+  clearMobileSyncTimers() {
+    for (const id of this.mobileSyncTimers) {
+      window.clearTimeout(id);
     }
-    this.mobileResizeTimer = window.setTimeout(() => {
-      this.mobileResizeTimer = null;
-      this.syncMobilePosition();
-    }, 100);
+    this.mobileSyncTimers.length = 0;
+  }
+
+  scheduleMobileKeyboardSync(multiPass = false) {
+    if (!this.isMobile) return;
+    this.clearMobileSyncTimers();
+    const delays = multiPass ? [40, 180, 360] : [50, 220];
+    for (const ms of delays) {
+      const id = window.setTimeout(() => {
+        this.syncMobilePosition();
+      }, ms);
+      this.mobileSyncTimers.push(id);
+    }
+  }
+
+  dismissMobileEditorKeyboard() {
+    if (!this.isMobile) return;
+    // Close soft keyboard when dictating into Markdown editor so the full note & controls stay visible
+    const active = document.activeElement;
+    if (active && active.closest?.(".cm-content") && typeof active.blur === "function") {
+      try { active.blur(); } catch (_) {}
+      this.scheduleMobileKeyboardSync(true);
+    }
   }
 
   scheduleReposition() {
@@ -5768,6 +6554,7 @@ class InlineRecorderUI {
     });
 
     button.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
       if (e.button !== undefined && e.button !== 0) return;
       if (this.isCloseMode) return;
 
@@ -5876,49 +6663,29 @@ class InlineRecorderUI {
     button.setAttribute("aria-label", button.title);
   }
 
-  computeMobileKeyboardHeight() {
-    const vv = window.visualViewport;
-    const winH = window.innerHeight || 0;
-    const vvH = vv ? vv.height : winH;
-    // Track tallest seen viewport height (excluding keyboard) in current orientation
-    if (vvH > this.mobileBaseHeight) {
-      this.mobileBaseHeight = vvH;
-    }
-    if (winH > this.mobileBaseHeight) {
-      this.mobileBaseHeight = winH;
-    }
-    const rawKb = Math.max(0, Math.round(this.mobileBaseHeight - vvH));
-
-    // Hysteresis prevents annoying micro-bounces from toolbar/suggestion bar changes
-    if (!this.mobileKbOpen && rawKb > 140) {
-      this.mobileKbOpen = true;
-      this.mobileLastKbHeight = rawKb;
-    } else if (this.mobileKbOpen && rawKb < 80) {
-      this.mobileKbOpen = false;
-      this.mobileLastKbHeight = 0;
-    } else if (this.mobileKbOpen && Math.abs(rawKb - this.mobileLastKbHeight) >= 35) {
-      this.mobileLastKbHeight = rawKb;
-    }
-    return this.mobileKbOpen ? this.mobileLastKbHeight : 0;
-  }
-
   positionMicButton() {
     if (!this.micButton) return;
 
-    // On mobile: ALWAYS stay anchored cleanly in a fixed bottom corner, gliding up ONLY with keyboard
+    // On mobile: ALWAYS anchor via exact visual viewport + Obsidian mobile-toolbar geometry (top-based)
+    // so it NEVER falls behind the keyboard and NEVER escapes off the top of the screen.
     if (this.isMobile) {
-      const kbHeight = this.computeMobileKeyboardHeight();
+      const bounds = getMobileSafeRect();
+      const btnSize = 46;
       const sideLeft = this.micPosition === "bottom-left";
-      const bottomPx = kbHeight > 0 ? (kbHeight + 56) : 74;
+      const topPx = Math.max(bounds.safeTop, bounds.safeBottom - btnSize - 14);
 
       this.micButton.classList.add("is-mobile-fixed");
       this.micButton.classList.remove("is-fixed-br", "is-fixed-bl");
-      this.micButton.style.top = "auto";
+      this.micButton.style.top = `${topPx}px`;
+      this.micButton.style.bottom = "auto";
       this.micButton.style.transform = "none";
-      this.micButton.style.bottom = `calc(${bottomPx}px + env(safe-area-inset-bottom))`;
-      this.micButton.style.left = sideLeft ? "18px" : "auto";
-      this.micButton.style.right = sideLeft ? "auto" : "18px";
-      if (this.suppressed) this.micButton.style.display = "none";
+      this.micButton.style.left = sideLeft ? `${bounds.visLeft + 16}px` : "auto";
+      this.micButton.style.right = sideLeft ? "auto" : "16px";
+      if (this.suppressed || this.directBar) {
+        this.micButton.style.display = "none";
+      } else {
+        this.micButton.style.display = "";
+      }
       this.positionDirectPauseButton();
       return;
     }
@@ -6017,16 +6784,137 @@ class InlineRecorderUI {
 
   syncMobilePosition() {
     this.positionMicButton();
-    if (!this.toolbar || !this.previewPanel) return;
-    if (!this.isMobile && window.innerWidth > 520) {
-      this.toolbar.style.bottom = "";
-      this.previewPanel.style.bottom = "";
+    if (this.isMobile) {
+      const bounds = getMobileSafeRect();
+
+      if (this.directBar) {
+        const barH = this.directBar.offsetHeight || 48;
+        const barTop = Math.max(bounds.safeTop, bounds.safeBottom - barH - 12);
+        this.directBar.style.top = `${barTop}px`;
+        this.directBar.style.bottom = "auto";
+        this.directBar.style.left = "50%";
+        this.directBar.style.transform = "translateX(-50%)";
+      }
+
+      if (this.toolbar && this.previewPanel) {
+        const barH = this.toolbar.offsetHeight || 50;
+        const barTop = Math.max(bounds.safeTop + 76, bounds.safeBottom - barH - 10);
+        this.toolbar.style.top = `${barTop}px`;
+        this.toolbar.style.bottom = "auto";
+        this.toolbar.style.left = `${bounds.visLeft + 10}px`;
+        this.toolbar.style.right = "10px";
+        this.toolbar.style.transform = "none";
+
+        const availAbove = Math.max(76, barTop - bounds.safeTop - 10);
+        const maxPanelH = Math.min(220, availAbove);
+        this.previewPanel.style.maxHeight = `${maxPanelH}px`;
+        const panelH = Math.min(maxPanelH, this.previewPanel.offsetHeight || maxPanelH);
+        const panelTop = Math.max(bounds.safeTop, barTop - panelH - 8);
+        this.previewPanel.style.top = `${panelTop}px`;
+        this.previewPanel.style.bottom = "auto";
+        this.previewPanel.style.left = `${bounds.visLeft + 10}px`;
+        this.previewPanel.style.right = "10px";
+        this.previewPanel.style.transform = "none";
+      }
+
+      if (this.downloadBar) {
+        const dlH = this.downloadBar.offsetHeight || 56;
+        const dlTop = Math.max(bounds.safeTop, bounds.safeBottom - dlH - 12);
+        this.downloadBar.style.top = `${dlTop}px`;
+        this.downloadBar.style.bottom = "auto";
+      }
       return;
     }
-    const kbHeight = this.computeMobileKeyboardHeight();
-    const baseBottom = kbHeight > 0 ? (kbHeight + 56) : 78;
-    this.toolbar.style.bottom = `calc(${baseBottom}px + env(safe-area-inset-bottom))`;
-    this.previewPanel.style.bottom = `calc(${baseBottom + 58}px + env(safe-area-inset-bottom))`;
+
+    if (!this.toolbar || !this.previewPanel) return;
+    if (window.innerWidth > 520) {
+      this.toolbar.style.top = "";
+      this.toolbar.style.bottom = "";
+      this.previewPanel.style.top = "";
+      this.previewPanel.style.bottom = "";
+      this.previewPanel.style.maxHeight = "";
+      return;
+    }
+    const bounds = getMobileSafeRect();
+    const barH = this.toolbar.offsetHeight || 50;
+    const barTop = Math.max(bounds.safeTop + 76, bounds.safeBottom - barH - 10);
+    this.toolbar.style.top = `${barTop}px`;
+    this.toolbar.style.bottom = "auto";
+    const maxPanelH = Math.min(220, Math.max(76, barTop - bounds.safeTop - 10));
+    this.previewPanel.style.maxHeight = `${maxPanelH}px`;
+    const panelH = Math.min(maxPanelH, this.previewPanel.offsetHeight || maxPanelH);
+    this.previewPanel.style.top = `${Math.max(bounds.safeTop, barTop - panelH - 8)}px`;
+    this.previewPanel.style.bottom = "auto";
+  }
+
+  createMobileDirectBar() {
+    this.removeMobileDirectBar();
+    if (!this.isMobile || !this.directMode) return;
+    if (this.micButton) this.micButton.style.display = "none";
+    this.removeDirectPauseButton();
+
+    const bar = document.createElement("div");
+    bar.className = "vt-direct-bar is-recording";
+    bar.setAttribute("dir", this.fa ? "rtl" : "ltr");
+    bar.addEventListener("pointerdown", (e) => e.stopPropagation());
+    bar.addEventListener("mousedown", (e) => e.preventDefault());
+
+    const dot = document.createElement("span");
+    dot.className = "vt-direct-dot";
+
+    const timer = document.createElement("span");
+    timer.className = "vt-direct-timer";
+    timer.setAttribute("dir", "ltr");
+    timer.textContent = "00:00";
+
+    const pauseBtn = document.createElement("button");
+    pauseBtn.type = "button";
+    pauseBtn.className = "vt-quickbar-action vt-quickbar-pause";
+    pauseBtn.title = this.fa ? "توقف موقت" : "Pause";
+    pauseBtn.setAttribute("aria-label", pauseBtn.title);
+    setIcon(pauseBtn, "pause");
+    pauseBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    pauseBtn.addEventListener("click", (e) => { e.stopPropagation(); this.togglePause(); });
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "vt-quickbar-action vt-quickbar-cancel";
+    cancelBtn.title = this.fa ? "لغو و پاک کردن متن این ضبط" : "Cancel and discard";
+    cancelBtn.setAttribute("aria-label", cancelBtn.title);
+    setIcon(cancelBtn, "x");
+    cancelBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    cancelBtn.addEventListener("click", (e) => { e.stopPropagation(); this.cancelRecording(); });
+
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "vt-quickbar-action vt-direct-stop";
+    stopBtn.title = this.fa ? "توقف و ذخیره" : "Stop and keep text";
+    stopBtn.setAttribute("aria-label", stopBtn.title);
+    setIcon(stopBtn, "square");
+    stopBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    stopBtn.addEventListener("click", (e) => { e.stopPropagation(); this.confirmRecording(); });
+
+    bar.append(dot, timer, pauseBtn, cancelBtn, stopBtn);
+    document.body.appendChild(bar);
+
+    this.directBar = bar;
+    this.directTimerEl = timer;
+    this.directPauseBtn = pauseBtn;
+    this.directStopBtn = stopBtn;
+    this.syncMobilePosition();
+    this.scheduleMobileKeyboardSync(true);
+  }
+
+  removeMobileDirectBar() {
+    this.directBar?.remove();
+    this.directBar = null;
+    this.directTimerEl = null;
+    this.directPauseBtn = null;
+    this.directStopBtn = null;
+    if (this.micButton && !this.suppressed) {
+      this.micButton.style.display = "";
+      this.positionMicButton();
+    }
   }
 
   showDownloadBar(label, percent = null, loadedBytes = 0, totalBytes = 0) {
@@ -6120,14 +7008,18 @@ class InlineRecorderUI {
       return;
     }
     if (this.isMobile) {
-      const kbHeight = this.mobileKbOpen ? this.mobileLastKbHeight : 0;
+      if (this.directBar) {
+        this.pauseButton.style.display = "none";
+        return;
+      }
+      const bounds = getMobileSafeRect();
       const sideLeft = this.micPosition === "bottom-left";
-      const bottomPx = (kbHeight > 0 ? (kbHeight + 56) : 74) + 7;
+      const topPx = Math.max(bounds.safeTop, bounds.safeBottom - 46 - 14 + 7);
       this.pauseButton.classList.add("is-mobile-fixed");
-      this.pauseButton.style.top = "auto";
-      this.pauseButton.style.bottom = `calc(${bottomPx}px + env(safe-area-inset-bottom))`;
-      this.pauseButton.style.left = sideLeft ? "72px" : "auto";
-      this.pauseButton.style.right = sideLeft ? "auto" : "72px";
+      this.pauseButton.style.top = `${topPx}px`;
+      this.pauseButton.style.bottom = "auto";
+      this.pauseButton.style.left = sideLeft ? `${bounds.visLeft + 70}px` : "auto";
+      this.pauseButton.style.right = sideLeft ? "auto" : "70px";
       return;
     }
     this.pauseButton.classList.remove("is-mobile-fixed");
@@ -6175,6 +7067,14 @@ class InlineRecorderUI {
     }
     if (this.toolbar) {
       this.toolbar.classList.toggle("is-paused", paused);
+    }
+    if (this.directPauseBtn) {
+      this.directPauseBtn.classList.toggle("is-paused", paused);
+      this.directPauseBtn.empty();
+      setIcon(this.directPauseBtn, paused ? "play" : "pause");
+    }
+    if (this.directBar) {
+      this.directBar.classList.toggle("is-paused", paused);
     }
   }
 
@@ -6287,13 +7187,22 @@ class InlineRecorderUI {
     this.isPaused = false;
     this.currentTranscript = "";
 
+    // On mobile, close editor soft keyboard when starting dictation so controls & text stay clear
+    this.dismissMobileEditorKeyboard();
+
     if (this.directMode) {
       if (!this.micButton) this.createMicButton();
-      this.updateMicButtonVisual(this.micButton, "preparing");
+      if (this.isMobile) {
+        this.createMobileDirectBar();
+        if (this.directBar) this.directBar.classList.add("is-preparing");
+      } else {
+        this.updateMicButtonVisual(this.micButton, "preparing");
+      }
     } else {
       this.createToolbar();
       this.statusEl.textContent = this.fa ? "آماده‌سازی…" : "Preparing…";
       this.toolbar.classList.add("is-preparing");
+      if (this.isMobile) this.scheduleMobileKeyboardSync(true);
     }
 
     try {
@@ -6345,26 +7254,40 @@ class InlineRecorderUI {
               }
             }
             if (this.directMode) {
-              this.updateMicButtonVisual(this.micButton, listening ? "recording" : "idle");
-              if (listening) this.createDirectPauseButton();
-              else this.removeDirectPauseButton();
+              if (this.isMobile) {
+                if (listening) {
+                  if (!this.directBar) this.createMobileDirectBar();
+                  this.directBar?.classList.remove("is-preparing");
+                  this.directBar?.classList.add("is-recording");
+                } else {
+                  this.removeMobileDirectBar();
+                }
+              } else {
+                this.updateMicButtonVisual(this.micButton, listening ? "recording" : "idle");
+                if (listening) this.createDirectPauseButton();
+                else this.removeDirectPauseButton();
+              }
             } else if (this.toolbar) {
               this.toolbar.classList.toggle("is-recording", listening);
+              if (this.isMobile) this.syncMobilePosition();
             }
           },
           onVolume: () => {},
           onDurationTick: (seconds) => {
-            if (this.timerEl) {
-              const m = String(Math.floor(seconds / 60)).padStart(2, "0");
-              const s = String(seconds % 60).padStart(2, "0");
-              this.timerEl.textContent = `${m}:${s}`;
-            }
+            const m = String(Math.floor(seconds / 60)).padStart(2, "0");
+            const s = String(seconds % 60).padStart(2, "0");
+            const clock = `${m}:${s}`;
+            if (this.timerEl) this.timerEl.textContent = clock;
+            if (this.directTimerEl) this.directTimerEl.textContent = clock;
           },
           onTranscriptUpdate: (committed, partial) => {
-            this.currentTranscript = stripFeedTrailingPeriods([committed, partial].filter(Boolean).join(" ").trim());
             if (this.directMode) {
+              // Fast path in Direct Mode: skip O(N) full-string rebuild on every partial tick
               if (!this.isMobile && this.micPosition === "cursor") this.scheduleReposition();
-            } else if (this.previewTextEl) {
+              return;
+            }
+            this.currentTranscript = stripFeedTrailingPeriods([committed, partial].filter(Boolean).join(" ").trim());
+            if (this.previewTextEl) {
               const text = this.currentTranscript;
               this.previewTextEl.textContent = text || (this.fa ? "در حال شنیدن…" : "Listening…");
               this.previewPanel.classList.toggle("is-empty", !text);
@@ -6386,10 +7309,12 @@ class InlineRecorderUI {
       const message = error instanceof Error ? error.message : String(error);
       avakNotice(message);
       this.removeToolbar();
+      this.removeMobileDirectBar();
       this.createMicButton();
     } finally {
       this.isBusy = false;
       this.toolbar?.classList.remove("is-preparing");
+      this.directBar?.classList.remove("is-preparing");
     }
   }
 
@@ -6426,6 +7351,7 @@ class InlineRecorderUI {
       if (notes.length) avakNotice(notes.join(" · "));
 
       this.removeToolbar();
+      this.removeMobileDirectBar();
       this.currentTranscript = "";
       this.isListening = false;
 
@@ -6442,6 +7368,7 @@ class InlineRecorderUI {
       const message = error instanceof Error ? error.message : String(error);
       avakNotice(message);
       this.removeToolbar();
+      this.removeMobileDirectBar();
       this.createMicButton();
     } finally {
       this.isBusy = false;
@@ -6456,6 +7383,7 @@ class InlineRecorderUI {
       if (this.isListening || this.recognition.isRecording) await this.recognition.cancel();
       this.currentTranscript = "";
       this.removeToolbar();
+      this.removeMobileDirectBar();
       this.createMicButton();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -6491,11 +7419,13 @@ class InlineRecorderUI {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
-    if (this.mobileResizeTimer !== null) {
-      window.clearTimeout(this.mobileResizeTimer);
-      this.mobileResizeTimer = null;
+    this.clearMobileSyncTimers();
+    if (this.mobileBodyObserver) {
+      try { this.mobileBodyObserver.disconnect(); } catch (_) {}
+      this.mobileBodyObserver = null;
     }
     document.removeEventListener("focusin", this.boundFocusIn, true);
+    document.removeEventListener("focusout", this.boundFocusOut, true);
     document.removeEventListener("selectionchange", this.boundReposition);
     document.removeEventListener("keyup", this.boundReposition);
     document.removeEventListener("mouseup", this.boundReposition);
@@ -6510,8 +7440,10 @@ class InlineRecorderUI {
     }
     if (window.visualViewport) {
       window.visualViewport.removeEventListener("resize", this.viewportResizeListener);
+      window.visualViewport.removeEventListener("scroll", this.viewportResizeListener);
     }
     this.hideDownloadBar();
+    this.removeMobileDirectBar();
     this.removeMicButton();
     this.removeToolbar();
   }
@@ -8552,52 +9484,125 @@ function createAvakTimestampEditorExtension(plugin) {
   try {
     const cmView = require("@codemirror/view");
     const cmState = require("@codemirror/state");
-    if (!cmView?.ViewPlugin || !cmView?.Decoration || !cmState?.RangeSetBuilder) return null;
+    if (!cmView?.ViewPlugin || !cmView?.Decoration || !cmView?.WidgetType || !cmState?.RangeSetBuilder) return null;
 
-    const { ViewPlugin, Decoration } = cmView;
+    const { ViewPlugin, Decoration, WidgetType } = cmView;
     const { RangeSetBuilder } = cmState;
-    const tsRe = /(^|[^\[])(\[(\d{1,2}:\d{2}(?::\d{2})?)\])(?!\]|\()/g;
+    const tsRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
+
+    class AvakTimestampWidget extends WidgetType {
+      constructor(clock, sec) {
+        super();
+        this.clock = clock;
+        this.sec = sec;
+      }
+
+      eq(other) {
+        return other instanceof AvakTimestampWidget && other.clock === this.clock && other.sec === this.sec;
+      }
+
+      toDOM() {
+        const span = document.createElement("span");
+        span.className = "vt-ts-pill vt-ts-widget";
+        span.setAttribute("dir", "ltr");
+        span.setAttribute("contenteditable", "false");
+        span.dataset.avakSec = String(this.sec);
+        span.textContent = this.clock;
+        span.title = plugin?.settings?.uiLanguage === "fa"
+          ? `پخش از ${this.clock} (آواک)`
+          : `Play from ${this.clock} (Avak)`;
+
+        // Prevent editor cursor from jumping into raw [MM:SS] when tapping/clicking the pill
+        span.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        span.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const notePath = plugin?.app?.workspace?.getActiveFile?.()?.path || "";
+          plugin?.playTimestampFromNote?.(this.sec, notePath);
+        });
+        return span;
+      }
+
+      ignoreEvent(event) {
+        return Boolean(
+          event &&
+          (event.type === "mousedown" ||
+            event.type === "mouseup" ||
+            event.type === "click" ||
+            event.type === "pointerdown" ||
+            event.type === "pointerup" ||
+            event.type === "touchstart" ||
+            event.type === "touchend")
+        );
+      }
+    }
 
     return ViewPlugin.fromClass(
       class {
         constructor(view) {
+          this.hasAnyPills = false;
           this.decorations = this.buildDecorations(view);
         }
         update(update) {
           if (update.docChanged || update.viewportChanged) {
             this.decorations = this.buildDecorations(update.view);
+          } else if (update.selectionSet && this.hasAnyPills) {
+            this.decorations = this.buildDecorations(update.view);
           }
         }
         buildDecorations(view) {
           const builder = new RangeSetBuilder();
+          // Only render unified widget pills in Live Preview; keep Source Mode raw & clean
+          if (editorLivePreviewField) {
+            try {
+              const isLive = view.state.field(editorLivePreviewField, false);
+              if (isLive === false) return builder.finish();
+            } catch (_) {}
+          }
+
+          const selRanges = view.state.selection?.ranges || [];
+          const doc = view.state.doc;
+
           for (const { from, to } of view.visibleRanges) {
-            const slice = view.state.doc.sliceString(from, to);
+            const slice = doc.sliceString(from, to);
+            if (!slice.includes("[") || !slice.includes(":")) continue;
             tsRe.lastIndex = 0;
             let m;
             while ((m = tsRe.exec(slice)) !== null) {
               const leadLen = m[1] ? m[1].length : 0;
               const start = from + m.index + leadLen;
               const end = start + m[2].length;
+              if (start >= end) continue;
+              if (doc.lineAt(start).number !== doc.lineAt(end).number) continue;
+
+              // If the user explicitly placed their cursor inside this timestamp, show raw text for editing
+              let touchesSelection = false;
+              for (const r of selRanges) {
+                if (r.from <= end && r.to >= start) {
+                  touchesSelection = true;
+                  break;
+                }
+              }
+              if (touchesSelection) continue;
+
               const sec = parseTimeTokenToSeconds(m[3]);
               if (Number.isFinite(sec)) {
                 builder.add(
                   start,
                   end,
-                  Decoration.mark({
-                    class: "vt-ts-cm-mark",
-                    attributes: {
-                      dir: "ltr",
-                      "data-avak-sec": String(sec),
-                      title: plugin?.settings?.uiLanguage === "fa"
-                        ? `پخش از ${m[3]} (آواک)`
-                        : `Play from ${m[3]} (Avak)`,
-                    },
+                  Decoration.replace({
+                    widget: new AvakTimestampWidget(m[3], sec),
                   })
                 );
               }
             }
           }
-          return builder.finish();
+          const res = builder.finish();
+          this.hasAnyPills = res.size > 0;
+          return res;
         }
       },
       { decorations: (v) => v.decorations }
@@ -8683,7 +9688,7 @@ class AvakPlugin extends Plugin {
       });
 
       const sourcePath = ctx?.sourcePath || "";
-      const tsRe = /(^|[^\[])(\[(\d{1,2}:\d{2}(?::\d{2})?)\])(?!\]|\()/g;
+      const tsRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const textNodes = [];
       let n;
@@ -8737,10 +9742,15 @@ class AvakPlugin extends Plugin {
     if (cmExt) {
       this.registerEditorExtension(cmExt);
     }
+    // Zero-reflow inline live partial widget for instant mobile & desktop dictation
+    const livePartialExt = getAvakLivePartialExtension();
+    if (livePartialExt && livePartialExt.field) {
+      this.registerEditorExtension(livePartialExt.field);
+    }
 
-    // Delegated click handler for clean [01:20] timestamps in both Reading View and Live Preview
+    // Delegated click handler for clean [01:20] timestamps in Reading View
     this.registerDomEvent(document, "click", (e) => {
-      const pill = e.target?.closest?.(".vt-ts-pill, .vt-ts-cm-mark");
+      const pill = e.target?.closest?.(".vt-ts-pill:not(.vt-ts-widget)");
       if (!pill) return;
       const sel = window.getSelection?.();
       if (sel && !sel.isCollapsed) return;
