@@ -15,6 +15,7 @@ const {
   Plugin,
   PluginSettingTab,
   Setting,
+  TFile,
   editorLivePreviewField,
   normalizePath,
   requestUrl,
@@ -3973,6 +3974,16 @@ function guessMediaMimeType(name = "") {
   if (lower.endsWith(".mov")) return "video/quicktime";
   if (lower.endsWith(".mkv")) return "video/x-matroska";
   return "audio/mpeg";
+}
+
+async function readVaultMediaFile(app, tfile) {
+  const buffer = await app.vault.readBinary(tfile);
+  const file = new File([buffer], tfile.name, {
+    type: guessMediaMimeType(tfile.name),
+    lastModified: tfile.stat?.mtime || Date.now(),
+  });
+  file._avakVaultPath = tfile.path;
+  return file;
 }
 
 function parseFrontmatterAudioValue(rawVal) {
@@ -11485,6 +11496,11 @@ class AudioFileTranscriptionModal extends Modal {
         this.copyFileToVault = remembered.copyFileToVault;
         this.copyVaultCheckbox.checked = this.copyFileToVault;
       }
+    }
+
+    if (this.options.initialFile) {
+      this.setSelectedFile(this.options.initialFile);
+    } else if (remembered?.file) {
       this.setSelectedFile(remembered.file, {
         restored: true,
         savedRange: remembered.selectedRange ? { ...remembered.selectedRange } : null,
@@ -11720,12 +11736,7 @@ class AudioFileTranscriptionModal extends Modal {
           fa,
           onSelect: async () => {
             try {
-              const buf = await this.app.vault.readBinary(tfile);
-              const f = new File([buf], tfile.name, {
-                type: guessMediaMimeType(tfile.name),
-                lastModified: tfile.stat?.mtime || Date.now(),
-              });
-              f._avakVaultPath = tfile.path;
+              const f = await readVaultMediaFile(this.app, tfile);
               this.vaultPickerOpen = false;
               this.vaultPickerEl.hide();
               this.setSelectedFile(f);
@@ -14102,12 +14113,21 @@ class AvakPlugin extends Plugin {
       })
     );
 
-    // Note three-dot menu (file-menu): open review player & attach/change audio link in frontmatter
+    // File menu actions for media and Markdown notes
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
-        if (!file || file.extension !== "md") return;
-        if (!this.isPathAllowed(file.path)) return;
+        if (!(file instanceof TFile) || !this.isPathAllowed(file.path)) return;
         const fa = this.settings.uiLanguage === "fa";
+        if (MEDIA_EXTENSIONS_RE.test(file.name)) {
+          menu.addItem((item) => {
+            item
+              .setTitle(fa ? "تبدیل به متن با آواک" : "Transcribe with Avak")
+              .setIcon("file-audio")
+              .onClick(() => this.openFileTranscriber(file));
+          });
+          return;
+        }
+        if (file.extension !== "md") return;
         menu.addItem((item) => {
           item
             .setTitle(fa ? "Avak: باز کردن پخش‌کننده مرور صوتی" : "Avak: Open audio review player")
@@ -15445,7 +15465,7 @@ class AvakPlugin extends Plugin {
     }
   }
 
-  async openFileTranscriber() {
+  async openFileTranscriber(vaultFile = null) {
     this.syncRecognitionConfig();
     const activeNotePath = this.app?.workspace?.getActiveFile?.()?.path || "";
     if (activeNotePath && !this.guardFolderAllowed(activeNotePath, true)) {
@@ -15459,6 +15479,16 @@ class AvakPlugin extends Plugin {
       workEverywhere: false,
       fallbackDomEl: null,
     });
+    let initialFile = null;
+    if (vaultFile) {
+      try {
+        initialFile = await readVaultMediaFile(this.app, vaultFile);
+      } catch (_) {
+        const fa = this.settings.uiLanguage === "fa";
+        avakNotice(fa ? "خواندن فایل از والت ناموفق بود." : "Could not read file from Vault.", { type: "error" });
+        return;
+      }
+    }
     new AudioFileTranscriptionModal(
       this.app,
       this.recognition,
@@ -15467,6 +15497,7 @@ class AvakPlugin extends Plugin {
       this.settings.uiLanguage,
       {
         plugin: this,
+        initialFile,
         audioFolder: this.settings.audioSaveFolder,
         autoInsertToNote: this.settings.fileDirectInsertMode !== false,
         onStartBackground: (file, lang, range, capturedTarget, extraOpts) => {
