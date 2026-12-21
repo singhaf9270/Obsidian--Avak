@@ -23,6 +23,7 @@ const {
 
 function isMobilePlatform() {
   try {
+    if (typeof document !== "undefined" && document.body?.classList?.contains("is-mobile")) return true;
     if (Platform && typeof Platform.isMobile === "boolean") return Platform.isMobile;
   } catch (_) {}
   if (typeof navigator === "undefined") return false;
@@ -758,6 +759,8 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
       if (d.type === "setDirectPort") {
         this.directPort = d.port || null;
         this.sendToMain = Boolean(d.sendToMain);
+      } else if (d.type === "setSendToMain") {
+        this.sendToMain = Boolean(d.sendToMain);
       } else if (d.type === "clearDirectPort") {
         if (this.directPort) {
           try { this.directPort.close(); } catch (_) {}
@@ -1218,6 +1221,14 @@ class AudioCapture {
 
   get isPaused() {
     return this.paused;
+  }
+
+  setSendPcmToMain(enabled) {
+    if (this.workletNode?.port) {
+      try {
+        this.workletNode.port.postMessage({ type: "setSendToMain", sendToMain: Boolean(enabled) });
+      } catch (_) {}
+    }
   }
 
   async pause() {
@@ -2589,7 +2600,10 @@ function stripAvakTimestamps(text) {
     });
     if (lineRemoved > 0) {
       removed += lineRemoved;
-      next = next.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/g, "");
+      const indentMatch = next.match(/^[ \t]*/);
+      const indent = indentMatch ? indentMatch[0] : "";
+      const body = next.slice(indent.length).replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/g, "");
+      next = body ? indent + body : "";
     }
     return next;
   });
@@ -4274,6 +4288,211 @@ function loadDesktopFileBuffer(localPath) {
   }
 }
 
+
+// ============================================================================
+// 3.65. Shared Full-Width Interactive Seekbar Component
+// ============================================================================
+
+function createAvakInteractiveSeekbar({
+  getMedia,
+  onSeek = null,
+  fa = true,
+  showEdgeTimes = true,
+  centerLabel = "",
+} = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "vt-seekbar-block";
+  wrap.setAttribute("dir", "ltr");
+
+  const hitArea = document.createElement("div");
+  hitArea.className = "vt-seek-hit";
+  hitArea.setAttribute("role", "slider");
+  hitArea.setAttribute("tabindex", "0");
+  hitArea.setAttribute("aria-label", fa ? "نوار زمان پخش" : "Playback timeline");
+
+  const track = document.createElement("div");
+  track.className = "vt-seek-track";
+
+  const bufferedEl = document.createElement("div");
+  bufferedEl.className = "vt-seek-buffered";
+
+  const fillEl = document.createElement("div");
+  fillEl.className = "vt-seek-fill";
+
+  const thumbEl = document.createElement("div");
+  thumbEl.className = "vt-seek-thumb";
+
+  const hoverTip = document.createElement("div");
+  hoverTip.className = "vt-seek-hover-tip";
+  hoverTip.textContent = "00:00";
+
+  track.append(bufferedEl, fillEl, thumbEl);
+  hitArea.append(track, hoverTip);
+  wrap.appendChild(hitArea);
+
+  let curTimeEl = null;
+  let durTimeEl = null;
+  let midTitleEl = null;
+  if (showEdgeTimes) {
+    const timesRow = document.createElement("div");
+    timesRow.className = "vt-seek-times";
+    curTimeEl = document.createElement("span");
+    curTimeEl.className = "vt-seek-time-cur";
+    curTimeEl.textContent = "00:00";
+    timesRow.appendChild(curTimeEl);
+
+    if (centerLabel) {
+      midTitleEl = document.createElement("span");
+      midTitleEl.className = "vt-seek-mid-title";
+      midTitleEl.setAttribute("dir", "auto");
+      midTitleEl.textContent = centerLabel;
+      midTitleEl.title = centerLabel;
+      timesRow.appendChild(midTitleEl);
+    }
+
+    durTimeEl = document.createElement("span");
+    durTimeEl.className = "vt-seek-time-dur";
+    durTimeEl.textContent = "00:00";
+    timesRow.appendChild(durTimeEl);
+    wrap.appendChild(timesRow);
+  }
+
+  let isDragging = false;
+  let lastDuration = 0;
+
+  const getDuration = () => {
+    const m = typeof getMedia === "function" ? getMedia() : null;
+    if (m && Number.isFinite(m.duration) && m.duration > 0) return m.duration;
+    return lastDuration;
+  };
+
+  const clientXToRatio = (clientX) => {
+    const rect = track.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const paintVisual = (cur, dur) => {
+    const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
+    const safeCur = Number.isFinite(cur) && cur > 0 ? cur : 0;
+    const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeCur / safeDur) * 100)) : 0;
+    fillEl.style.width = `${pct}%`;
+    thumbEl.style.left = `${pct}%`;
+    hitArea.setAttribute("aria-valuemin", "0");
+    hitArea.setAttribute("aria-valuemax", String(Math.round(safeDur)));
+    hitArea.setAttribute("aria-valuenow", String(Math.round(safeCur)));
+    if (curTimeEl) curTimeEl.textContent = formatSecondsClock(safeCur);
+    if (durTimeEl) durTimeEl.textContent = formatSecondsClock(safeDur);
+
+    const m = typeof getMedia === "function" ? getMedia() : null;
+    if (m && safeDur > 0 && m.buffered && m.buffered.length > 0) {
+      try {
+        const endBuf = m.buffered.end(m.buffered.length - 1);
+        const bufPct = Math.max(0, Math.min(100, (endBuf / safeDur) * 100));
+        bufferedEl.style.width = `${bufPct}%`;
+      } catch (_) {}
+    } else {
+      bufferedEl.style.width = "0%";
+    }
+  };
+
+  const updateHover = (clientX) => {
+    const dur = getDuration();
+    if (dur <= 0) {
+      hoverTip.classList.remove("is-visible");
+      return;
+    }
+    const ratio = clientXToRatio(clientX);
+    const sec = ratio * dur;
+    hoverTip.textContent = formatSecondsClock(sec);
+    hoverTip.style.left = `${Math.max(4, Math.min(96, ratio * 100))}%`;
+    hoverTip.classList.add("is-visible");
+  };
+
+  const seekToClientX = (clientX) => {
+    const dur = getDuration();
+    if (dur <= 0) return;
+    const ratio = clientXToRatio(clientX);
+    const sec = ratio * dur;
+    paintVisual(sec, dur);
+    const m = typeof getMedia === "function" ? getMedia() : null;
+    if (m) {
+      try { m.currentTime = sec; } catch (_) {}
+    }
+    onSeek?.(sec, dur);
+  };
+
+  hitArea.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    e.stopPropagation();
+    isDragging = true;
+    hitArea.classList.add("is-dragging");
+    try { hitArea.setPointerCapture(e.pointerId); } catch (_) {}
+    seekToClientX(e.clientX);
+    updateHover(e.clientX);
+  });
+
+  hitArea.addEventListener("pointermove", (e) => {
+    if (isDragging) {
+      e.preventDefault();
+      e.stopPropagation();
+      seekToClientX(e.clientX);
+      updateHover(e.clientX);
+    } else if (e.pointerType === "mouse") {
+      updateHover(e.clientX);
+    }
+  });
+
+  const endDrag = (e) => {
+    if (!isDragging) return;
+    isDragging = false;
+    hitArea.classList.remove("is-dragging");
+    try { hitArea.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (e.pointerType !== "mouse") {
+      hoverTip.classList.remove("is-visible");
+    }
+  };
+  hitArea.addEventListener("pointerup", endDrag);
+  hitArea.addEventListener("pointercancel", endDrag);
+  hitArea.addEventListener("pointerleave", () => {
+    if (!isDragging) hoverTip.classList.remove("is-visible");
+  });
+
+  hitArea.addEventListener("keydown", (e) => {
+    const m = typeof getMedia === "function" ? getMedia() : null;
+    const dur = getDuration();
+    if (!m || dur <= 0) return;
+    let delta = 0;
+    if (e.key === "ArrowLeft") delta = -5;
+    else if (e.key === "ArrowRight") delta = 5;
+    else if (e.key === "Home") delta = -(m.currentTime || 0);
+    else if (e.key === "End") delta = dur - (m.currentTime || 0);
+    if (delta !== 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = Math.max(0, Math.min(dur, (m.currentTime || 0) + delta));
+      try { m.currentTime = next; } catch (_) {}
+      paintVisual(next, dur);
+      onSeek?.(next, dur);
+    }
+  });
+
+  return {
+    el: wrap,
+    updateProgress(cur, dur) {
+      if (Number.isFinite(dur) && dur > 0) lastDuration = dur;
+      if (!isDragging) {
+        paintVisual(cur, lastDuration);
+      }
+    },
+    reset() {
+      lastDuration = 0;
+      paintVisual(0, 0);
+    },
+  };
+}
+
 class AvakMiniPlayer {
   constructor(app, plugin) {
     this.app = app;
@@ -4284,8 +4503,13 @@ class AvakMiniPlayer {
     this.currentKey = "";
     this.currentNotePath = "";
     this.currentTargetSec = 0;
-    this.playbackRates = [1, 1.25, 1.5, 2];
+    this.playbackRates = [1, 1.25, 1.5, 2, 0.75];
     this.rateIndex = 0;
+    this.currentIsVideo = false;
+    this.miniVideoVisible = true;
+    this.videoStageEl = null;
+    this.videoToggleBtn = null;
+    this.seekbarCtrl = null;
     this.pendingSeekSec = 0;
     this.shouldAutoPlay = true;
     this.pickerDrawer = null;
@@ -4355,6 +4579,9 @@ class AvakMiniPlayer {
     if (this.collapsed && this.pickerDrawer) {
       this.pickerDrawer.style.display = "none";
     }
+    if (this.videoStageEl) {
+      this.videoStageEl.style.display = (!this.collapsed && this.currentIsVideo && this.miniVideoVisible) ? "flex" : "none";
+    }
     if (this.syncRow) {
       const showSync = !this.collapsed && this.hasLoadedMedia() && (!this.isMobile || this.syncRowExpanded);
       this.syncRow.style.display = showSync ? "flex" : "none";
@@ -4367,6 +4594,7 @@ class AvakMiniPlayer {
     file = "",
     localPath = "",
     sid = "",
+    directUrl = "",
     time = 0,
     title = "",
     notePath = "",
@@ -4400,19 +4628,28 @@ class AvakMiniPlayer {
     }
 
     if (!srcUrl && localPath) {
-      const buf = loadDesktopFileBuffer(localPath);
-      if (buf) {
+      const localKey = `local:${localPath}`;
+      if (this.currentKey === localKey && this.mediaEl?.src && this.objectUrl) {
         const baseName = localPath.split(/[\\/]/).pop() || "audio";
-        const mime = guessMediaMimeType(baseName);
-        if (this.objectUrl) {
-          try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
-          this.objectUrl = null;
-        }
-        this.objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
         srcUrl = this.objectUrl;
         displayTitle = displayTitle || baseName;
         isVideo = /\.(mp4|mov|m4v|webm|mkv)$/i.test(baseName);
-        resolvedKey = `local:${localPath}`;
+        resolvedKey = localKey;
+      } else {
+        const buf = loadDesktopFileBuffer(localPath);
+        if (buf) {
+          const baseName = localPath.split(/[\\/]/).pop() || "audio";
+          const mime = guessMediaMimeType(baseName);
+          if (this.objectUrl) {
+            try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
+            this.objectUrl = null;
+          }
+          this.objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
+          srcUrl = this.objectUrl;
+          displayTitle = displayTitle || baseName;
+          isVideo = /\.(mp4|mov|m4v|webm|mkv)$/i.test(baseName);
+          resolvedKey = localKey;
+        }
       }
     }
 
@@ -4422,6 +4659,13 @@ class AvakMiniPlayer {
       displayTitle = displayTitle || entry.name || "Media";
       isVideo = Boolean(entry.isVideo);
       resolvedKey = `sid:${sid}`;
+    }
+
+    if (!srcUrl && directUrl) {
+      srcUrl = directUrl;
+      displayTitle = displayTitle || "Audio";
+      isVideo = /\.(mp4|mov|m4v|webm|mkv)(\?|$)/i.test(displayTitle || directUrl);
+      resolvedKey = `direct:${directUrl}`;
     }
 
     this.ensureBarUI();
@@ -4501,6 +4745,23 @@ class AvakMiniPlayer {
       this.stampCurrentTime();
     });
 
+    const videoToggleBtn = document.createElement("button");
+    videoToggleBtn.type = "button";
+    videoToggleBtn.className = "vt-mini-player-icon-btn vt-mini-video-toggle";
+    videoToggleBtn.title = fa ? "نمایش / مخفی کردن تصویر ویدیو" : "Toggle video preview";
+    videoToggleBtn.style.display = "none";
+    setIcon(videoToggleBtn, "video");
+    keepEditorFocus(videoToggleBtn);
+    videoToggleBtn.addEventListener("click", () => {
+      this.miniVideoVisible = !this.miniVideoVisible;
+      if (this.videoStageEl) {
+        this.videoStageEl.style.display = (this.currentIsVideo && this.miniVideoVisible && !this.collapsed) ? "flex" : "none";
+      }
+      videoToggleBtn.classList.toggle("is-active", this.miniVideoVisible);
+      if (this.isMobile) this.mobileKbWatcher?.sync();
+      else syncAvakFloatingStack();
+    });
+
     const switcherInput = document.createElement("input");
     switcherInput.type = "file";
     switcherInput.accept = getMediaFileAcceptAttr();
@@ -4555,11 +4816,41 @@ class AvakMiniPlayer {
     keepEditorFocus(closeBtn);
     closeBtn.addEventListener("click", () => this.close());
 
-    topRow.append(miniPlayBtn, titleWrap, timeEl, stampBtn, pickFileBtn, syncToggleBtn, collapseBtn, closeBtn, switcherInput);
+    topRow.append(miniPlayBtn, titleWrap, timeEl, videoToggleBtn, pickFileBtn, syncToggleBtn, collapseBtn, closeBtn, switcherInput);
+
+    const videoStageEl = document.createElement("div");
+    videoStageEl.className = "vt-mini-video-stage";
+    videoStageEl.style.display = "none";
+
+    const seekbarCtrl = createAvakInteractiveSeekbar({
+      getMedia: () => this.mediaEl,
+      fa,
+      showEdgeTimes: false,
+      onSeek: (sec, dur) => {
+        if (this.timeEl) this.timeEl.textContent = `${formatSecondsClock(sec)} / ${formatSecondsClock(dur)}`;
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, sec, dur);
+      },
+    });
+    this.seekbarCtrl = seekbarCtrl;
 
     const controlsRow = document.createElement("div");
-    controlsRow.className = "vt-mini-player-controls";
+    controlsRow.className = "vt-mini-player-controls vt-player-bar-grid";
     controlsRow.setAttribute("dir", "ltr");
+
+    const leftZone = document.createElement("div");
+    leftZone.className = "vt-player-zone is-left";
+    leftZone.appendChild(stampBtn);
+
+    const centerZone = document.createElement("div");
+    centerZone.className = "vt-player-zone is-center";
+
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "vt-ghost-step-btn";
+    backBtn.textContent = "-5s";
+    backBtn.title = fa ? "۵ ثانیه به عقب" : "Back 5 seconds";
+    keepEditorFocus(backBtn);
+    backBtn.addEventListener("click", () => this.seekRelative(-5));
 
     const playBtn = document.createElement("button");
     playBtn.type = "button";
@@ -4568,36 +4859,22 @@ class AvakMiniPlayer {
     keepEditorFocus(playBtn);
     playBtn.addEventListener("click", () => this.togglePlay());
 
-    const backBtn = document.createElement("button");
-    backBtn.type = "button";
-    backBtn.className = "vt-mini-player-step";
-    backBtn.textContent = "-5s";
-    keepEditorFocus(backBtn);
-    backBtn.addEventListener("click", () => this.seekRelative(-5));
-
     const fwdBtn = document.createElement("button");
     fwdBtn.type = "button";
-    fwdBtn.className = "vt-mini-player-step";
+    fwdBtn.className = "vt-ghost-step-btn";
     fwdBtn.textContent = "+5s";
+    fwdBtn.title = fa ? "۵ ثانیه به جلو" : "Forward 5 seconds";
     keepEditorFocus(fwdBtn);
     fwdBtn.addEventListener("click", () => this.seekRelative(5));
 
-    const seekInput = document.createElement("input");
-    seekInput.type = "range";
-    seekInput.className = "vt-mini-player-seek";
-    seekInput.min = "0";
-    seekInput.max = "100";
-    seekInput.step = "0.5";
-    seekInput.value = "0";
-    seekInput.addEventListener("input", () => {
-      if (this.mediaEl && Number.isFinite(this.mediaEl.duration)) {
-        try { this.mediaEl.currentTime = parseFloat(seekInput.value) || 0; } catch (_) {}
-      }
-    });
+    centerZone.append(backBtn, playBtn, fwdBtn);
+
+    const rightZone = document.createElement("div");
+    rightZone.className = "vt-player-zone is-right";
 
     const speedBtn = document.createElement("button");
     speedBtn.type = "button";
-    speedBtn.className = "vt-mini-player-step";
+    speedBtn.className = "vt-ghost-step-btn";
     speedBtn.textContent = "1×";
     speedBtn.title = fa ? "سرعت پخش" : "Playback speed";
     keepEditorFocus(speedBtn);
@@ -4608,7 +4885,21 @@ class AvakMiniPlayer {
       if (this.mediaEl) this.mediaEl.playbackRate = rate;
     });
 
-    controlsRow.append(playBtn, backBtn, seekInput, fwdBtn, speedBtn);
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "vt-ghost-icon-btn vt-hide-xs";
+    muteBtn.title = fa ? "قطع / وصل صدا" : "Mute / Unmute";
+    setIcon(muteBtn, "volume-2");
+    keepEditorFocus(muteBtn);
+    muteBtn.addEventListener("click", () => {
+      if (!this.mediaEl) return;
+      this.mediaEl.muted = !this.mediaEl.muted;
+      muteBtn.empty();
+      setIcon(muteBtn, this.mediaEl.muted ? "volume-x" : "volume-2");
+    });
+
+    rightZone.append(speedBtn, muteBtn);
+    controlsRow.append(leftZone, centerZone, rightZone);
 
     const syncRow = document.createElement("div");
     syncRow.className = "vt-mini-player-sync";
@@ -4733,10 +5024,12 @@ class AvakMiniPlayer {
     pickerDrawer.style.display = "none";
     this.pickerDrawer = pickerDrawer;
 
-    bar.append(topRow, controlsRow, syncRow, missingRow, pickerDrawer);
+    bar.append(videoStageEl, topRow, seekbarCtrl.el, controlsRow, syncRow, missingRow, pickerDrawer);
     document.body.appendChild(bar);
 
     this.barEl = bar;
+    this.videoStageEl = videoStageEl;
+    this.videoToggleBtn = videoToggleBtn;
     this.titleEl = titleWrap;
     this.timeEl = timeEl;
     this.stampBtn = stampBtn;
@@ -4744,7 +5037,7 @@ class AvakMiniPlayer {
     this.collapseBtn = collapseBtn;
     this.miniPlayBtn = miniPlayBtn;
     this.playBtn = playBtn;
-    this.seekInput = seekInput;
+    this.muteBtn = muteBtn;
     this.speedBtn = speedBtn;
     this.controlsRow = controlsRow;
     this.syncRow = syncRow;
@@ -4780,6 +5073,7 @@ class AvakMiniPlayer {
     this.disposeMedia();
     if (this.titleEl) this.titleEl.textContent = title;
     if (this.timeEl) this.timeEl.textContent = "00:00 / 00:00";
+    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.style.display = "none";
     if (this.controlsRow) this.controlsRow.style.display = "none";
     if (this.syncRow) this.syncRow.style.display = "none";
     if (this.missingRow) this.missingRow.style.display = "none";
@@ -5126,6 +5420,7 @@ class AvakMiniPlayer {
     const fa = this.fa;
     this.titleEl.textContent = label;
     this.timeEl.textContent = formatSecondsClock(targetSec);
+    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.style.display = "none";
     this.controlsRow.style.display = "none";
     if (this.syncRow) this.syncRow.style.display = "none";
     if (this.stampBtn) this.stampBtn.disabled = true;
@@ -5160,6 +5455,7 @@ class AvakMiniPlayer {
   }
 
   mountMediaAndSeek(srcUrl, displayTitle, isVideo, targetSec, resolvedKey, autoPlay = true) {
+    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.style.display = "flex";
     this.controlsRow.style.display = "flex";
     this.missingRow.style.display = "none";
     if (this.stampBtn) this.stampBtn.disabled = false;
@@ -5167,11 +5463,13 @@ class AvakMiniPlayer {
       this.syncRow.style.display = "flex";
     }
     this.titleEl.textContent = displayTitle;
+    this.currentIsVideo = Boolean(isVideo);
 
     if (this.syncHlBtnLabel) this.syncHlBtnLabel();
     if (this.mediaEl && this.currentKey === resolvedKey) {
       try {
         this.mediaEl.currentTime = targetSec;
+        this.seekbarCtrl?.updateProgress?.(targetSec, this.mediaEl.duration || 0);
         this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, targetSec, this.mediaEl.duration || 0);
         if (autoPlay) this.mediaEl.play().catch(() => {});
       } catch (_) {}
@@ -5182,21 +5480,43 @@ class AvakMiniPlayer {
 
     this.disposeMedia();
     this.currentKey = resolvedKey;
+    this.currentIsVideo = Boolean(isVideo);
     const media = document.createElement(isVideo ? "video" : "audio");
     media.preload = "metadata";
     media.src = srcUrl;
     media.playbackRate = this.playbackRates[this.rateIndex] || 1;
+    if (isVideo) {
+      media.className = "vt-mini-video-el";
+      media.setAttribute("playsinline", "");
+      media.addEventListener("click", () => this.togglePlay());
+      if (this.videoStageEl) {
+        this.videoStageEl.empty();
+        this.videoStageEl.appendChild(media);
+        this.videoStageEl.style.display = (this.miniVideoVisible && !this.collapsed) ? "flex" : "none";
+      }
+      if (this.videoToggleBtn) {
+        this.videoToggleBtn.style.display = "inline-flex";
+        this.videoToggleBtn.classList.toggle("is-active", this.miniVideoVisible);
+      }
+    } else {
+      if (this.videoStageEl) {
+        this.videoStageEl.empty();
+        this.videoStageEl.style.display = "none";
+      }
+      if (this.videoToggleBtn) this.videoToggleBtn.style.display = "none";
+    }
     this.mediaEl = media;
     this.pendingSeekSec = targetSec;
+    if (this.muteBtn) {
+      this.muteBtn.empty();
+      setIcon(this.muteBtn, "volume-2");
+    }
 
     const syncUi = () => {
       if (this.mediaEl !== media) return;
       const cur = media.currentTime || 0;
       const dur = Number.isFinite(media.duration) ? media.duration : 0;
-      if (this.seekInput) {
-        if (dur > 0) this.seekInput.max = String(dur);
-        this.seekInput.value = String(cur);
-      }
+      this.seekbarCtrl?.updateProgress?.(cur, dur);
       if (this.timeEl) {
         this.timeEl.textContent = `${formatSecondsClock(cur)} / ${formatSecondsClock(dur)}`;
       }
@@ -5235,6 +5555,7 @@ class AvakMiniPlayer {
     });
     media.addEventListener("seeked", syncHighlightNow);
     media.addEventListener("play", () => {
+      this.plugin?.embeddedAudioManager?.pauseAll?.();
       syncPlayIcon();
       this.startHighlightTicker();
     });
@@ -5302,9 +5623,17 @@ class AvakMiniPlayer {
         this.mediaEl.pause();
         this.mediaEl.removeAttribute("src");
         this.mediaEl.load();
+        if (this.mediaEl.isConnected) this.mediaEl.remove();
       } catch (_) {}
       this.mediaEl = null;
     }
+    if (this.videoStageEl) {
+      this.videoStageEl.empty();
+      this.videoStageEl.style.display = "none";
+    }
+    if (this.videoToggleBtn) this.videoToggleBtn.style.display = "none";
+    this.seekbarCtrl?.reset?.();
+    this.currentIsVideo = false;
     this.currentKey = "";
   }
 
@@ -5325,6 +5654,629 @@ class AvakMiniPlayer {
     }
     this.collapsed = false;
     syncAvakFloatingStack();
+  }
+}
+
+
+
+// ============================================================================
+// 3.7. Avak Custom Minimalist Embedded Media Player (![[01.mp3]] & ![[01.mp4]])
+// ============================================================================
+
+const AVAK_EMBED_MEDIA_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|webm|3gp|3gpp|amr|mp4|mov|m4v|mkv|ogv)$/i;
+
+class AvakEmbeddedAudioManager {
+  constructor(app, plugin) {
+    this.app = app;
+    this.plugin = plugin;
+    this.enabled = false;
+    this.observer = null;
+    this.scanRaf = null;
+    this.pendingRoots = new Set();
+    this.instances = new Map(); // embedEl -> { mediaEl, isVideo, playerEl, cleanup }
+  }
+
+  get fa() {
+    return (this.plugin?.settings?.uiLanguage || "fa") === "fa";
+  }
+
+  isEnabled() {
+    return this.plugin?.settings?.enableCustomAudioPlayer !== false;
+  }
+
+  syncState() {
+    if (this.isEnabled()) {
+      this.enable();
+    } else {
+      this.disable();
+    }
+  }
+
+  enable() {
+    if (this.enabled) {
+      this.scheduleScan(document);
+      return;
+    }
+    this.enabled = true;
+    try {
+      document.body?.classList?.add("avak-custom-audio-enabled");
+    } catch (_) {}
+
+    this.scheduleScan(document);
+
+    if (typeof MutationObserver !== "undefined" && !this.observer) {
+      const targetRoot = document.querySelector(".workspace") || document.body;
+      if (targetRoot) {
+        this.observer = new MutationObserver((mutations) => {
+          if (!this.enabled) return;
+          for (const m of mutations) {
+            if (!m.addedNodes || !m.addedNodes.length) continue;
+            for (const node of m.addedNodes) {
+              if (!node || node.nodeType !== 1) continue;
+              if (node.classList?.contains("vt-embed-player")) continue;
+              if (
+                node.tagName === "AUDIO" ||
+                node.tagName === "VIDEO" ||
+                node.classList?.contains("audio-embed") ||
+                node.classList?.contains("video-embed") ||
+                node.classList?.contains("media-embed") ||
+                node.classList?.contains("internal-embed") ||
+                node.querySelector?.("audio, video, .internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed")
+              ) {
+                const embedHost = node.closest?.(".internal-embed") || node;
+                this.scheduleScan(embedHost);
+              }
+            }
+          }
+        });
+        this.observer.observe(targetRoot, { childList: true, subtree: true });
+      }
+    }
+  }
+
+  disable() {
+    this.enabled = false;
+    if (this.scanRaf !== null) {
+      window.cancelAnimationFrame(this.scanRaf);
+      this.scanRaf = null;
+    }
+    this.pendingRoots.clear();
+    if (this.observer) {
+      try { this.observer.disconnect(); } catch (_) {}
+      this.observer = null;
+    }
+    try {
+      document.body?.classList?.remove("avak-custom-audio-enabled");
+    } catch (_) {}
+    this.restoreAll();
+  }
+
+  refresh() {
+    this.restoreAll();
+    if (this.isEnabled()) {
+      this.enable();
+      this.scheduleScan(document);
+    } else {
+      this.disable();
+    }
+  }
+
+  pauseAll(exceptMedia = null) {
+    for (const [embedEl, inst] of Array.from(this.instances.entries())) {
+      if (!embedEl.isConnected) {
+        this.teardownEmbed(embedEl);
+        continue;
+      }
+      if (inst.mediaEl && inst.mediaEl !== exceptMedia && !inst.mediaEl.paused) {
+        try { inst.mediaEl.pause(); } catch (_) {}
+      }
+    }
+  }
+
+  scheduleScan(root = document) {
+    if (!this.enabled || !root) return;
+    this.pendingRoots.add(root);
+    if (this.scanRaf !== null) return;
+    this.scanRaf = window.requestAnimationFrame(() => {
+      this.scanRaf = null;
+      if (!this.enabled) return;
+      const roots = Array.from(this.pendingRoots);
+      this.pendingRoots.clear();
+      this.pruneDisconnected();
+      for (const r of roots) {
+        if (r === document || r?.isConnected) {
+          this.scanContainer(r);
+        }
+      }
+    });
+  }
+
+  pruneDisconnected() {
+    for (const embedEl of Array.from(this.instances.keys())) {
+      if (!embedEl.isConnected) {
+        this.teardownEmbed(embedEl);
+      }
+    }
+  }
+
+  restoreAll() {
+    for (const embedEl of Array.from(this.instances.keys())) {
+      this.teardownEmbed(embedEl);
+    }
+    this.instances.clear();
+  }
+
+  teardownEmbed(embedEl) {
+    const inst = this.instances.get(embedEl);
+    if (inst) {
+      try { inst.cleanup?.(); } catch (_) {}
+      if (inst.playerEl && inst.playerEl.isConnected) {
+        try { inst.playerEl.remove(); } catch (_) {}
+      }
+      if (inst.mediaEl) {
+        inst.mediaEl.classList.remove("vt-embed-native-hidden", "vt-embed-video-el");
+        if (inst.isVideo) {
+          inst.mediaEl.controls = true;
+          inst.mediaEl.setAttribute("controls", "");
+        }
+      }
+      this.instances.delete(embedEl);
+    }
+    if (embedEl) {
+      embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing");
+      try { delete embedEl.dataset.avakAudioEnhanced; } catch (_) {}
+    }
+  }
+
+  findOwningNotePath(el) {
+    try {
+      const leafEl = el?.closest?.(".workspace-leaf");
+      if (leafEl && this.app?.workspace?.iterateAllLeaves) {
+        let foundPath = "";
+        this.app.workspace.iterateAllLeaves((leaf) => {
+          if (!foundPath && leaf?.containerEl === leafEl && leaf?.view?.file?.path) {
+            foundPath = leaf.view.file.path;
+          }
+        });
+        if (foundPath) return foundPath;
+      }
+    } catch (_) {}
+    return this.app?.workspace?.getActiveFile?.()?.path || "";
+  }
+
+  resolveEmbeddedFile(embedEl, mediaEl, sourcePath) {
+    const rawAttr = String(embedEl?.getAttribute?.("src") || embedEl?.getAttribute?.("alt") || "").trim();
+    const linkTarget = rawAttr.split("#")[0].split("|")[0].trim();
+    let tfile = null;
+
+    if (linkTarget && this.app?.metadataCache?.getFirstLinkpathDest) {
+      try {
+        tfile = this.app.metadataCache.getFirstLinkpathDest(linkTarget, sourcePath || "");
+      } catch (_) {}
+    }
+    if (!tfile && linkTarget && this.app?.vault?.getAbstractFileByPath) {
+      try {
+        const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(linkTarget));
+        if (direct && !Array.isArray(direct.children)) tfile = direct;
+      } catch (_) {}
+    }
+
+    let displayName = tfile?.name || "";
+    if (!displayName && linkTarget) {
+      displayName = linkTarget.split(/[\\/]/).pop() || linkTarget;
+    }
+    if (!displayName && mediaEl?.src) {
+      try {
+        const cleanUrl = decodeURIComponent(mediaEl.src.split("?")[0]);
+        displayName = cleanUrl.split(/[\\/]/).pop() || "";
+      } catch (_) {}
+    }
+    return { tfile, displayName: displayName || (this.fa ? "فایل رسانه‌ای" : "Media") };
+  }
+
+  scanContainer(container, explicitSourcePath = "") {
+    if (!this.enabled || !container) return;
+    const candidates = new Set();
+
+    if (container.nodeType === 1) {
+      if (container.matches?.(".internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed, .internal-embed")) {
+        candidates.add(container);
+      }
+      if (container.tagName === "AUDIO" || container.tagName === "VIDEO") {
+        const host = container.closest?.(".internal-embed");
+        if (host) candidates.add(host);
+      }
+    }
+
+    try {
+      const embeds = container.querySelectorAll?.(".internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed, .internal-embed");
+      if (embeds) {
+        for (const el of embeds) candidates.add(el);
+      }
+    } catch (_) {}
+
+    for (const embedEl of candidates) {
+      this.enhanceEmbed(embedEl, explicitSourcePath);
+    }
+  }
+
+  enhanceEmbed(embedEl, explicitSourcePath = "") {
+    if (!this.enabled || !embedEl || !embedEl.isConnected) return;
+    if (embedEl.closest?.(".vt-modal, .vt-mini-player, .vt-embed-player")) return;
+
+    const videoEl = embedEl.querySelector("video");
+    const audioEl = !videoEl ? embedEl.querySelector("audio") : null;
+    const mediaEl = videoEl || audioEl;
+    if (!mediaEl) return;
+
+    if (embedEl.querySelector("img, iframe")) return;
+
+    const isVideo = Boolean(videoEl);
+    const sourcePath = explicitSourcePath || this.findOwningNotePath(embedEl);
+    if (sourcePath && typeof this.plugin?.isPathAllowed === "function" && !this.plugin.isPathAllowed(sourcePath)) {
+      if (this.instances.has(embedEl)) this.teardownEmbed(embedEl);
+      return;
+    }
+
+    const existing = this.instances.get(embedEl);
+    if (existing && existing.mediaEl === mediaEl && existing.playerEl?.isConnected) {
+      return;
+    }
+    if (existing) {
+      this.teardownEmbed(embedEl);
+    }
+
+    const fa = this.fa;
+    const { tfile, displayName } = this.resolveEmbeddedFile(embedEl, mediaEl, sourcePath);
+
+    embedEl.classList.add("vt-embed-enhanced", isVideo ? "is-video" : "is-audio");
+    embedEl.dataset.avakAudioEnhanced = "1";
+
+    if (isVideo) {
+      mediaEl.classList.add("vt-embed-video-el");
+      mediaEl.controls = false;
+      mediaEl.removeAttribute("controls");
+      mediaEl.setAttribute("playsinline", "");
+    } else {
+      mediaEl.classList.add("vt-embed-native-hidden");
+    }
+
+    const player = document.createElement("div");
+    player.className = "vt-embed-player" + (isVideo ? " is-video-bar" : " is-audio-card");
+    player.setAttribute("contenteditable", "false");
+    player.setAttribute("dir", "ltr");
+
+    const stopEditorLeak = (e) => {
+      e.stopPropagation();
+    };
+    player.addEventListener("mousedown", (e) => {
+      if (!e.target?.closest?.(".vt-seek-hit")) {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    });
+    player.addEventListener("click", stopEditorLeak);
+    player.addEventListener("dblclick", stopEditorLeak);
+
+    const togglePlay = () => {
+      if (mediaEl.paused) {
+        this.pauseAll(mediaEl);
+        if (this.plugin?.miniPlayer?.mediaEl && !this.plugin.miniPlayer.mediaEl.paused) {
+          try { this.plugin.miniPlayer.mediaEl.pause(); } catch (_) {}
+        }
+        mediaEl.play().catch(() => {});
+      } else {
+        mediaEl.pause();
+      }
+    };
+
+    const toggleFullscreen = () => {
+      try {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsEl) {
+          (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+        } else if (typeof embedEl.requestFullscreen === "function") {
+          embedEl.requestFullscreen();
+        } else if (typeof embedEl.webkitRequestFullscreen === "function") {
+          embedEl.webkitRequestFullscreen();
+        } else if (isVideo && typeof mediaEl.webkitEnterFullscreen === "function") {
+          mediaEl.webkitEnterFullscreen();
+        }
+      } catch (_) {}
+    };
+
+    const onVideoClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePlay();
+    };
+    const onVideoDblClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleFullscreen();
+    };
+    const onVideoMouseDown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    if (isVideo) {
+      mediaEl.addEventListener("mousedown", onVideoMouseDown);
+      mediaEl.addEventListener("click", onVideoClick);
+      mediaEl.addEventListener("dblclick", onVideoDblClick);
+    }
+
+    // --- Row 1: Full-Width Seekbar + Clean Edge Times & Centered Filename ---
+    const seekbarCtrl = createAvakInteractiveSeekbar({
+      getMedia: () => mediaEl,
+      fa,
+      showEdgeTimes: true,
+      centerLabel: displayName,
+    });
+
+    // --- Row 2: Clean 3-Zone Balanced Control Bar (Left: Stamp/Review/Transcribe · Center: -5s Play +5s · Right: Speed/Mute/FS) ---
+    const controlsRow = document.createElement("div");
+    controlsRow.className = "vt-embed-controls vt-player-bar-grid";
+    controlsRow.setAttribute("dir", "ltr");
+
+    // Left Zone: Stamp + Review + Transcribe
+    const leftZone = document.createElement("div");
+    leftZone.className = "vt-player-zone is-left";
+
+    const stampBtn = document.createElement("button");
+    stampBtn.type = "button";
+    stampBtn.className = "vt-mini-player-stamp-btn";
+    stampBtn.title = fa ? "درج زمان همین لحظه در یادداشت" : "Stamp current time into note";
+    stampBtn.setAttribute("aria-label", stampBtn.title);
+    const stampIcon = document.createElement("span");
+    stampIcon.className = "vt-mini-stamp-icon";
+    setIcon(stampIcon, "bookmark-plus");
+    const stampLabel = document.createElement("span");
+    stampLabel.className = "vt-mini-stamp-label";
+    stampLabel.textContent = fa ? "زمان" : "Stamp";
+    stampBtn.append(stampIcon, stampLabel);
+
+    stampBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sec = Number.isFinite(mediaEl.currentTime) ? Math.max(0, Math.floor(mediaEl.currentTime)) : 0;
+      const notePath = this.findOwningNotePath(embedEl) || sourcePath || "";
+      if (notePath && tfile?.path && this.plugin?.bindAudioToNote) {
+        this.plugin.bindAudioToNote(notePath, {
+          vaultPath: tfile.path,
+          title: displayName,
+        });
+      }
+      const ok = this.plugin?.insertTimestampAtCursor?.(sec);
+      if (ok) {
+        stampBtn.classList.add("is-stamped");
+        window.setTimeout(() => stampBtn.classList.remove("is-stamped"), 450);
+      }
+    });
+    leftZone.appendChild(stampBtn);
+
+    const reviewBtn = document.createElement("button");
+    reviewBtn.type = "button";
+    reviewBtn.className = "vt-ghost-icon-btn";
+    reviewBtn.title = fa
+      ? "باز کردن در پخش‌کننده مرور صوتی آواک"
+      : "Open in Avak Audio Review Player";
+    reviewBtn.setAttribute("aria-label", reviewBtn.title);
+    setIcon(reviewBtn, "headphones");
+    reviewBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const curSec = Number.isFinite(mediaEl.currentTime) ? Math.max(0, mediaEl.currentTime) : 0;
+      const wasPlaying = !mediaEl.paused;
+      try { mediaEl.pause(); } catch (_) {}
+
+      const notePath = this.findOwningNotePath(embedEl) || sourcePath || "";
+      if (notePath && tfile?.path && this.plugin?.bindAudioToNote) {
+        this.plugin.bindAudioToNote(notePath, {
+          vaultPath: tfile.path,
+          title: displayName,
+        });
+      }
+      this.plugin?.miniPlayer?.openAndPlay({
+        file: tfile?.path || "",
+        directUrl: tfile?.path ? "" : (mediaEl.currentSrc || mediaEl.src || ""),
+        time: curSec,
+        title: displayName,
+        notePath,
+        autoPlay: wasPlaying,
+        reviewMode: true,
+      });
+    });
+    leftZone.appendChild(reviewBtn);
+
+    if (tfile) {
+      const transcribeBtn = document.createElement("button");
+      transcribeBtn.type = "button";
+      transcribeBtn.className = "vt-ghost-icon-btn";
+      transcribeBtn.title = fa ? "تبدیل به متن با آواک" : "Transcribe with Avak";
+      transcribeBtn.setAttribute("aria-label", transcribeBtn.title);
+      setIcon(transcribeBtn, "file-text");
+      transcribeBtn.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          if (typeof this.app?.vault?.readBinary !== "function") return;
+          const buf = await this.app.vault.readBinary(tfile);
+          const fObj = new File([buf], tfile.name || displayName, {
+            type: guessMediaMimeType(tfile.name || displayName),
+          });
+          fObj._avakVaultPath = tfile.path;
+          this.plugin?.openFileTranscriber?.({ preselectedFile: fObj });
+        } catch (_) {
+          avakNotice(fa ? "خواندن فایل ناموفق بود." : "Could not read media file.", { type: "error" });
+        }
+      });
+      leftZone.appendChild(transcribeBtn);
+    }
+
+    // Center Zone: Symmetrical -5s · Play/Pause · +5s
+    const centerZone = document.createElement("div");
+    centerZone.className = "vt-player-zone is-center";
+
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "vt-ghost-step-btn";
+    backBtn.textContent = "-5s";
+    backBtn.title = fa ? "۵ ثانیه به عقب" : "Back 5 seconds";
+    backBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try { mediaEl.currentTime = Math.max(0, (mediaEl.currentTime || 0) - 5); } catch (_) {}
+    });
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "vt-embed-play-btn";
+    playBtn.title = fa ? "پخش / توقف" : "Play / Pause";
+    setIcon(playBtn, mediaEl.paused ? "play" : "pause");
+    playBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      togglePlay();
+    });
+
+    const fwdBtn = document.createElement("button");
+    fwdBtn.type = "button";
+    fwdBtn.className = "vt-ghost-step-btn";
+    fwdBtn.textContent = "+5s";
+    fwdBtn.title = fa ? "۵ ثانیه به جلو" : "Forward 5 seconds";
+    fwdBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dur = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
+      try { mediaEl.currentTime = Math.min(dur, (mediaEl.currentTime || 0) + 5); } catch (_) {}
+    });
+
+    centerZone.append(backBtn, playBtn, fwdBtn);
+
+    // Right Zone: Speed · Mute · (Fullscreen for video)
+    const rightZone = document.createElement("div");
+    rightZone.className = "vt-player-zone is-right";
+
+    const rates = [1, 1.25, 1.5, 2, 0.75];
+    let rateIdx = Math.max(0, rates.indexOf(mediaEl.playbackRate));
+    const speedBtn = document.createElement("button");
+    speedBtn.type = "button";
+    speedBtn.className = "vt-ghost-step-btn";
+    speedBtn.textContent = `${rates[rateIdx]}×`;
+    speedBtn.title = fa ? "تغییر سرعت پخش" : "Playback speed";
+    speedBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      rateIdx = (rateIdx + 1) % rates.length;
+      const rate = rates[rateIdx];
+      speedBtn.textContent = `${rate}×`;
+      mediaEl.playbackRate = rate;
+    });
+    rightZone.appendChild(speedBtn);
+
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "vt-ghost-icon-btn vt-hide-xs";
+    muteBtn.title = fa ? "قطع / وصل صدا" : "Mute / Unmute";
+    setIcon(muteBtn, mediaEl.muted ? "volume-x" : "volume-2");
+    muteBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      mediaEl.muted = !mediaEl.muted;
+      muteBtn.empty();
+      setIcon(muteBtn, mediaEl.muted ? "volume-x" : "volume-2");
+    });
+    rightZone.appendChild(muteBtn);
+
+    let fsBtn = null;
+    if (isVideo) {
+      fsBtn = document.createElement("button");
+      fsBtn.type = "button";
+      fsBtn.className = "vt-ghost-icon-btn";
+      fsBtn.title = fa ? "تمام‌صفحه" : "Fullscreen";
+      setIcon(fsBtn, "maximize");
+      fsBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFullscreen();
+      });
+      rightZone.appendChild(fsBtn);
+    }
+
+    controlsRow.append(leftZone, centerZone, rightZone);
+    player.append(seekbarCtrl.el, controlsRow);
+
+    const syncProgress = () => {
+      const cur = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
+      const dur = Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : 0;
+      seekbarCtrl.updateProgress(cur, dur);
+    };
+
+    const syncPlayState = () => {
+      const playing = !mediaEl.paused && !mediaEl.ended;
+      player.classList.toggle("is-playing", playing);
+      embedEl.classList.toggle("is-playing", playing);
+      playBtn.empty();
+      setIcon(playBtn, playing ? "pause" : "play");
+    };
+
+    const onPlay = () => {
+      this.pauseAll(mediaEl);
+      if (this.plugin?.miniPlayer?.mediaEl && !this.plugin.miniPlayer.mediaEl.paused) {
+        try { this.plugin.miniPlayer.mediaEl.pause(); } catch (_) {}
+      }
+      syncPlayState();
+    };
+    const onPauseOrEnd = () => {
+      syncPlayState();
+      syncProgress();
+    };
+    const onTime = () => syncProgress();
+    const onFsChange = () => {
+      if (!fsBtn) return;
+      const isFs = (document.fullscreenElement || document.webkitFullscreenElement) === embedEl;
+      fsBtn.empty();
+      setIcon(fsBtn, isFs ? "minimize" : "maximize");
+    };
+
+    mediaEl.addEventListener("loadedmetadata", onTime);
+    mediaEl.addEventListener("durationchange", onTime);
+    mediaEl.addEventListener("timeupdate", onTime);
+    mediaEl.addEventListener("progress", onTime);
+    mediaEl.addEventListener("play", onPlay);
+    mediaEl.addEventListener("pause", onPauseOrEnd);
+    mediaEl.addEventListener("ended", onPauseOrEnd);
+    if (isVideo) {
+      document.addEventListener("fullscreenchange", onFsChange);
+      document.addEventListener("webkitfullscreenchange", onFsChange);
+    }
+
+    embedEl.appendChild(player);
+    syncProgress();
+    syncPlayState();
+
+    const cleanup = () => {
+      mediaEl.removeEventListener("loadedmetadata", onTime);
+      mediaEl.removeEventListener("durationchange", onTime);
+      mediaEl.removeEventListener("timeupdate", onTime);
+      mediaEl.removeEventListener("progress", onTime);
+      mediaEl.removeEventListener("play", onPlay);
+      mediaEl.removeEventListener("pause", onPauseOrEnd);
+      mediaEl.removeEventListener("ended", onPauseOrEnd);
+      if (isVideo) {
+        mediaEl.removeEventListener("mousedown", onVideoMouseDown);
+        mediaEl.removeEventListener("click", onVideoClick);
+        mediaEl.removeEventListener("dblclick", onVideoDblClick);
+        document.removeEventListener("fullscreenchange", onFsChange);
+        document.removeEventListener("webkitfullscreenchange", onFsChange);
+      }
+    };
+
+    this.instances.set(embedEl, { mediaEl, isVideo, playerEl: player, cleanup });
+  }
+
+  dispose() {
+    this.disable();
   }
 }
 
@@ -6575,13 +7527,55 @@ class RecognitionManager {
     try {
       await ensureFolderExists(this.app.vault, folder);
       await this.app.vault.create(filePath, content);
+      await this.pruneOldTranscriptNotes(folder, filePath);
       return filePath;
     } catch (_) {
       try {
         await this.app.vault.adapter.write(filePath, content);
+        await this.pruneOldTranscriptNotes(folder, filePath);
         return filePath;
       } catch (_) {
         return null;
+      }
+    }
+  }
+
+  async pruneOldTranscriptNotes(folderPath, keepFilePath = "") {
+    const limit = Math.max(0, parseInt(this.settings?.maxSavedTranscripts ?? 0, 10) || 0);
+    if (!limit || !this.app?.vault || typeof this.app.vault.getMarkdownFiles !== "function") return;
+
+    const cleanFolder = normalizePath(folderPath || this.transcriptSaveFolder || "Avak");
+    const cleanKeep = keepFilePath ? normalizePath(keepFilePath) : "";
+    const mdFiles = this.app.vault
+      .getMarkdownFiles()
+      .filter((f) => normalizePath(f.parent?.path || "") === cleanFolder);
+
+    if (mdFiles.length <= limit) return;
+
+    mdFiles.sort((a, b) => {
+      const ta = a.stat?.ctime || a.stat?.mtime || 0;
+      const tb = b.stat?.ctime || b.stat?.mtime || 0;
+      if (ta !== tb) return ta - tb;
+      return a.name.localeCompare(b.name);
+    });
+
+    const excessCount = mdFiles.length - limit;
+    let removed = 0;
+    for (const oldFile of mdFiles) {
+      if (removed >= excessCount) break;
+      if (cleanKeep && normalizePath(oldFile.path) === cleanKeep) continue;
+      try {
+        if (typeof this.app.vault.trash === "function") {
+          await this.app.vault.trash(oldFile, true);
+        } else {
+          await this.app.vault.delete(oldFile);
+        }
+        removed++;
+      } catch (_) {
+        try {
+          await this.app.vault.delete(oldFile);
+          removed++;
+        } catch (_) {}
       }
     }
   }
@@ -6602,6 +7596,29 @@ class RecognitionManager {
       callbacks?.onDownloadProgress?.(null);
       callbacks?.onStatus?.(ui.loading);
       await this.engine.load(core.wasm, model, core.vad, modelDescriptor.id);
+    }
+  }
+
+  setRecordAudioEnabled(enabled, audioFolder = "") {
+    const next = Boolean(enabled);
+    this.recordAudioEnabled = next;
+    if (next) {
+      if (!this.pendingAudioFilePath) {
+        const tokens = getDateTokens(this.app, new Date(), {
+          calendarType: this.settings?.calendarType || "jalali",
+          usePersianNumbers: false,
+          hijriBasis: this.settings?.hijriBasis || "iran",
+        });
+        const cleanFolder = normalizePath(audioFolder || this.liveAudioFolder || this.settings?.audioSaveFolder || "Avak/Audio");
+        this.pendingAudioFilePath = normalizePath(`${cleanFolder}/avak-${tokens.fileDateStamp}.wav`);
+      }
+    } else {
+      this.pendingAudioFilePath = "";
+      this.recordedPcmChunks = [];
+      this.recordedSampleCount = 0;
+    }
+    if (this.audio?.isCapturing) {
+      this.audio.setSendPcmToMain(this.apiLiveActive || this.recordAudioEnabled);
     }
   }
 
@@ -6821,21 +7838,14 @@ class RecognitionManager {
     this.apiLiveLastVoiceMs = 0;
     this.apiLiveFlushQueue = Promise.resolve();
 
-    // Pre-allocate audio file path so live timestamps point to the exact WAV saved at Stop
+    this.liveAudioFolder = options.audioFolder || this.settings?.audioSaveFolder || "Avak/Audio";
     this.pendingAudioFilePath = "";
-    if (this.recordAudioEnabled) {
-      const tokens = getDateTokens(this.app, new Date(), {
-        calendarType: this.settings?.calendarType || "jalali",
-        usePersianNumbers: false,
-        hijriBasis: this.settings?.hijriBasis || "iran",
-      });
-      const cleanFolder = normalizePath(options.audioFolder || this.settings?.audioSaveFolder || "Avak/Audio");
-      this.pendingAudioFilePath = normalizePath(`${cleanFolder}/avak-${tokens.fileDateStamp}.wav`);
-    }
+    this.setRecordAudioEnabled(this.recordAudioEnabled, this.liveAudioFolder);
 
-    const liveSourceMeta = this.pendingAudioFilePath
-      ? { vaultPath: this.pendingAudioFilePath, title: this.pendingAudioFilePath.split("/").pop() }
-      : null;
+    const getLiveSourceMeta = () =>
+      this.recordAudioEnabled && this.pendingAudioFilePath
+        ? { vaultPath: this.pendingAudioFilePath, title: this.pendingAudioFilePath.split("/").pop() }
+        : null;
 
     const ui = getUiText(this.uiLanguage || "fa");
     const fa = this.uiLanguage === "fa";
@@ -6855,7 +7865,10 @@ class RecognitionManager {
       const getCombinedText = () =>
         [this.joinCommittedChunks(), this.currentPartial].filter(Boolean).join(" ").trim();
 
-      const wantsLiveTs = this.shouldEmitTimestamps(Boolean(liveSourceMeta && liveSourceMeta.vaultPath));
+      const isLiveTsActive = () => {
+        const meta = getLiveSourceMeta();
+        return this.shouldEmitTimestamps(Boolean(meta && meta.vaultPath));
+      };
 
       this.unsubscribeEngine = this.engine.onResult((event) => {
         const revLimit = Number(this.settings?.maxRevisionWords) || 0;
@@ -6868,7 +7881,7 @@ class RecognitionManager {
             return;
           }
 
-          if (wantsLiveTs) {
+          if (isLiveTsActive()) {
             if (nextPartial) {
               const pWords = nextPartial.split(/\s+/).filter(Boolean);
               const nowSec = this.getElapsedRecordingSec();
@@ -6976,7 +7989,7 @@ class RecognitionManager {
           this.liveLockedWordCount = 0;
 
           if (commitText) {
-            this.handleCommittedSpeechPiece(commitText, callbacks, utteranceTs, liveSourceMeta);
+            this.handleCommittedSpeechPiece(commitText, callbacks, utteranceTs, getLiveSourceMeta());
           } else {
             this.currentPartial = "";
             callbacks?.onTranscriptUpdate?.(this.joinCommittedChunks(), "");
@@ -7051,7 +8064,7 @@ class RecognitionManager {
               this.apiLiveSamples >= liveChunkMaxSamples
             ) {
               if (this.apiLiveSpeechDetected) {
-                this.flushApiLiveBuffer(activeProfile, language, callbacks, liveSourceMeta);
+                this.flushApiLiveBuffer(activeProfile, language, callbacks, getLiveSourceMeta());
               } else {
                 // Pure silence: discard buffer to avoid wasting API calls
                 this.apiLivePcmChunks = [];
@@ -7673,10 +8686,12 @@ class RecognitionManager {
         const transcript = transcriptSoFar.trim();
         transcriptSoFar = "";
         const baseName = file.name.replace(/\.[^.]+$/, "");
-        const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language, {
-          addAudioToFrontmatter: wantsAudioFm,
-          audioFrontmatterValue: pathInfo.frontmatterValue,
-        });
+        const savedNotePath = callbacks?.skipAutoSave
+          ? null
+          : await this.saveTranscriptToVault(transcript, baseName, language, {
+              addAudioToFrontmatter: wantsAudioFm,
+              audioFrontmatterValue: pathInfo.frontmatterValue,
+            });
         if (savedNotePath && this.plugin?.bindAudioToNote) {
           this.plugin.bindAudioToNote(savedNotePath, mediaSourceMeta);
         }
@@ -8038,10 +9053,12 @@ class RecognitionManager {
       partialText = "";
 
       const baseName = file.name.replace(/\.[^.]+$/, "");
-      const savedNotePath = await this.saveTranscriptToVault(transcript, baseName, language, {
-        addAudioToFrontmatter: wantsAudioFm,
-        audioFrontmatterValue: pathInfo.frontmatterValue,
-      });
+      const savedNotePath = callbacks?.skipAutoSave
+        ? null
+        : await this.saveTranscriptToVault(transcript, baseName, language, {
+            addAudioToFrontmatter: wantsAudioFm,
+            audioFrontmatterValue: pathInfo.frontmatterValue,
+          });
       if (savedNotePath && this.plugin?.bindAudioToNote) {
         this.plugin.bindAudioToNote(savedNotePath, mediaSourceMeta);
       }
@@ -8078,7 +9095,7 @@ class RecognitionManager {
       );
 
       let savedPartialPath = null;
-      if (partialTranscript) {
+      if (partialTranscript && !callbacks?.skipAutoSave) {
         const baseName = (file.name || "audio").replace(/\.[^.]+$/, "");
         const stamp = formatSecondsClock(lastPositionSec).replace(/:/g, "-");
         savedPartialPath = await this.saveTranscriptToVault(
@@ -8214,7 +9231,10 @@ const DEFAULT_SETTINGS = {
   recordMeetingAudio: false,
   audioSaveFolder: "Avak/Audio",
   autoSaveTranscripts: true,
+  autoSaveApiTranscripts: false,
   transcriptSaveFolder: "Avak",
+  maxSavedTranscripts: 0,
+  enableCustomAudioPlayer: true,
   calendarType: "jalali",
   usePersianNumbers: false,
   hijriBasis: "iran",
@@ -8542,15 +9562,15 @@ class AvakSettingTab extends PluginSettingTab {
     );
 
     new Setting(panel)
-      .setName(fa ? "نمایش آیکون آواک در نوار ابزار موبایل (Mobile Toolbar)" : "Show Avak icon in Mobile Toolbar")
+      .setName(fa ? "نمایش آیکون آواک در نوار ابزار بالای کیبورد موبایل (Mobile Toolbar)" : "Show Avak icon in Mobile Toolbar")
       .setDesc(fa
-        ? "آیکون میکروفن آواک را به‌صورت مستقیم در نوار ابزار بالای کیبورد موبایل اضافه می‌کند تا همیشه با یک لمس در دسترس باشد."
-        : "Adds Avak's mic button directly to Obsidian's mobile keyboard toolbar for one-tap dictation.")
+        ? "آیکون میکروفن آواک را به‌صورت بومی به نوار ابزار بالای کیبورد موبایل اضافه می‌کند (از بخش Mobile ← Manage toolbar options ابسیدین نیز قابل جابه‌جایی است)."
+        : "Natively adds Avak's mic icon to Obsidian's Mobile Toolbar above the keyboard (can also be reordered in Settings → Mobile → Manage toolbar options).")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.showInMobileToolbar !== false).onChange(async (value) => {
           this.plugin.settings.showInMobileToolbar = value;
           await this.plugin.saveSettings();
-          this.plugin.syncMobileToolbarButton();
+          this.plugin.syncMobileToolbarButton(true);
         })
       );
 
@@ -8686,6 +9706,19 @@ class AvakSettingTab extends PluginSettingTab {
   // Tab 2: Audio Sync, Review Player & Saving Paths
   // --------------------------------------------------------------------------
   renderAudioReviewTab(panel, t, fa) {
+    new Setting(panel)
+      .setName(fa ? "پخش‌کننده اختصاصی آواک برای صوت و فیلم‌های داخل متن (![[01.mp3]] / ![[01.mp4]])" : "Custom Avak player for embedded audio & video (![[01.mp3]] / ![[01.mp4]])")
+      .setDesc(fa
+        ? "پخش‌کننده پیش‌فرض ابسیدین را با پخش‌کننده مینیمال و تمام‌عرض آواک (شامل نوار سیک گسترده، درج سریع زمان در یادداشت، مرور صوتی، سرعت پخش و تمام‌صفحه) جایگزین می‌کند."
+        : "Replaces Obsidian's default audio/video embeds with Avak's minimalist full-width player (wide seekbar, quick timestamp stamp, Audio Review, speed control & fullscreen).")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.enableCustomAudioPlayer !== false).onChange(async (val) => {
+          this.plugin.settings.enableCustomAudioPlayer = val;
+          await this.plugin.saveSettings();
+          this.plugin.syncEmbeddedAudioPlayerState?.();
+        })
+      );
+
     new Setting(panel)
       .setName(fa ? "درج دکمه‌های پخش زمان‌دار کنار متن" : "Insert clickable audio-sync timestamps")
       .setDesc(fa
@@ -8847,6 +9880,18 @@ class AvakSettingTab extends PluginSettingTab {
       })
     );
 
+    new Setting(panel)
+      .setName(fa ? "ذخیره خودکار یادداشت برای API پلاگین‌های دیگر" : "Auto-save notes for external plugin API calls")
+      .setDesc(fa
+        ? "وقتی پلاگین‌های دیگر از طریق API آواک ضبط یا تبدیل انجام می‌دهند، در پوشه آواک یادداشت ایجاد شود (خاموش: فقط متن به همان پلاگین برگردانده می‌شود)."
+        : "Create a transcript note in Avak's folder when other plugins dictate or transcribe through AvakAPI (Off: returns text to the caller without creating a note).")
+      .addToggle((toggle) =>
+        toggle.setValue(Boolean(this.plugin.settings.autoSaveApiTranscripts)).onChange(async (value) => {
+          this.plugin.settings.autoSaveApiTranscripts = value;
+          await this.plugin.saveSettings();
+        })
+      );
+
     new Setting(panel).setName(t.transcriptFolder).setDesc(t.transcriptFolderDesc).addText((text) => {
       text.inputEl.setAttribute("dir", "ltr");
       text.setValue(this.plugin.settings.transcriptSaveFolder || "Avak").onChange(async (value) => {
@@ -8855,10 +9900,32 @@ class AvakSettingTab extends PluginSettingTab {
       });
     });
 
+    new Setting(panel)
+      .setName(fa ? "حداکثر تعداد یادداشت‌های اخیر در پوشه آواک" : "Max recent notes in Avak folder")
+      .setDesc(fa
+        ? "مثلاً ۲۰ وارد کنید تا حداکثر ۲۰ یادداشت اخیر نگهداری شود و با ایجاد بیست‌ویکمی، قدیمی‌ترین یادداشت خودکار حذف گردد (۰ = نامحدود)."
+        : "For example, enter 20 to keep the 20 newest notes and automatically remove the oldest when a 21st is created (0 = unlimited).")
+      .addText((text) => {
+        text.inputEl.type = "number";
+        text.inputEl.min = "0";
+        text.inputEl.max = "5000";
+        text.inputEl.setAttribute("dir", "ltr");
+        text.setPlaceholder("0")
+          .setValue(String(this.plugin.settings.maxSavedTranscripts ?? 0))
+          .onChange(async (value) => {
+            const parsed = Math.max(0, Math.min(5000, parseInt(value || "0", 10) || 0));
+            this.plugin.settings.maxSavedTranscripts = parsed;
+            await this.plugin.saveSettings();
+          });
+      });
+
     new Setting(panel).setName(t.recordAudio).setDesc(t.recordAudioDesc).addToggle((toggle) =>
       toggle.setValue(Boolean(this.plugin.settings.recordMeetingAudio)).onChange(async (value) => {
         this.plugin.settings.recordMeetingAudio = value;
         await this.plugin.saveSettings();
+        if (this.plugin.recognition?.isRecording) {
+          this.plugin.recognition.setRecordAudioEnabled(value, this.plugin.settings.audioSaveFolder);
+        }
       })
     );
 
@@ -9463,15 +10530,15 @@ class AvakSettingTab extends PluginSettingTab {
   // --------------------------------------------------------------------------
   renderFoldersAboutTab(panel, t, fa) {
     new Setting(panel)
-      .setName(fa ? "حالت فعالیت آواک در پوشه‌ها" : "Folder activation mode")
+      .setName(fa ? "فیلتر پوشه‌ها برای پخش صدا و زمان‌بندی" : "Folder filter for audio playback & timestamps")
       .setDesc(fa
-        ? "می‌توانید آواک را در پوشه‌های خاصی غیرفعال (استثنا) کنید یا تعیین کنید فقط در پوشه‌های انتخاب‌شده فعال باشد."
-        : "Choose whether Avak is active everywhere, disabled in excluded folders, or active only in selected folders.")
+        ? "این فیلتر فقط روی پخش صدا، نمایش دکمه‌های زمانی [01:20] و هایلایت پخش اعمال می‌شود و محدودیتی برای ضبط صدا ایجاد نمی‌کند."
+        : "Applies only to audio playback, clickable [01:20] timestamps, and playback highlights — voice recording remains active in all folders.")
       .addDropdown((dropdown) =>
         dropdown
-          .addOption("all", fa ? "فعال در همه پوشه‌ها (پیش‌فرض)" : "Active in all folders (default)")
-          .addOption("exclude", fa ? "غیرفعال در پوشه‌های استثناشده (Exclude)" : "Disabled in excluded folders (Exclude)")
-          .addOption("include", fa ? "فقط فعال در پوشه‌های انتخابی (Include)" : "Active only in selected folders (Include)")
+          .addOption("all", fa ? "پخش صدا فعال در همه پوشه‌ها (پیش‌فرض)" : "Playback active in all folders (default)")
+          .addOption("exclude", fa ? "غیرفعال کردن پخش صدا در پوشه‌های استثناشده (Exclude)" : "Disable playback in excluded folders (Exclude)")
+          .addOption("include", fa ? "پخش صدا فقط در پوشه‌های انتخابی (Include)" : "Allow playback only in selected folders (Include)")
           .setValue(this.plugin.settings.folderFilterMode || "all")
           .onChange(async (val) => {
             this.plugin.settings.folderFilterMode = val;
@@ -9555,8 +10622,8 @@ class AvakSettingTab extends PluginSettingTab {
         panel.createDiv({
           cls: "vt-calendar-status is-fallback",
           text: fa
-            ? "لیست پوشه‌ها خالی است؛ تا زمانی که حداقل یک پوشه اضافه نکنید، آواک در همه پوشه‌ها فعال می‌ماند."
-            : "Folder list is empty; Avak remains active everywhere until you add at least one folder.",
+            ? "لیست پوشه‌ها خالی است؛ تا زمانی که حداقل یک پوشه اضافه نکنید، پخش صدا در همه پوشه‌ها فعال می‌ماند."
+            : "Folder list is empty; audio playback remains active everywhere until you add at least one folder.",
         });
       }
 
@@ -10021,7 +11088,7 @@ class InlineRecorderUI {
           ? "ابتدا روی یک یادداشت، فرانت‌متر یا کادر متنی کلیک کنید."
           : "Click inside a note, frontmatter property, or text input first."
       );
-      return;
+      return false;
     }
     this.refreshTargetPosition();
     this.createMicButton();
@@ -10064,6 +11131,7 @@ class InlineRecorderUI {
       window.addEventListener("resize", this.boundReposition);
       this.workspaceResizeRef = this.app.workspace.on("resize", this.boundReposition);
     }
+    return true;
   }
 
   clearMobileSyncTimers() {
@@ -10220,6 +11288,7 @@ class InlineRecorderUI {
 
     document.body.appendChild(button);
     this.micButton = button;
+    if (this.suppressed) button.style.display = "none";
     this.positionMicButton();
   }
 
@@ -10728,7 +11797,7 @@ class InlineRecorderUI {
       : (this.fa ? "ذخیره صدا" : "Save audio");
     audioToggleBtn.addEventListener("click", () => {
       this.recordAudio = !this.recordAudio;
-      this.recognition.recordAudioEnabled = this.recordAudio;
+      this.recognition.setRecordAudioEnabled(this.recordAudio, this.options.audioFolder);
       audioToggleBtn.classList.toggle("is-active", this.recordAudio);
       audioToggleBtn.textContent = this.recordAudio
         ? (this.fa ? "ضبط صدا: روشن" : "Audio rec: ON")
@@ -11102,16 +12171,56 @@ class AudioFileTranscriptionModal extends Modal {
 
   onOpen() {
     const fa = this.uiLanguage === "fa";
-    const { contentEl } = this;
+    const { contentEl, modalEl } = this;
+    if (modalEl) {
+      modalEl.addClass("vt-file-shell");
+      modalEl.setAttribute("dir", fa ? "rtl" : "ltr");
+    }
     contentEl.empty();
     contentEl.addClass("vt-modal", "vt-file-modal");
     contentEl.setAttribute("dir", fa ? "rtl" : "ltr");
 
-    const header = contentEl.createDiv({ cls: "vt-header vt-shrink-0" });
-    const identity = header.createDiv({ cls: "vt-identity" });
+    const header = contentEl.createDiv({ cls: "vt-header vt-file-header vt-shrink-0" });
+    const headerTop = header.createDiv({ cls: "vt-file-header-top" });
+    const identity = headerTop.createDiv({ cls: "vt-identity" });
     identity.createEl("div", { text: fa ? "تبدیل فایل صوتی / ویدیویی" : "Transcribe audio / video", cls: "vt-title" });
-    const badges = header.createDiv({ cls: "vt-badges" });
-    badges.createSpan({ text: LANGUAGE_LABELS[this.language]?.[fa ? 0 : 1] || this.language, cls: "vt-badge" });
+
+    const headerCloseBtn = headerTop.createEl("button", {
+      type: "button",
+      cls: "vt-file-close-btn",
+      attr: {
+        title: fa ? "بستن" : "Close",
+        "aria-label": fa ? "بستن" : "Close",
+      },
+    });
+    setIcon(headerCloseBtn, "x");
+    headerCloseBtn.addEventListener("click", () => {
+      if (this.isBusy) this.recognition.cancelFileTranscription();
+      this.close();
+    });
+
+    const badges = header.createDiv({ cls: "vt-badges vt-file-badges" });
+    const langWrap = badges.createDiv({ cls: "vt-file-lang-wrap" });
+    const langIcon = langWrap.createSpan({ cls: "vt-file-lang-icon" });
+    setIcon(langIcon, "languages");
+    this.langSelect = langWrap.createEl("select", {
+      cls: "vt-file-lang-select",
+      attr: {
+        title: fa ? "زبان تبدیل این فایل" : "Transcription language for this file",
+        "aria-label": fa ? "زبان تبدیل فایل" : "File transcription language",
+      },
+    });
+    LANGUAGE_OPTIONS.forEach((code) => {
+      const opt = this.langSelect.createEl("option", {
+        value: code,
+        text: LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code,
+      });
+      if (code === this.language) opt.selected = true;
+    });
+    this.langSelect.addEventListener("change", () => {
+      this.language = this.langSelect.value || this.language;
+    });
+
     badges.createSpan({
       text: this.options.autoInsertToNote
         ? (fa ? "درج مستقیم" : "Auto-insert")
@@ -11189,6 +12298,7 @@ class AudioFileTranscriptionModal extends Modal {
 
     this.fileInput.addEventListener("change", () => {
       const file = this.fileInput.files?.[0];
+      this.fileInput.value = "";
       if (file) this.setSelectedFile(file);
     });
 
@@ -11465,9 +12575,11 @@ class AudioFileTranscriptionModal extends Modal {
       this.renderCheckpointBanner(existingCp);
     }
 
-    // بازیابی خودکار آخرین فایل انتخاب‌شده از حافظه
-    const remembered = this.plugin?.lastAudioSession;
-    if (remembered?.file) {
+    // اگر فایلی مستقیم پاس داده شده (مثلاً از پخش‌کننده صوت داخل متن)، همان را انتخاب کن
+    if (this.options?.preselectedFile) {
+      this.setSelectedFile(this.options.preselectedFile);
+    } else if (this.plugin?.lastAudioSession?.file) {
+    const remembered = this.plugin.lastAudioSession;
       if (typeof remembered.includeTimestamps === "boolean") {
         this.includeTimestamps = remembered.includeTimestamps;
         this.tsToggleBtn.classList.toggle("is-active", this.includeTimestamps);
@@ -12446,6 +13558,7 @@ class AudioFileTranscriptionModal extends Modal {
     this.stopBtn.disabled = true;
     this.isBusy = false;
     this.chooseBtn.disabled = false;
+    if (this.langSelect) this.langSelect.disabled = false;
     this.transcribeBtn.disabled = !this.file;
     this.progressFillEl.removeClass("is-indeterminate");
     this.statusEl.setText(fa ? "متوقف شد" : "Stopped");
@@ -12496,6 +13609,7 @@ class AudioFileTranscriptionModal extends Modal {
     this.isBusy = true;
     this.transcribeBtn.disabled = true;
     this.chooseBtn.disabled = true;
+    if (this.langSelect) this.langSelect.disabled = true;
     if (this.pauseBtn) {
       this.pauseBtn.disabled = false;
       this.pauseBtn.setText(this.uiLanguage === "fa" ? "توقف موقت" : "Pause");
@@ -12525,8 +13639,10 @@ class AudioFileTranscriptionModal extends Modal {
         includeTimestamps: this.includeTimestamps,
         addAudioToFrontmatter: this.addAudioToFrontmatter,
         copyFileToVault: this.copyFileToVault,
-        targetNotePath: this.target?.filePath || this.app?.workspace?.getActiveFile?.()?.path || "",
-        targetRef: this.target,
+        targetNotePath: this.options.autoInsertToNote
+          ? (this.target?.filePath || this.app?.workspace?.getActiveFile?.()?.path || "")
+          : "",
+        targetRef: this.options.autoInsertToNote ? this.target : null,
         onStatus: (status) => { if (this.statusEl) this.statusEl.setText(status); },
         onDownloadProgress: (progress) => {
           if (!progress) { this.progressContainerEl.hide(); return; }
@@ -12628,6 +13744,7 @@ class AudioFileTranscriptionModal extends Modal {
     } finally {
       this.isBusy = false;
       if (this.chooseBtn) this.chooseBtn.disabled = false;
+      if (this.langSelect) this.langSelect.disabled = false;
       if (this.transcribeBtn) this.transcribeBtn.disabled = !this.file;
       if (this.pauseBtn) {
         this.pauseBtn.disabled = true;
@@ -12829,7 +13946,13 @@ class AvakDictationModal extends Modal {
       if (cancel) {
         await this.plugin.recognition.cancel();
       } else {
-        const res = await this.plugin.recognition.stop({ audioFolder: this.plugin.settings.audioSaveFolder });
+        const skipApiSave = this.options.saveToVault !== undefined
+          ? !this.options.saveToVault
+          : !this.plugin.settings.autoSaveApiTranscripts;
+        const res = await this.plugin.recognition.stop({
+          audioFolder: this.plugin.settings.audioSaveFolder,
+          skipAutoSave: skipApiSave,
+        });
         if (res?.text && this.textarea) {
           this.textarea.value = [this.baseText, res.text].filter(Boolean).join(" ").trim();
         }
@@ -13763,10 +14886,7 @@ class AvakPlugin extends Plugin {
       }
       if (isEditableDomElement(el)) {
         this.lastFocusedDomEl = el;
-        const isNoteScopedField = Boolean(el.closest?.(".inline-title, .metadata-container"));
-        const folderOk = !isNoteScopedField || this.isActiveNoteAllowed();
         if (
-          folderOk &&
           this.settings?.autoShowMicOnFocus !== false &&
           this.apiSessionCount === 0 &&
           !this.inlineRecorder &&
@@ -13789,6 +14909,7 @@ class AvakPlugin extends Plugin {
     this.timingStore = new AvakWordTimingStore(this.app, this);
     this.playbackHighlighter = new AvakPlaybackHighlighter(this.app, this);
     this.miniPlayer = new AvakMiniPlayer(this.app, this);
+    this.embeddedAudioManager = new AvakEmbeddedAudioManager(this.app, this);
     this.modelManager = new ModelManager();
     this.engine = new TinyAsrEngine();
     this.recognition = new RecognitionManager(this.engine, this.modelManager, this.app);
@@ -13801,18 +14922,24 @@ class AvakPlugin extends Plugin {
 
     // Protocol handler for legacy clickable OneNote-style timestamps: obsidian://avak-play?t=84&file=...
     this.registerObsidianProtocolHandler("avak-play", (params) => {
+      const notePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+      if (notePath && !this.guardFolderAllowed(notePath, true)) return;
       const sec = Math.max(0, parseFloat(params?.t || "0") || 0);
       this.miniPlayer?.openAndPlay({
         file: params?.file || "",
         sid: params?.sid || "",
         time: sec,
         title: params?.title || "",
+        notePath,
       });
     });
 
     // Render clean [01:20] timestamps cleanly with LTR isolation & click-to-play in Reading View
     this.registerMarkdownPostProcessor((el, ctx) => {
       if (ctx?.sourcePath && !this.isPathAllowed(ctx.sourcePath)) return;
+      if (this.embeddedAudioManager?.isEnabled?.()) {
+        this.embeddedAudioManager.scanContainer(el, ctx?.sourcePath || "");
+      }
       const links = el.querySelectorAll('a[href^="obsidian://avak-play"]');
       links.forEach((a) => {
         a.classList.add("vt-ts-link");
@@ -13885,20 +15012,47 @@ class AvakPlugin extends Plugin {
       this.registerEditorExtension(syncHlExt.field);
     }
 
-    // Keep word timing cache aligned when notes are renamed or deleted
+    // Keep word timing cache and audio bindings aligned when notes are renamed or deleted
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         if (file?.path && oldPath) {
+          const oldKey = safeNormalizePath(oldPath);
+          const newKey = safeNormalizePath(file.path);
           this.timingStore?.renameNote?.(oldPath, file.path).catch(() => {});
           this.playbackHighlighter?.invalidateNote?.(oldPath);
+          if (oldKey && newKey && oldKey !== newKey) {
+            if (this.noteMediaMap?.has(oldKey)) {
+              this.noteMediaMap.set(newKey, this.noteMediaMap.get(oldKey));
+              this.noteMediaMap.delete(oldKey);
+            }
+            if (this.manualNoteMediaMap?.has(oldKey)) {
+              this.manualNoteMediaMap.set(newKey, this.manualNoteMediaMap.get(oldKey));
+              this.manualNoteMediaMap.delete(oldKey);
+            }
+            if (this.settings?.noteAudioBindings?.[oldKey]) {
+              this.settings.noteAudioBindings[newKey] = this.settings.noteAudioBindings[oldKey];
+              delete this.settings.noteAudioBindings[oldKey];
+              this.saveData(this.settings).catch(() => {});
+            }
+
+          }
         }
       })
     );
     this.registerEvent(
       this.app.vault.on("delete", (file) => {
         if (file?.path) {
+          const key = safeNormalizePath(file.path);
           this.timingStore?.deleteNote?.(file.path).catch(() => {});
           this.playbackHighlighter?.invalidateNote?.(file.path);
+          if (key) {
+            this.noteMediaMap?.delete(key);
+            this.manualNoteMediaMap?.delete(key);
+            if (this.settings?.noteAudioBindings?.[key]) {
+              delete this.settings.noteAudioBindings[key];
+              this.saveData(this.settings).catch(() => {});
+            }
+          }
         }
       })
     );
@@ -13995,6 +15149,8 @@ class AvakPlugin extends Plugin {
       if (!link) return;
       e.preventDefault();
       e.stopPropagation();
+      const notePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+      if (notePath && !this.guardFolderAllowed(notePath, true)) return;
       preserveScrollPositions(this.app, link);
       try {
         const href = link.getAttribute("href") || "";
@@ -14006,7 +15162,7 @@ class AvakPlugin extends Plugin {
           sid: sp.get("sid") || "",
           time: sec,
           title: sp.get("title") || "",
-          notePath: this.app?.workspace?.getActiveFile?.()?.path || "",
+          notePath,
           autoPlay: true,
         });
       } catch (_) {}
@@ -14027,17 +15183,21 @@ class AvakPlugin extends Plugin {
       this.openFileTranscriber();
     });
 
-    this.addCommand({
+    const avakRecCmd = this.addCommand({
       id: "open-voice-type-recorder",
       name: ui.command,
       icon: "mic",
-      callback: () => this.toggleOrOpenRecorder(),
+      editorCallback: () => this.toggleOrOpenRecorder(),
     });
+    this.mobileToolbarCommandId =
+      avakRecCmd?.id ||
+      (this.manifest?.id ? `${this.manifest.id}:open-voice-type-recorder` : "avak:open-voice-type-recorder");
+    this.mobileToolbarCommandName = avakRecCmd?.name || ui.command;
     this.addCommand({
       id: "transcribe-voice-type-audio-file",
       name: this.settings.uiLanguage === "fa" ? "تبدیل فایل صوتی / ویدیویی به متن" : "Transcribe audio / video file",
       icon: "file-audio",
-      callback: () => this.openFileTranscriber(),
+      editorCallback: () => this.openFileTranscriber(),
     });
 
     this.addCommand({
@@ -14046,7 +15206,7 @@ class AvakPlugin extends Plugin {
         ? "باز کردن پخش‌کننده مرور صوتی"
         : "Open audio review player",
       icon: "headphones",
-      callback: () => this.openAudioReviewPlayer(),
+      editorCallback: () => this.openAudioReviewPlayer(),
     });
 
     this.addCommand({
@@ -14055,7 +15215,7 @@ class AvakPlugin extends Plugin {
         ? "درج زمان فعلی پخش‌کننده در متن"
         : "Stamp current audio player time at cursor",
       icon: "bookmark-plus",
-      callback: () => this.stampCurrentPlayerTime(),
+      editorCallback: () => this.stampCurrentPlayerTime(),
     });
 
     this.addCommand({
@@ -14183,10 +15343,26 @@ class AvakPlugin extends Plugin {
 
     this.addSettingTab(new AvakSettingTab(this.app, this));
 
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        if (this.embeddedAudioManager?.isEnabled?.()) {
+          this.embeddedAudioManager.scheduleScan(document);
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        if (this.embeddedAudioManager?.isEnabled?.()) {
+          this.embeddedAudioManager.scheduleScan(document);
+        }
+      })
+    );
+
     this.app.workspace.onLayoutReady(() => {
       this.checkAndShowWhatsNewOnUpdate();
-      this.setupMobileToolbarIntegration();
       this.setupMobileOverlayVisibilityGuard();
+      this.setupMobileToolbarIntegration();
+      this.syncEmbeddedAudioPlayerState();
     });
   }
 
@@ -14302,47 +15478,190 @@ class AvakPlugin extends Plugin {
     document.body.classList.toggle("avak-mobile-overlays-hidden", hide);
   }
 
+  getAvakMobileToolbarCommandId() {
+    return (
+      this.mobileToolbarCommandId ||
+      (this.manifest?.id ? `${this.manifest.id}:open-voice-type-recorder` : "avak:open-voice-type-recorder")
+    );
+  }
+
+  getExistingMobileToolbarOptions() {
+    const vaultCfg = this.app?.vault?.getConfig?.("mobileToolbarOptions");
+    if (Array.isArray(vaultCfg) && vaultCfg.length > 0) {
+      return vaultCfg.slice();
+    }
+    const commandsMap = this.app?.commands?.commands || {};
+    const candidates = [this.app?.mobileToolbar, this.app?.workspace?.mobileToolbar];
+    for (const obj of candidates) {
+      if (!obj || typeof obj !== "object") continue;
+      for (const val of Object.values(obj)) {
+        if (Array.isArray(val) && val.length >= 3) {
+          if (typeof val[0] === "string" && val.filter((id) => Boolean(commandsMap[id])).length >= 3) {
+            return val.slice();
+          }
+          if (val[0] && typeof val[0] === "object") {
+            const mapped = val
+              .map((item) => item?.id || item?.commandId || item?.cmd)
+              .filter((id) => typeof id === "string" && Boolean(commandsMap[id]));
+            if (mapped.length >= 3) return mapped;
+          }
+        }
+      }
+    }
+    const nameToId = new Map();
+    for (const [id, cmd] of Object.entries(commandsMap)) {
+      if (cmd?.name) nameToId.set(String(cmd.name).trim(), id);
+    }
+    const domOpts = document.querySelectorAll(".mobile-toolbar .mobile-toolbar-option, .mobile-toolbar .clickable-icon");
+    if (domOpts.length >= 3) {
+      const matched = [];
+      domOpts.forEach((el) => {
+        const lbl = (el.getAttribute("aria-label") || el.querySelector?.("[aria-label]")?.getAttribute("aria-label") || "").trim();
+        if (lbl && nameToId.has(lbl)) {
+          const cid = nameToId.get(lbl);
+          if (!matched.includes(cid)) matched.push(cid);
+        }
+      });
+      if (matched.length >= 3) return matched;
+    }
+    const defaults = [
+      "editor:undo",
+      "editor:redo",
+      "editor:insert-wikilink",
+      "editor:insert-embed",
+      "editor:insert-tag",
+      "editor:attach-file",
+      "editor:set-heading",
+      "editor:toggle-heading",
+      "editor:toggle-bold",
+      "editor:toggle-italics",
+      "editor:toggle-strikethrough",
+      "editor:toggle-highlight",
+      "editor:toggle-code",
+      "editor:toggle-blockquote",
+      "editor:toggle-bullet-list",
+      "editor:toggle-numbered-list",
+      "editor:toggle-checklist-status",
+      "editor:indent-list",
+      "editor:unindent-list",
+      "editor:swap-line-up",
+      "editor:swap-line-down",
+      "editor:insert-link",
+    ].filter((id) => Boolean(commandsMap[id]));
+    return defaults.length >= 3 ? defaults : null;
+  }
+
+  refreshNativeMobileToolbar() {
+    try {
+      this.app?.vault?.trigger?.("config-changed");
+    } catch (_) {}
+    const mt = this.app?.mobileToolbar || this.app?.workspace?.mobileToolbar;
+    if (mt && typeof mt === "object") {
+      for (const fnName of ["update", "render", "refresh", "loadOptions", "onConfigChange", "rebuild"]) {
+        if (typeof mt[fnName] === "function") {
+          try { mt[fnName](); } catch (_) {}
+        }
+      }
+    }
+  }
+
+  syncNativeMobileToolbarOption(enable) {
+    if (!this.app?.vault?.setConfig || !this.app?.vault?.getConfig) return false;
+    const cmdId = this.getAvakMobileToolbarCommandId();
+    if (!cmdId) return false;
+    try {
+      const current = this.app.vault.getConfig("mobileToolbarOptions");
+      if (enable) {
+        if (Array.isArray(current) && current.includes(cmdId)) {
+          return true;
+        }
+        const baseList = this.getExistingMobileToolbarOptions();
+        if (!baseList || !baseList.length) return false;
+        const next = baseList.includes(cmdId) ? baseList : [cmdId, ...baseList];
+        this.app.vault.setConfig("mobileToolbarOptions", next);
+        this.refreshNativeMobileToolbar();
+        return true;
+      } else {
+        if (Array.isArray(current) && current.includes(cmdId)) {
+          const next = current.filter((id) => id !== cmdId);
+          this.app.vault.setConfig("mobileToolbarOptions", next);
+          this.refreshNativeMobileToolbar();
+        }
+        return true;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  isAvakInNativeMobileToolbar() {
+    try {
+      const cfg = this.app?.vault?.getConfig?.("mobileToolbarOptions");
+      const cmdId = this.getAvakMobileToolbarCommandId();
+      return Boolean(Array.isArray(cfg) && cmdId && cfg.includes(cmdId));
+    } catch (_) {
+      return false;
+    }
+  }
+
   setupMobileToolbarIntegration() {
     if (!isMobilePlatform()) return;
-    this.syncMobileToolbarButton();
+    // Clean up any stale navbar buttons from earlier builds
+    document.querySelectorAll(".vt-mobile-navbar-btn").forEach((el) => el.remove());
+
+    this.syncMobileToolbarButton(true);
     const schedule = () => {
       if (this.mobileToolbarTimer !== null) window.clearTimeout(this.mobileToolbarTimer);
       this.mobileToolbarTimer = window.setTimeout(() => {
         this.mobileToolbarTimer = null;
-        this.syncMobileToolbarButton();
-      }, 120);
+        this.syncMobileToolbarButton(false);
+      }, 90);
     };
     this.registerEvent(this.app.workspace.on("layout-change", schedule));
     this.registerEvent(this.app.workspace.on("active-leaf-change", schedule));
     this.registerEvent(this.app.workspace.on("resize", schedule));
-    this.registerDomEvent(document, "focusin", schedule);
+    this.registerDomEvent(document, "focusin", schedule, true);
     if (typeof MutationObserver !== "undefined" && document.body) {
-      this.mobileToolbarObserver = new MutationObserver((mutations) => {
-        for (const m of mutations) {
-          if (m.addedNodes && m.addedNodes.length > 0) {
-            schedule();
-            return;
-          }
+      this.mobileToolbarObserver = new MutationObserver(() => {
+        if (this.settings?.showInMobileToolbar === false) return;
+        if (this.isAvakInNativeMobileToolbar()) return;
+        const toolbar = document.querySelector(".mobile-toolbar");
+        if (toolbar && !toolbar.querySelector(".vt-mobile-toolbar-btn")) {
+          schedule();
         }
       });
-      this.mobileToolbarObserver.observe(document.body, { childList: true, subtree: false });
+      this.mobileToolbarObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+      });
     }
   }
 
   removeMobileToolbarButtons() {
     try {
-      document.querySelectorAll(".vt-mobile-toolbar-btn").forEach((el) => el.remove());
+      document.querySelectorAll(".vt-mobile-toolbar-btn, .vt-mobile-navbar-btn").forEach((el) => el.remove());
     } catch (_) {}
   }
 
   updateMobileToolbarRecordingVisual(isRecording) {
     try {
+      const rec = Boolean(isRecording);
       document.querySelectorAll(".vt-mobile-toolbar-btn").forEach((el) => {
-        el.classList.toggle("is-recording", Boolean(isRecording));
+        el.classList.toggle("is-recording", rec);
         const iconHost = el.querySelector(".clickable-icon") || el;
         iconHost.empty();
-        setIcon(iconHost, isRecording ? "square" : "mic");
+        setIcon(iconHost, rec ? "square" : "mic");
       });
+      // Also highlight Obsidian's native Mobile Toolbar button for Avak while recording
+      const cmdName = this.mobileToolbarCommandName || getUiText(this.settings?.uiLanguage || "fa").command;
+      if (cmdName) {
+        document.querySelectorAll(".mobile-toolbar .mobile-toolbar-option, .mobile-toolbar .clickable-icon").forEach((el) => {
+          const lbl = el.getAttribute("aria-label") || "";
+          if (lbl === cmdName || lbl.endsWith(`: ${cmdName}`)) {
+            el.classList.toggle("vt-native-toolbar-recording", rec);
+          }
+        });
+      }
     } catch (_) {}
   }
 
@@ -14364,31 +15683,28 @@ class AvakPlugin extends Plugin {
       const mode = this.settings?.folderFilterMode || "all";
       avakNotice(
         mode === "include"
-          ? (fa ? "آواک فقط برای پوشه‌های انتخاب‌شده فعال است (تنظیمات فیلتر پوشه‌ها)." : "Avak is restricted to specific folders (check Folder Filter settings).")
-          : (fa ? "این پوشه در لیست استثنای آواک قرار دارد (تنظیمات فیلتر پوشه‌ها)." : "This folder is excluded in Avak (check Folder Filter settings)."),
+          ? (fa ? "پخش صدا در آواک فقط برای پوشه‌های انتخاب‌شده فعال است (تنظیمات فیلتر پوشه‌ها)." : "Avak audio playback is restricted to selected folders (check Folder Filter settings).")
+          : (fa ? "پخش صدا در این پوشه غیرفعال شده است (تنظیمات فیلتر پوشه‌ها)." : "Avak audio playback is excluded for this folder (check Folder Filter settings)."),
         { type: "warning", duration: 3500 }
       );
     }
     return false;
   }
 
+  syncEmbeddedAudioPlayerState() {
+    this.embeddedAudioManager?.syncState?.();
+  }
+
   refreshFolderFilterState() {
     this._folderFilterVersion = (this._folderFilterVersion || 0) + 1;
+    this.embeddedAudioManager?.refresh?.();
     const allowed = this.isActiveNoteAllowed();
 
-    if (this.inlineRecorder && !this.inlineRecorder.isListening) {
-      if (!allowed) {
-        this.inlineRecorder.setSuppressed(true);
-      } else if (this.apiSessionCount === 0 && !this.isElementInApiManagedContext(document.activeElement)) {
-        this.inlineRecorder.setSuppressed(false);
-      }
+    if (!allowed) {
+      this.playbackHighlighter?.clear?.();
     }
 
-    if (isMobilePlatform()) {
-      this.syncMobileToolbarButton();
-    }
-
-    // Trigger lightweight decoration refresh on open Markdown editors
+    // Refresh timestamp pills in both Live Preview editors and Reading View leaves
     try {
       const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
       for (const leaf of leaves) {
@@ -14396,49 +15712,80 @@ class AvakPlugin extends Plugin {
         if (cm && typeof cm.dispatch === "function") {
           cm.dispatch({});
         }
+        if (leaf?.view?.getMode?.() === "preview" && typeof leaf?.view?.previewMode?.rerender === "function") {
+          leaf.view.previewMode.rerender(true);
+        }
       }
     } catch (_) {}
   }
 
-  syncMobileToolbarButton() {
+  syncMobileToolbarButton(syncNativeConfig = false) {
     if (!isMobilePlatform()) return;
-    if (this.settings?.showInMobileToolbar === false || !this.isActiveNoteAllowed()) {
+    // Always ensure stale navbar buttons are removed
+    document.querySelectorAll(".vt-mobile-navbar-btn").forEach((el) => el.remove());
+
+    const enabled = this.settings?.showInMobileToolbar !== false;
+    const isRec = Boolean(this.inlineRecorder?.isListening || this.recognition?.isRecording);
+
+    if (!enabled) {
+      if (syncNativeConfig) this.syncNativeMobileToolbarOption(false);
       this.removeMobileToolbarButtons();
       return;
     }
-    const list =
-      document.querySelector(".mobile-toolbar .mobile-toolbar-options-list") ||
-      document.querySelector(".mobile-toolbar-options-list") ||
-      document.querySelector(".mobile-toolbar .mobile-toolbar-options-container");
-    if (!list) return;
-    if (list.querySelector(".vt-mobile-toolbar-btn")) {
-      this.updateMobileToolbarRecordingVisual(Boolean(this.inlineRecorder?.isListening || this.recognition?.isRecording));
+
+    // 1) Primary: register Avak natively in Obsidian's Mobile Toolbar (mobileToolbarOptions)
+    let nativeHandled = this.isAvakInNativeMobileToolbar();
+    if (!nativeHandled && syncNativeConfig) {
+      nativeHandled = this.syncNativeMobileToolbarOption(true);
+    }
+
+    if (nativeHandled) {
+      // Obsidian renders the native icon inside the keyboard toolbar — remove any custom DOM duplicate
+      this.removeMobileToolbarButtons();
+      this.updateMobileToolbarRecordingVisual(isRec);
       return;
     }
 
-    const fa = (this.settings?.uiLanguage || "fa") === "fa";
-    const wrapper = document.createElement("div");
-    wrapper.className = "mobile-toolbar-option vt-mobile-toolbar-btn";
-    wrapper.setAttribute("aria-label", fa ? "آواک — تایپ صوتی" : "Avak — Voice typing");
+    // 2) Fallback: inject directly into .mobile-toolbar only if native config wasn't writable
+    const toolbars = document.querySelectorAll(".mobile-toolbar");
+    for (const toolbar of toolbars) {
+      const list =
+        toolbar.querySelector(".mobile-toolbar-options-list") ||
+        toolbar.querySelector(".mobile-toolbar-options-container") ||
+        toolbar.querySelector(".mobile-toolbar-options") ||
+        toolbar;
 
-    const iconBtn = document.createElement("div");
-    iconBtn.className = "clickable-icon mobile-toolbar-option-icon";
-    setIcon(iconBtn, (this.inlineRecorder?.isListening || this.recognition?.isRecording) ? "square" : "mic");
+      const existing = toolbar.querySelectorAll(".vt-mobile-toolbar-btn");
+      if (existing.length > 0) {
+        for (let i = 1; i < existing.length; i++) existing[i].remove();
+        continue;
+      }
 
-    wrapper.appendChild(iconBtn);
-    wrapper.addEventListener("mousedown", (e) => e.preventDefault());
-    wrapper.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.toggleOrOpenRecorder();
-    });
+      const fa = (this.settings?.uiLanguage || "fa") === "fa";
+      const wrapper = document.createElement("div");
+      wrapper.className = "mobile-toolbar-option vt-mobile-toolbar-btn";
+      wrapper.setAttribute("aria-label", fa ? "آواک — تایپ صوتی" : "Avak — Voice typing");
 
-    if (list.firstChild) {
-      list.insertBefore(wrapper, list.firstChild);
-    } else {
-      list.appendChild(wrapper);
+      const iconBtn = document.createElement("div");
+      iconBtn.className = "clickable-icon mobile-toolbar-option-icon";
+      setIcon(iconBtn, isRec ? "square" : "mic");
+
+      wrapper.appendChild(iconBtn);
+      wrapper.addEventListener("mousedown", (e) => e.preventDefault());
+      wrapper.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.toggleOrOpenRecorder();
+      });
+
+      if (list.firstChild) {
+        list.insertBefore(wrapper, list.firstChild);
+      } else {
+        list.appendChild(wrapper);
+      }
     }
-    this.updateMobileToolbarRecordingVisual(Boolean(this.inlineRecorder?.isListening || this.recognition?.isRecording));
+
+    this.updateMobileToolbarRecordingVisual(isRec);
   }
 
   async checkAndShowWhatsNewOnUpdate() {
@@ -14820,7 +16167,7 @@ class AvakPlugin extends Plugin {
     });
   }
 
-  insertTimestampAtCursor(seconds, explicitEditor = null) {
+  insertTimestampAtCursor(seconds, explicitEditor = null, optionalLabel = "") {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const view = resolveActiveMarkdownView(this.app);
     const editor = explicitEditor || view?.editor || null;
@@ -14846,6 +16193,8 @@ class AvakPlugin extends Plugin {
 
     const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, fromPos, toPos);
     const tsTag = buildTimestampMarkdown(seconds);
+    const cleanLbl = String(optionalLabel || "").trim();
+    const stampedContent = cleanLbl ? `${tsTag} ${cleanLbl}` : tsTag;
     const samePos = from.line === to.line && from.ch === to.ch;
 
     let prefix = forceLeadingNewline ? "\n" : "";
@@ -14860,7 +16209,7 @@ class AvakPlugin extends Plugin {
     }
 
     const scrollGuard = preserveScrollPositions(this.app);
-    const insertion = `${prefix}${tsTag}${suffix}`;
+    const insertion = `${prefix}${stampedContent}${suffix}`;
     const nextCur = safeAtomicReplaceAndCursor(editor, insertion, from, to, false, false);
     scrollGuard.restore();
     if (!nextCur) return false;
@@ -15040,13 +16389,31 @@ class AvakPlugin extends Plugin {
   }
 
   syncRecognitionConfig() {
-    if (!this.recognition) return;
-    this.recognition.settings = this.settings;
-    this.recognition.uiLanguage = this.settings.uiLanguage;
-    this.recognition.autoUnloadOnIdleMobile = this.settings.autoUnloadOnIdleMobile;
-    this.recognition.idleDisposeMinutes = this.settings.idleUnloadMinutes ?? 2;
-    this.recognition.autoSaveTranscripts = this.settings.autoSaveTranscripts !== false;
-    this.recognition.transcriptSaveFolder = this.settings.transcriptSaveFolder || "Avak";
+    if (this.recognition) {
+      this.recognition.settings = this.settings;
+      this.recognition.uiLanguage = this.settings.uiLanguage;
+      this.recognition.autoUnloadOnIdleMobile = this.settings.autoUnloadOnIdleMobile;
+      this.recognition.idleDisposeMinutes = this.settings.idleUnloadMinutes ?? 2;
+      this.recognition.autoSaveTranscripts = this.settings.autoSaveTranscripts !== false;
+      this.recognition.transcriptSaveFolder = this.settings.transcriptSaveFolder || "Avak";
+      if (!this.recognition.isRecording) {
+        this.recognition.recordAudioEnabled = Boolean(this.settings.recordMeetingAudio);
+      }
+    }
+    if (this.inlineRecorder) {
+      this.inlineRecorder.recordAudio = Boolean(this.settings.recordMeetingAudio);
+      this.inlineRecorder.language = this.settings.language;
+      this.inlineRecorder.uiLanguage = this.settings.uiLanguage;
+      this.inlineRecorder.fa = this.settings.uiLanguage === "fa";
+      this.inlineRecorder.t = getUiText(this.settings.uiLanguage);
+      this.inlineRecorder.directMode = this.settings.directInsertMode !== false;
+      this.inlineRecorder.workEverywhere = this.settings.workEverywhere !== false;
+      this.inlineRecorder.micPosition = this.settings.micButtonPosition || "cursor";
+      if (this.inlineRecorder.options) {
+        this.inlineRecorder.options.recordAudio = Boolean(this.settings.recordMeetingAudio);
+        this.inlineRecorder.options.audioFolder = this.settings.audioSaveFolder || "Avak/Audio";
+      }
+    }
   }
 
   buildApi() {
@@ -15137,8 +16504,14 @@ class AvakPlugin extends Plugin {
       },
 
       stopRecording: async (options = {}) => {
+        const skipApiSave = options.saveToVault !== undefined
+          ? !options.saveToVault
+          : (options.skipAutoSave !== undefined
+              ? Boolean(options.skipAutoSave)
+              : !plugin.settings.autoSaveApiTranscripts);
         const result = await plugin.recognition.stop({
           audioFolder: options.audioFolder || plugin.settings.audioSaveFolder,
+          skipAutoSave: skipApiSave,
         });
         if (result?.text) {
           plugin.app.workspace.trigger("avak:complete", result);
@@ -15191,9 +16564,15 @@ class AvakPlugin extends Plugin {
         plugin.syncRecognitionConfig();
         const lang = options.language || plugin.settings.language;
         const range = options.range || null;
+        const skipApiSave = options.saveToVault !== undefined
+          ? !options.saveToVault
+          : (options.skipAutoSave !== undefined
+              ? Boolean(options.skipAutoSave)
+              : !plugin.settings.autoSaveApiTranscripts);
         return plugin.recognition.transcribeFile(file, lang, range, {
           vaultFilePath: options.vaultFilePath || "",
           includeTimestamps: options.includeTimestamps,
+          skipAutoSave: skipApiSave,
           onStatus: (s) => options.onStatus?.(s),
           onDownloadProgress: (p) => options.onDownloadProgress?.(p),
           onFileProgress: (p) => options.onProgress?.(p),
@@ -15387,7 +16766,9 @@ class AvakPlugin extends Plugin {
         },
       }
     );
-    this.inlineRecorder.open();
+    if (this.inlineRecorder.open() === false) {
+      this.inlineRecorder = null;
+    }
   }
 
   async toggleOrOpenRecorder(options = {}) {
@@ -15397,9 +16778,6 @@ class AvakPlugin extends Plugin {
       workEverywhere,
       fallbackDomEl: this.lastFocusedDomEl,
     });
-    if (target?.type === "editor" && target.filePath && !this.guardFolderAllowed(target.filePath, true)) {
-      return;
-    }
 
     // اگر ضبط زنده در جای دیگری فعال است، از کاربر بپرس که آیا قبلی را متوقف کند یا نه
     if (this.inlineRecorder?.isListening) {
@@ -15439,18 +16817,17 @@ class AvakPlugin extends Plugin {
         },
       }
     );
-    this.inlineRecorder.open();
+    if (this.inlineRecorder.open() === false) {
+      this.inlineRecorder = null;
+      return;
+    }
     if ((options.autoStart ?? directMode) && (target.editor || target.domEl)) {
       this.inlineRecorder.startRecording();
     }
   }
 
-  async openFileTranscriber() {
+  async openFileTranscriber(options = {}) {
     this.syncRecognitionConfig();
-    const activeNotePath = this.app?.workspace?.getActiveFile?.()?.path || "";
-    if (activeNotePath && !this.guardFolderAllowed(activeNotePath, true)) {
-      return;
-    }
     if (this.getActiveTaskKind() || this.coordinator?.readRemoteLock()) {
       const ok = await this.confirmStopActiveTask("file");
       if (!ok) return;
@@ -15463,12 +16840,13 @@ class AvakPlugin extends Plugin {
       this.app,
       this.recognition,
       target,
-      this.settings.language,
+      options.language || this.settings.language,
       this.settings.uiLanguage,
       {
         plugin: this,
         audioFolder: this.settings.audioSaveFolder,
         autoInsertToNote: this.settings.fileDirectInsertMode !== false,
+        preselectedFile: options.preselectedFile || null,
         onStartBackground: (file, lang, range, capturedTarget, extraOpts) => {
           this.startBackgroundFileTranscription(file, lang, range, capturedTarget, extraOpts);
         },
@@ -15771,6 +17149,7 @@ class AvakPlugin extends Plugin {
     this.manualNoteMediaMap?.clear();
     this.coordinator?.dispose();
     this.inlineRecorder?.close();
+    this.embeddedAudioManager?.dispose?.();
     this.playbackHighlighter?.clear?.();
     this.miniPlayer?.close();
     if (this.sessionMediaMap) {
