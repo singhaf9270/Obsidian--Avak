@@ -1,4 +1,24 @@
 # Avak Plugin — Changelog
+
+## [1.1.3] - 2026-12-21
+
+### ✨ New Features
+- **Custom Avak Media Player for Embedded Audio & Video (`![[01.mp3]]` & `![[01.mp4]]`):** Replaces Obsidian's default embed player in both Live Preview and Reading View with Avak's minimalist, full-width player (toggleable in Settings → Audio & Review).
+- **Full-Width Interactive Seekbar:** Dedicated full-width timeline with hover time preview for precise scrubbing across long recordings and videos.
+- **Direct Timestamp Stamp from Embedded Player:** Added a "Stamp" button directly on the embedded player to insert `[MM:SS]` at the editor cursor and automatically link the media file to the note.
+- **Full Video Support & Audio Review Handoff:** Play embedded videos with click-to-toggle playback, double-click or button for fullscreen, playback speed (`0.75×`–`2×`), mute toggle, collapsible video preview in the floating mini player, and quick handoff buttons to Audio Review and File Transcriber.
+- **Compact Language Picker in File Transcriber Modal:** Quickly switch the transcription language for the current file directly from the modal header without opening settings.
+- **External Plugin API Auto-Save Control:** Added an "Auto-save notes for external plugin API calls" toggle in Settings (off by default) so external plugins using `AvakAPI` don't automatically create notes in Avak's folder unless enabled.
+- **Max Recent Notes Limit for Avak Folder:** Added a configurable retention cap (`0` = unlimited) in Settings to keep only the N newest transcript notes and automatically move the oldest note to trash once the limit is exceeded.
+
+### ⚙️ Settings & UI Improvements
+- **Minimalist, Uncluttered Player Controls:** Unified both the embedded media player and floating review mini player with a clean, balanced 3-zone control bar and full-width seekbar.
+
+### 🛠 Bug Fixes & Stability
+- **Fixed Asymmetric File Transcriber Modal:** Resolved the right-side spacing and alignment issue in RTL layouts using a dedicated symmetric modal shell (`vt-file-shell`) with an integrated minimalist close button in the header.
+
+---
+
 ## [1.1.2] - 2026-12-10
 
 ### ✨ New Features
@@ -32,7 +52,8 @@
 - **Prevented Inserting Text Over Frontmatter:** Ensures text is always inserted after the closing YAML delimiter (`---`) rather than inside or above frontmatter.
 
 ---
-## [1.1.1] - 1405/09/19
+
+## [1.1.1] - 2026-12-10
 
 ### ⚡ Performance Improvements & Optimization
 - **Faster Live Speech-to-Text:** Optimized audio processing and speech recognition to reduce latency and display recognized words faster while speaking.
@@ -59,15 +80,22 @@
 ### 🛠 Fixes & Stability
 - **Fixed Cursor Position Issues:** Improved synchronization between text insertion and cursor position changes during keyboard interactions.
 - **Improved Long Recording Stability:** Refined audio processing queue management and speech recognition engine state handling for more reliable recording sessions.
-- **Fixed UI Conflicts:** Resolved several unexpected UI behaviors when using Avak alongside other Obsidian plugins.## [1.1.0] - 2026-12-09
+- **Fixed UI Conflicts:** Resolved several unexpected UI behaviors when using Avak alongside other Obsidian plugins.
+
+---
+
+## [1.1.0] - 2026-12-09
 
 ### ✨ New Features
-* **Video-to-text transcription support:** Added support for selecting and dragging-and-dropping video files (`MP4`, `MOV`, `M4V`, `WebM`, `MKV`) alongside audio files for offline speech-to-text transcription.
-* **Video range preview playback:** Used a `<video>` element when reading media duration and previewing selected time ranges on the range slider for video files.
+- **Video-to-text transcription support:** Added support for selecting and dragging-and-dropping video files (`MP4`, `MOV`, `M4V`, `WebM`, `MKV`) alongside audio files for offline speech-to-text transcription.
+- **Video range preview playback:** Used a `<video>` element when reading media duration and previewing selected time ranges on the range slider for video files.
 
 ### 🛠 Improvements & Fixes
-* **Resolved CSS lint warnings:** Removed `!important` declarations in `styles.css` using higher selector specificity and the `.is-top` class, and replaced `.notice:has(.vt-notice)` with `.vt-notice-host`.
-* **Updated UI labels and messages:** Aligned titles, buttons, status messages, and format error prompts for both audio and video files.
+- **Resolved CSS lint warnings:** Removed `!important` declarations in `styles.css` using higher selector specificity and the `.is-top` class, and replaced `.notice:has(.vt-notice)` with `.vt-notice-host`.
+- **Updated UI labels and messages:** Aligned titles, buttons, status messages, and format error prompts for both audio and video files.
+
+---
+
 ## [1.0.9] - 2026-12-07
 
 ### ✨ New Features
