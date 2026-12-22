@@ -1,4 +1,4 @@
-import { TARGET_SAMPLE_RATE } from "../constants/app.js";
+import { MEDIA_EXTENSIONS_RE, TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { ensureFolderExists, safeNormalizePath } from "./folder-filter.js";
 import { isMobilePlatform } from "./platform.js";
 import { resolveActiveMarkdownView } from "./scroll.js";
@@ -424,4 +424,22 @@ export function loadDesktopFileBuffer(localPath) {
   } catch (_) {
     return null;
   }
+}
+
+export function isVaultMediaFile(file) {
+  if (!file || Array.isArray(file.children)) return false;
+  const name = String(file.name || file.path || "");
+  return MEDIA_EXTENSIONS_RE.test(name);
+}
+
+export async function readVaultMediaFile(app, tfile, fallbackName = "audio") {
+  if (!tfile || typeof app?.vault?.readBinary !== "function") return null;
+  const buf = await app.vault.readBinary(tfile);
+  const fileName = tfile.name || fallbackName;
+  const file = new File([buf], fileName, {
+    type: guessMediaMimeType(fileName),
+    lastModified: tfile.stat?.mtime || Date.now(),
+  });
+  file._avakVaultPath = tfile.path;
+  return file;
 }
