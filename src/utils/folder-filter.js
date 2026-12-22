@@ -64,7 +64,7 @@ export function getAllVaultFolderPaths(app) {
         if (p) folders.push(p);
       }
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
   const unique = Array.from(new Set(folders));
   unique.sort((a, b) => {
     if (a === "/") return -1;

@@ -79,7 +79,7 @@ export class ApiTranscriptionClient {
         }
         return clean;
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
     return {};
   }
 
@@ -136,7 +136,7 @@ export class ApiTranscriptionClient {
       });
       const text = await res.text();
       let json = null;
-      try { json = JSON.parse(text); } catch (_) {}
+      try { json = JSON.parse(text); } catch { /* ignored */ }
       return { status: res.status, text, json };
     };
 

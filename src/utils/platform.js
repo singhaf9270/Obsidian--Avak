@@ -4,7 +4,7 @@ export function isMobilePlatform() {
   try {
     if (Platform && typeof Platform.isMobile === "boolean") return Platform.isMobile;
     if (typeof document !== "undefined" && document.body?.classList?.contains("is-mobile")) return true;
-  } catch (_) {}
+  } catch { /* ignored */ }
   return typeof window !== "undefined" && window.innerWidth <= 600 && ("ontouchstart" in window);
 }
 
@@ -45,7 +45,7 @@ export function getMobileSafeRect() {
     if (kbCss > 80 && Math.abs(visH - _avakMobileBaseHeight) < 60) {
       safeBottom = Math.min(safeBottom, docH - kbCss);
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 
   // Respect Obsidian Mobile's .mobile-toolbar (above keyboard) and .mobile-navbar (bottom bar)
   let toolbarTop = null;
@@ -62,7 +62,7 @@ export function getMobileSafeRect() {
         }
       }
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 
   const kbOpen =
     kbCss > 80 ||
@@ -86,7 +86,7 @@ export function attachMobileKeyboardWatcher(app, onSync) {
   };
 
   const runNow = () => {
-    try { onSync(getMobileSafeRect()); } catch (_) {}
+    try { onSync(getMobileSafeRect()); } catch { /* ignored */ }
   };
 
   const schedule = (multiPass = false) => {
@@ -143,14 +143,14 @@ export function attachMobileKeyboardWatcher(app, onSync) {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("orientationchange", onOrient);
       if (wsRef && app?.workspace?.offref) {
-        try { app.workspace.offref(wsRef); } catch (_) {}
+        try { app.workspace.offref(wsRef); } catch { /* ignored */ }
       }
       if (window.visualViewport) {
         window.visualViewport.removeEventListener("resize", onResize);
         window.visualViewport.removeEventListener("scroll", onResize);
       }
       if (observer) {
-        try { observer.disconnect(); } catch (_) {}
+        try { observer.disconnect(); } catch { /* ignored */ }
         observer = null;
       }
     },
@@ -218,7 +218,7 @@ export function syncAvakFloatingStack(bounds = null) {
           curBottom += h + GAP;
         }
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   };
 
   if (bounds) {

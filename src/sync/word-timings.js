@@ -2,7 +2,7 @@ export const AVAK_SYNC_TIMINGS_LS_KEY = "avak:sync-timings-v1";
 
 export const AVAK_SYNC_MAX_NOTES = 50;
 
-export const AVAK_SYNC_SENTENCE_END_RE = /[.?!؟!\n]+$/;
+export const AVAK_SYNC_SENTENCE_END_RE = /[.?!؟!]+$|\n$/;
 
 export function normalizeSyncWordToken(raw) {
   return String(raw || "")

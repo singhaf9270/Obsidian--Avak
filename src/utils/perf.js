@@ -4,7 +4,7 @@ export function saveLastBenchmark(report) {
   try {
     if (typeof localStorage === "undefined") return;
     localStorage.setItem(PERF_BENCHMARK_KEY, JSON.stringify(report));
-  } catch (_) {}
+  } catch { /* ignored */ }
 }
 
 export function loadLastBenchmark() {
@@ -40,7 +40,7 @@ export class PerformanceTracker {
       if (mem && Number.isFinite(mem.usedJSHeapSize)) {
         return Number((mem.usedJSHeapSize / 1048576).toFixed(1));
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
     return null;
   }
 
@@ -105,7 +105,7 @@ export function saveFileCheckpoint(data) {
       payload.transcriptTruncated = true;
     }
     localStorage.setItem(FILE_CHECKPOINT_KEY, JSON.stringify(payload));
-  } catch (_) {}
+  } catch { /* ignored */ }
 }
 
 export function loadFileCheckpoint() {
@@ -124,5 +124,5 @@ export function clearFileCheckpoint() {
   try {
     if (typeof localStorage === "undefined") return;
     localStorage.removeItem(FILE_CHECKPOINT_KEY);
-  } catch (_) {}
+  } catch { /* ignored */ }
 }

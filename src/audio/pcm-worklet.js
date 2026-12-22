@@ -25,7 +25,7 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
         this.sendToMain = Boolean(d.sendToMain);
       } else if (d.type === "clearDirectPort") {
         if (this.directPort) {
-          try { this.directPort.close(); } catch (_) {}
+          try { this.directPort.close(); } catch { /* ignored */ }
           this.directPort = null;
         }
         this.sendToMain = true;

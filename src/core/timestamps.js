@@ -17,7 +17,7 @@ export function hasAvakTimestamps(text) {
   if (/\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\(obsidian:\/\/avak-play\?[^)]+\)\u2069?/.test(s)) {
     return true;
   }
-  return /(?:^|[^\[])\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?(?!\]|\()/.test(s);
+  return /(?:^|[^[])\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?(?!\]|\()/.test(s);
 }
 
 export function shiftAvakTimestamps(text, deltaSec) {
@@ -44,7 +44,7 @@ export function shiftAvakTimestamps(text, deltaSec) {
 
   // 2) Clean timestamps: [01:20] or [1:02:15] (never touches [[wikilinks]] or [md](links))
   // Also strips any legacy invisible LRI/PDI/RLM characters around plain timestamps.
-  const plainRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?)(\d{1,2}:\d{2}(?::\d{2})?)(\u2069?\]\u2069?)(?!\]|\()/g;
+  const plainRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?)(\d{1,2}:\d{2}(?::\d{2})?)(\u2069?\]\u2069?)(?!\]|\()/g;
   out = out.replace(plainRe, (full, lead, pre, clockStr, post) => {
     const baseSec = parseTimeTokenToSeconds(clockStr);
     if (!Number.isFinite(baseSec)) return full;
@@ -61,7 +61,7 @@ export function stripAvakTimestamps(text) {
   if (!input) return { text: "", removed: 0 };
   let removed = 0;
   const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\(obsidian:\/\/avak-play\?[^)]+\)\u2069?[ \t]*/g;
-  const plainRe = /(^|[^\[])\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?(?!\]|\()[ \t]*/g;
+  const plainRe = /(^|[^[])\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?(?!\]|\()[ \t]*/g;
   const eol = input.includes("\r\n") ? "\r\n" : "\n";
   const cleanedLines = input.split(/\r?\n/).map((line) => {
     let lineRemoved = 0;

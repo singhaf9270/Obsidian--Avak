@@ -236,7 +236,7 @@ function detachAudioPort() {
     try {
       audioPort.onmessage = null;
       audioPort.close();
-    } catch (_) {}
+    } catch { /* ignored */ }
     audioPort = null;
   }
 }

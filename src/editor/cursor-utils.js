@@ -74,7 +74,7 @@ export function safeAtomicReplaceAndCursor(editor, text, fromPos, toPos, scrollI
       const clampedAnchor = Math.max(0, Math.min(newDoc.length, anchor));
       const newLine = newDoc.lineAt(clampedAnchor);
       return { line: newLine.number - 1, ch: clampedAnchor - newLine.from };
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
   if (!safeReplaceRange(editor, text, from, to)) return null;
   const lines = String(text || "").split("\n");
@@ -82,6 +82,6 @@ export function safeAtomicReplaceAndCursor(editor, text, fromPos, toPos, scrollI
     ? { line: from.line, ch: from.ch + lines[0].length }
     : { line: from.line + lines.length - 1, ch: lines[lines.length - 1].length };
   const clamped = clampEditorPos(editor, nextPos);
-  try { editor.setCursor(clamped); } catch (_) {}
+  try { editor.setCursor(clamped); } catch { /* ignored */ }
   return clamped;
 }

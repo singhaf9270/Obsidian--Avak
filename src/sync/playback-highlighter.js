@@ -19,7 +19,7 @@ export function applyAvakHighlightColorToDom(colorId = "accent") {
     } else {
       document.body.dataset.avakHlColor = valid;
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 }
 
 let _avakSyncHighlightExt = null;
@@ -126,11 +126,11 @@ export class AvakPlaybackHighlighter {
         while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
         mark.remove();
         parentsToNormalize.add(parent);
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     this.activeRvMarks = [];
     for (const p of parentsToNormalize) {
-      try { p.normalize(); } catch (_) {}
+      try { p.normalize(); } catch { /* ignored */ }
     }
     // Text nodes were merged back — force re-scan next time Reading View updates
     this.cacheRvEl = null;
@@ -144,7 +144,7 @@ export class AvakPlaybackHighlighter {
         if (this.activeCmView.state.field(ext.field, false) !== undefined) {
           this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] });
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     this.activeCmView = null;
     this.clearReadingViewMarks();
@@ -201,7 +201,7 @@ export class AvakPlaybackHighlighter {
             }
           }
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
       aligned = alignTimedWordsToTokens(tuples, tokens);
     }
 
@@ -252,7 +252,7 @@ export class AvakPlaybackHighlighter {
         mark.className = cls;
         range.surroundContents(mark);
         this.activeRvMarks.push(mark);
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
   }
 
@@ -310,7 +310,7 @@ export class AvakPlaybackHighlighter {
       if (this.activeCmView) {
         const ext = getAvakSyncHighlightExtension();
         if (ext && this.activeCmView.state?.field?.(ext.field, false) !== undefined) {
-          try { this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch (_) {}
+          try { this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch { /* ignored */ }
         }
         this.activeCmView = null;
       }
@@ -394,7 +394,7 @@ export class AvakPlaybackHighlighter {
     if (!hit) {
       if (this.lastAppliedKey) {
         this.lastAppliedKey = "";
-        try { cm.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch (_) {}
+        try { cm.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch { /* ignored */ }
       }
       return;
     }
@@ -405,13 +405,13 @@ export class AvakPlaybackHighlighter {
     if (key === this.lastAppliedKey && this.activeCmView === cm) return;
 
     if (this.activeCmView && this.activeCmView !== cm) {
-      try { this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch (_) {}
+      try { this.activeCmView.dispatch({ effects: [ext.setHighlight.of(null)] }); } catch { /* ignored */ }
     }
     this.activeCmView = cm;
     this.lastAppliedKey = key;
 
     try {
       cm.dispatch({ effects: [ext.setHighlight.of({ from, to, mode })] });
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 }

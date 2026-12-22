@@ -171,7 +171,7 @@ export class AvakMiniPlayer {
           const baseName = localPath.split(/[\\/]/).pop() || "audio";
           const mime = guessMediaMimeType(baseName);
           if (this.objectUrl) {
-            try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
+            try { URL.revokeObjectURL(this.objectUrl); } catch { /* ignored */ }
             this.objectUrl = null;
           }
           this.objectUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
@@ -660,7 +660,7 @@ export class AvakMiniPlayer {
     }
     if (!url) {
       if (this.objectUrl) {
-        try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
+        try { URL.revokeObjectURL(this.objectUrl); } catch { /* ignored */ }
       }
       this.objectUrl = URL.createObjectURL(f);
       url = this.objectUrl;
@@ -1011,7 +1011,7 @@ export class AvakMiniPlayer {
         this.seekbarCtrl?.updateProgress?.(targetSec, this.mediaEl.duration || 0);
         this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, targetSec, this.mediaEl.duration || 0);
         if (autoPlay) this.mediaEl.play().catch(() => {});
-      } catch (_) {}
+      } catch { /* ignored */ }
       if (this.isMobile) this.mobileKbWatcher?.sync();
       else syncAvakFloatingStack();
       return;
@@ -1083,7 +1083,7 @@ export class AvakMiniPlayer {
       if (this.mediaEl !== media) return;
       const dur = Number.isFinite(media.duration) ? media.duration : 0;
       const clamped = dur > 0 ? Math.min(dur, Math.max(0, this.pendingSeekSec)) : this.pendingSeekSec;
-      try { media.currentTime = clamped; } catch (_) {}
+      try { media.currentTime = clamped; } catch { /* ignored */ }
       syncUi();
       syncHighlightNow();
       if (autoPlay) media.play().catch(() => {});
@@ -1127,7 +1127,7 @@ export class AvakMiniPlayer {
     if (!this.mediaEl) return;
     const dur = Number.isFinite(this.mediaEl.duration) ? this.mediaEl.duration : Infinity;
     const next = Math.max(0, Math.min(dur, (this.mediaEl.currentTime || 0) + deltaSec));
-    try { this.mediaEl.currentTime = next; } catch (_) {}
+    try { this.mediaEl.currentTime = next; } catch { /* ignored */ }
   }
 
   startHighlightTicker() {
@@ -1163,7 +1163,7 @@ export class AvakMiniPlayer {
         this.mediaEl.removeAttribute("src");
         this.mediaEl.load();
         if (this.mediaEl.isConnected) this.mediaEl.remove();
-      } catch (_) {}
+      } catch { /* ignored */ }
       this.mediaEl = null;
     }
     if (this.videoStageEl) {
@@ -1183,7 +1183,7 @@ export class AvakMiniPlayer {
     }
     this.disposeMedia();
     if (this.objectUrl) {
-      try { URL.revokeObjectURL(this.objectUrl); } catch (_) {}
+      try { URL.revokeObjectURL(this.objectUrl); } catch { /* ignored */ }
       this.objectUrl = null;
     }
     window.removeEventListener("resize", this.boundDesktopResize);

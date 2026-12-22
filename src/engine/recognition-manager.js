@@ -213,7 +213,7 @@ export class RecognitionManager {
     } else if (this.engine.state === "listening") {
       try {
         await this.engine.stopStream(2500);
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
 
     // Clear anchor so user can freely move cursor or switch notes while paused
@@ -413,7 +413,7 @@ export class RecognitionManager {
         try {
           await this.app.vault.delete(oldFile);
           removed++;
-        } catch (_) {}
+        } catch { /* ignored */ }
       }
     }
   }
@@ -876,7 +876,7 @@ export class RecognitionManager {
           if (this.engine.attachDirectAudioPort(ch.port2)) {
             directPortForWorklet = ch.port1;
           } else {
-            try { ch.port1.close(); ch.port2.close(); } catch (_) {}
+            try { ch.port1.close(); ch.port2.close(); } catch { /* ignored */ }
           }
         } catch (_) {
           directPortForWorklet = null;
@@ -926,7 +926,7 @@ export class RecognitionManager {
       this.apiLiveActive = false;
       this.clearInMemoryBuffers();
       if (this.engine.state === "listening") {
-        try { await this.engine.stopStream(2000); } catch (_) {}
+        try { await this.engine.stopStream(2000); } catch { /* ignored */ }
       }
       if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
       throw error;
@@ -987,7 +987,7 @@ export class RecognitionManager {
         await ensureFolderExists(this.app.vault, cleanFolder);
         await this.app.vault.adapter.writeBinary(filePath, wavBuffer);
         return { mode: "vault", path: filePath };
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
 
     try {
@@ -1176,7 +1176,7 @@ export class RecognitionManager {
     const isMobileEnv = isMobilePlatform();
     let wakeLockSentinel = null;
     if (isMobileEnv && navigator.wakeLock?.request) {
-      try { wakeLockSentinel = await navigator.wakeLock.request("screen"); } catch (_) {}
+      try { wakeLockSentinel = await navigator.wakeLock.request("screen"); } catch { /* ignored */ }
     }
 
     // Read file bytes IMMEDIATELY before async model downloads so mobile content:// URIs never expire
@@ -1387,7 +1387,7 @@ export class RecognitionManager {
 
       // آزادسازی فوری بافر استریو و AudioContext پیش از بارگذاری موتور WASM (کاهش ~100MB اوج مصرف RAM در موبایل)
       decoded = null;
-      try { await decodeContext.close(); } catch (_) {}
+      try { await decodeContext.close(); } catch { /* ignored */ }
       decodeContext = null;
       perf.endDecode();
 
@@ -1835,7 +1835,7 @@ export class RecognitionManager {
 
         // بستن سشن این بخش برای آزادسازی کامل حافظه WASM (بدون کرش کل فایل در صورت Timeout)
         if (this.engine.state === "listening") {
-          try { await this.engine.stopStream(15000); } catch (_) {}
+          try { await this.engine.stopStream(15000); } catch { /* ignored */ }
         }
         streamStarted = false;
         if (this.unsubscribeEngine) {
@@ -1922,7 +1922,7 @@ export class RecognitionManager {
       return transcript;
     } catch (error) {
       if (streamStarted && this.engine.state === "listening") {
-        try { await this.engine.stopStream(1500); } catch (_) {}
+        try { await this.engine.stopStream(1500); } catch { /* ignored */ }
       }
       if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
 
@@ -2001,7 +2001,7 @@ export class RecognitionManager {
       throw error;
     } finally {
       if (wakeLockSentinel) {
-        try { await wakeLockSentinel.release(); } catch (_) {}
+        try { await wakeLockSentinel.release(); } catch { /* ignored */ }
         wakeLockSentinel = null;
       }
       this.coordinator?.markIdle();
@@ -2009,7 +2009,7 @@ export class RecognitionManager {
       this.transcribeAbort = null;
       this.clearInMemoryBuffers();
       if (decodeContext) {
-        try { await decodeContext.close(); } catch (_) {}
+        try { await decodeContext.close(); } catch { /* ignored */ }
         decodeContext = null;
       }
     }

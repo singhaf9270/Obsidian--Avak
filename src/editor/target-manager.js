@@ -157,7 +157,7 @@ export async function insertIntoPinnedTarget(app, target, rawText) {
         // فقط اگر کاربر هنوز در همین یادداشت است مکان‌نما را جابجا کن تا مزاحم کارش در تب‌های دیگر نشود
         const activeView = app.workspace?.getActiveViewOfType?.(MarkdownView);
         if (activeView === matchingLeaf.view) {
-          try { editor.setCursor(clampedCursor); } catch (_) {}
+          try { editor.setCursor(clampedCursor); } catch { /* ignored */ }
         }
         return { inserted: true, targetName };
       }
@@ -175,7 +175,7 @@ export async function insertIntoPinnedTarget(app, target, rawText) {
           await app.vault.modify(tfile, updated);
         }
         return { inserted: true, targetName: target.fileName || tfile.basename || target.filePath };
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
   }
 
@@ -276,7 +276,7 @@ export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app =
     ? { line: from.line, ch: from.ch + insertion.length }
     : { line: from.line + lines.length - 1, ch: lines[lines.length - 1].length };
   const clampedCursor = clampEditorPos(editor, nextCursor);
-  try { editor.setCursor(clampedCursor); } catch (_) {}
+  try { editor.setCursor(clampedCursor); } catch { /* ignored */ }
   target.from = clampedCursor;
   target.to = clampedCursor;
   return true;

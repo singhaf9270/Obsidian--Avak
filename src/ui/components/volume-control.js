@@ -110,7 +110,7 @@ export function createAvakVolumeControl({
       try {
         media.volume = saved;
         media.muted = saved <= 0.001;
-      } catch (_) {}
+      } catch { /* ignored */ }
       syncVisual();
     },
     dispose() {

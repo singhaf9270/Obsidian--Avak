@@ -179,7 +179,7 @@ export class InlineRecorderUI {
     // Close soft keyboard when dictating into Markdown editor so the full note & controls stay visible
     const active = document.activeElement;
     if (active && active.closest?.(".cm-content") && typeof active.blur === "function") {
-      try { active.blur(); } catch (_) {}
+      try { active.blur(); } catch { /* ignored */ }
       this.scheduleMobileKeyboardSync(true);
     }
   }
@@ -271,7 +271,7 @@ export class InlineRecorderUI {
         this.longPressTimer = null;
         this.pointerStartPos = null;
         this.suppressNextClick = true;
-        try { navigator.vibrate?.(15); } catch (_) {}
+        try { navigator.vibrate?.(15); } catch { /* ignored */ }
         this.enterCloseMode();
       }, 550);
     });
@@ -1132,7 +1132,7 @@ export class InlineRecorderUI {
     }
     this.clearMobileSyncTimers();
     if (this.mobileBodyObserver) {
-      try { this.mobileBodyObserver.disconnect(); } catch (_) {}
+      try { this.mobileBodyObserver.disconnect(); } catch { /* ignored */ }
       this.mobileBodyObserver = null;
     }
     document.removeEventListener("focusin", this.boundFocusIn, true);

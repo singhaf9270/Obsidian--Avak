@@ -73,7 +73,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
       const next = `${prefixText}${sepBefore}${clean}${sepAfter}${suffixText}`;
       setValue(next);
       const caret = (prefixText + sepBefore + clean).length;
-      try { inputEl.setSelectionRange(caret, caret); } catch (_) {}
+      try { inputEl.setSelectionRange(caret, caret); } catch { /* ignored */ }
     } else {
       const sep = prefixText && !/\s$/.test(prefixText) && clean ? " " : "";
       setValue(`${prefixText}${sep}${clean}`);
@@ -151,7 +151,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
 
   const destroy = () => {
     if (active) plugin.api.cancelRecording().catch(() => {});
-    try { delete inputEl.dataset.avakApiInput; } catch (_) {}
+    try { delete inputEl.dataset.avakApiInput; } catch { /* ignored */ }
     button.removeEventListener("click", toggle);
     button.remove();
   };

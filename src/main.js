@@ -146,7 +146,7 @@ export default class AvakPlugin extends Plugin {
       });
 
       const sourcePath = ctx?.sourcePath || "";
-      const tsRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
+      const tsRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       const textNodes = [];
       let n;
@@ -279,7 +279,7 @@ export default class AvakPlugin extends Plugin {
           return;
         }
         this.lastActiveEditorCursor = { filePath: view.file.path, from, to };
-      } catch (_) {}
+      } catch { /* ignored */ }
     };
     this.registerDomEvent(document, "selectionchange", trackEditorCursor);
     this.registerDomEvent(document, "keyup", trackEditorCursor);
@@ -364,7 +364,7 @@ export default class AvakPlugin extends Plugin {
           notePath,
           autoPlay: true,
         });
-      } catch (_) {}
+      } catch { /* ignored */ }
     });
 
     this.api = this.buildApi();
@@ -701,7 +701,7 @@ export default class AvakPlugin extends Plugin {
             attributes: true,
             attributeFilter: ["class", "style"],
           });
-        } catch (_) {}
+        } catch { /* ignored */ }
       });
     }
 
@@ -752,7 +752,7 @@ export default class AvakPlugin extends Plugin {
       const activeLeaf = this.app?.workspace?.getMostRecentLeaf?.() || this.app?.workspace?.activeLeaf;
       const viewType = activeLeaf?.view?.getViewType?.() || "";
       if (viewType && viewType !== "markdown") return true;
-    } catch (_) {}
+    } catch { /* ignored */ }
 
     return false;
   }
@@ -839,12 +839,12 @@ export default class AvakPlugin extends Plugin {
   refreshNativeMobileToolbar() {
     try {
       this.app?.vault?.trigger?.("config-changed");
-    } catch (_) {}
+    } catch { /* ignored */ }
     const mt = this.app?.mobileToolbar || this.app?.workspace?.mobileToolbar;
     if (mt && typeof mt === "object") {
       for (const fnName of ["update", "render", "refresh", "loadOptions", "onConfigChange", "rebuild"]) {
         if (typeof mt[fnName] === "function") {
-          try { mt[fnName](); } catch (_) {}
+          try { mt[fnName](); } catch { /* ignored */ }
         }
       }
     }
@@ -925,7 +925,7 @@ export default class AvakPlugin extends Plugin {
   removeMobileToolbarButtons() {
     try {
       document.querySelectorAll(".vt-mobile-toolbar-btn, .vt-mobile-navbar-btn").forEach((el) => el.remove());
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   updateMobileToolbarRecordingVisual(isRecording) {
@@ -947,7 +947,7 @@ export default class AvakPlugin extends Plugin {
           }
         });
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   isPathAllowed(notePath = "") {
@@ -1005,7 +1005,7 @@ export default class AvakPlugin extends Plugin {
           leaf.view.previewMode.rerender(true);
         }
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   syncMobileToolbarButton(syncNativeConfig = false) {
@@ -1254,7 +1254,7 @@ export default class AvakPlugin extends Plugin {
           if (entry.id) this.historyFileMap.set(entry.id, f);
           return f;
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     // 3) Desktop local OS path via Node fs
     if (entry.localPath) {
@@ -1316,7 +1316,7 @@ export default class AvakPlugin extends Plugin {
       try {
         const text = await this.app.vault.read(tfile);
         return { notePath: cleanPath, text: text || "" };
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     return { notePath: cleanPath, text: "" };
   }
@@ -1433,7 +1433,7 @@ export default class AvakPlugin extends Plugin {
     document.body.appendChild(input);
 
     const cleanup = () => {
-      try { input.remove(); } catch (_) {}
+      try { input.remove(); } catch { /* ignored */ }
     };
 
     input.addEventListener("change", async () => {
@@ -1793,7 +1793,7 @@ export default class AvakPlugin extends Plugin {
       }
     } else {
       editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
-      try { editor.setCursor(clampEditorPos(editor, savedCursor)); } catch (_) {}
+      try { editor.setCursor(clampEditorPos(editor, savedCursor)); } catch { /* ignored */ }
     }
     scrollGuard.restore();
     const activeNotePath = this.app?.workspace?.getActiveFile?.()?.path || "";
@@ -1822,7 +1822,7 @@ export default class AvakPlugin extends Plugin {
         const oldestKey = this.sessionMediaMap.keys().next().value;
         const oldest = this.sessionMediaMap.get(oldestKey);
         if (oldest?.url) {
-          try { URL.revokeObjectURL(oldest.url); } catch (_) {}
+          try { URL.revokeObjectURL(oldest.url); } catch { /* ignored */ }
         }
         this.sessionMediaMap.delete(oldestKey);
       }
@@ -1885,7 +1885,7 @@ export default class AvakPlugin extends Plugin {
       }
     } else {
       editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
-      try { editor.setCursor(clampEditorPos(editor, savedCursor)); } catch (_) {}
+      try { editor.setCursor(clampEditorPos(editor, savedCursor)); } catch { /* ignored */ }
     }
     scrollGuard.restore();
     avakNotice(
@@ -2153,7 +2153,7 @@ export default class AvakPlugin extends Plugin {
       try {
         const f = await readVaultMediaFile(this.app, tfile);
         if (f) loaded.push(f);
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     if (!loaded.length) {
       avakNotice(uiText.vaultMediaReadError, { type: "error" });
@@ -2731,7 +2731,7 @@ export default class AvakPlugin extends Plugin {
       this.mobileToolbarTimer = null;
     }
     if (this.mobileToolbarObserver) {
-      try { this.mobileToolbarObserver.disconnect(); } catch (_) {}
+      try { this.mobileToolbarObserver.disconnect(); } catch { /* ignored */ }
       this.mobileToolbarObserver = null;
     }
     if (this.mobileOverlayGuardTimer !== null) {
@@ -2739,13 +2739,13 @@ export default class AvakPlugin extends Plugin {
       this.mobileOverlayGuardTimer = null;
     }
     if (this.mobileOverlayGuardObserver) {
-      try { this.mobileOverlayGuardObserver.disconnect(); } catch (_) {}
+      try { this.mobileOverlayGuardObserver.disconnect(); } catch { /* ignored */ }
       this.mobileOverlayGuardObserver = null;
     }
     try {
       document.body?.classList?.remove("avak-mobile-overlays-hidden");
       if (document.body?.dataset?.avakHlColor) delete document.body.dataset.avakHlColor;
-    } catch (_) {}
+    } catch { /* ignored */ }
     this.removeMobileToolbarButtons();
     this.historyFileMap?.clear();
     this.manualNoteMediaMap?.clear();
@@ -2757,7 +2757,7 @@ export default class AvakPlugin extends Plugin {
     if (this.sessionMediaMap) {
       for (const entry of this.sessionMediaMap.values()) {
         if (entry?.url) {
-          try { URL.revokeObjectURL(entry.url); } catch (_) {}
+          try { URL.revokeObjectURL(entry.url); } catch { /* ignored */ }
         }
       }
       this.sessionMediaMap.clear();

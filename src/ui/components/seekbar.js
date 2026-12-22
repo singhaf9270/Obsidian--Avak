@@ -97,7 +97,7 @@ export function createAvakInteractiveSeekbar({
         const endBuf = m.buffered.end(m.buffered.length - 1);
         const bufPct = Math.max(0, Math.min(100, (endBuf / safeDur) * 100));
         bufferedEl.setCssStyles({ width: `${bufPct}%` });
-      } catch (_) {}
+      } catch { /* ignored */ }
     } else {
       bufferedEl.setCssStyles({ width: "0%" });
     }
@@ -124,7 +124,7 @@ export function createAvakInteractiveSeekbar({
     paintVisual(sec, dur);
     const m = typeof getMedia === "function" ? getMedia() : null;
     if (m) {
-      try { m.currentTime = sec; } catch (_) {}
+      try { m.currentTime = sec; } catch { /* ignored */ }
     }
     onSeek?.(sec, dur);
   };
@@ -135,7 +135,7 @@ export function createAvakInteractiveSeekbar({
     e.stopPropagation();
     isDragging = true;
     hitArea.classList.add("is-dragging");
-    try { hitArea.setPointerCapture(e.pointerId); } catch (_) {}
+    try { hitArea.setPointerCapture(e.pointerId); } catch { /* ignored */ }
     seekToClientX(e.clientX);
     updateHover(e.clientX);
   });
@@ -155,7 +155,7 @@ export function createAvakInteractiveSeekbar({
     if (!isDragging) return;
     isDragging = false;
     hitArea.classList.remove("is-dragging");
-    try { hitArea.releasePointerCapture(e.pointerId); } catch (_) {}
+    try { hitArea.releasePointerCapture(e.pointerId); } catch { /* ignored */ }
     if (e.pointerType !== "mouse") {
       hoverTip.classList.remove("is-visible");
     }
@@ -179,7 +179,7 @@ export function createAvakInteractiveSeekbar({
       e.preventDefault();
       e.stopPropagation();
       const next = Math.max(0, Math.min(dur, (m.currentTime || 0) + delta));
-      try { m.currentTime = next; } catch (_) {}
+      try { m.currentTime = next; } catch { /* ignored */ }
       paintVisual(next, dur);
       onSeek?.(next, dur);
     }

@@ -187,7 +187,7 @@ export class AvakDictationModal extends Modal {
           this.textarea.value = [this.baseText, res.text].filter(Boolean).join(" ").trim();
         }
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
     this.isListening = false;
   }
 

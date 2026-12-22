@@ -40,7 +40,7 @@ export class AvakEmbeddedAudioManager {
     this.enabled = true;
     try {
       document.body?.classList?.add("avak-custom-audio-enabled");
-    } catch (_) {}
+    } catch { /* ignored */ }
 
     this.scheduleScan(document);
 
@@ -82,12 +82,12 @@ export class AvakEmbeddedAudioManager {
     }
     this.pendingRoots.clear();
     if (this.observer) {
-      try { this.observer.disconnect(); } catch (_) {}
+      try { this.observer.disconnect(); } catch { /* ignored */ }
       this.observer = null;
     }
     try {
       document.body?.classList?.remove("avak-custom-audio-enabled");
-    } catch (_) {}
+    } catch { /* ignored */ }
     this.restoreAll();
   }
 
@@ -108,7 +108,7 @@ export class AvakEmbeddedAudioManager {
         continue;
       }
       if (inst.mediaEl && inst.mediaEl !== exceptMedia && !inst.mediaEl.paused) {
-        try { inst.mediaEl.pause(); } catch (_) {}
+        try { inst.mediaEl.pause(); } catch { /* ignored */ }
       }
     }
   }
@@ -147,11 +147,11 @@ export class AvakEmbeddedAudioManager {
     // Sweep any orphaned or cloned players from hot-reloads or cached DOM
     try {
       document.querySelectorAll(".vt-embed-player").forEach((el) => {
-        try { el.remove(); } catch (_) {}
+        try { el.remove(); } catch { /* ignored */ }
       });
       document.querySelectorAll(".internal-embed.vt-embed-enhanced").forEach((embedEl) => {
         embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing");
-        try { delete embedEl.dataset.avakAudioEnhanced; } catch (_) {}
+        try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
       });
       document.querySelectorAll("audio.vt-embed-native-hidden").forEach((a) => {
         a.classList.remove("vt-embed-native-hidden");
@@ -161,15 +161,15 @@ export class AvakEmbeddedAudioManager {
         v.controls = true;
         v.setAttribute("controls", "");
       });
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   teardownEmbed(embedEl) {
     const inst = this.instances.get(embedEl);
     if (inst) {
-      try { inst.cleanup?.(); } catch (_) {}
+      try { inst.cleanup?.(); } catch { /* ignored */ }
       if (inst.playerEl && inst.playerEl.isConnected) {
-        try { inst.playerEl.remove(); } catch (_) {}
+        try { inst.playerEl.remove(); } catch { /* ignored */ }
       }
       if (inst.mediaEl) {
         inst.mediaEl.classList.remove("vt-embed-native-hidden", "vt-embed-video-el");
@@ -182,7 +182,7 @@ export class AvakEmbeddedAudioManager {
     }
     if (embedEl) {
       embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing");
-      try { delete embedEl.dataset.avakAudioEnhanced; } catch (_) {}
+      try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
     }
   }
 
@@ -198,7 +198,7 @@ export class AvakEmbeddedAudioManager {
         });
         if (foundPath) return foundPath;
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
     return this.app?.workspace?.getActiveFile?.()?.path || "";
   }
 
@@ -210,13 +210,13 @@ export class AvakEmbeddedAudioManager {
     if (linkTarget && this.app?.metadataCache?.getFirstLinkpathDest) {
       try {
         tfile = this.app.metadataCache.getFirstLinkpathDest(linkTarget, sourcePath || "");
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     if (!tfile && linkTarget && this.app?.vault?.getAbstractFileByPath) {
       try {
         const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(linkTarget));
         if (direct && !Array.isArray(direct.children)) tfile = direct;
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
 
     let displayName = tfile?.name || "";
@@ -227,7 +227,7 @@ export class AvakEmbeddedAudioManager {
       try {
         const cleanUrl = decodeURIComponent(mediaEl.src.split("?")[0]);
         displayName = cleanUrl.split(/[\\/]/).pop() || "";
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     return { tfile, displayName: displayName || (this.fa ? "فایل رسانه‌ای" : "Media") };
   }
@@ -251,7 +251,7 @@ export class AvakEmbeddedAudioManager {
       if (embeds) {
         for (const el of embeds) candidates.add(el);
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
 
     for (const embedEl of candidates) {
       this.enhanceEmbed(embedEl, explicitSourcePath);
@@ -278,7 +278,7 @@ export class AvakEmbeddedAudioManager {
     if (sourcePath && typeof this.plugin?.isPathAllowed === "function" && !this.plugin.isPathAllowed(sourcePath)) {
       if (this.instances.has(embedEl)) this.teardownEmbed(embedEl);
       embedEl.querySelectorAll(".vt-embed-player").forEach((stale) => {
-        try { stale.remove(); } catch (_) {}
+        try { stale.remove(); } catch { /* ignored */ }
       });
       return;
     }
@@ -288,7 +288,7 @@ export class AvakEmbeddedAudioManager {
       // Remove any accidental extra/cloned .vt-embed-player siblings while preserving the active instance
       embedEl.querySelectorAll(".vt-embed-player").forEach((el) => {
         if (el !== existing.playerEl) {
-          try { el.remove(); } catch (_) {}
+          try { el.remove(); } catch { /* ignored */ }
         }
       });
       return;
@@ -298,7 +298,7 @@ export class AvakEmbeddedAudioManager {
     }
     // Always purge any stale/cloned/orphaned players inside this embed before mounting the new one
     embedEl.querySelectorAll(".vt-embed-player").forEach((stale) => {
-      try { stale.remove(); } catch (_) {}
+      try { stale.remove(); } catch { /* ignored */ }
     });
 
     const fa = this.fa;
@@ -337,7 +337,7 @@ export class AvakEmbeddedAudioManager {
       if (mediaEl.paused) {
         this.pauseAll(mediaEl);
         if (this.plugin?.miniPlayer?.mediaEl && !this.plugin.miniPlayer.mediaEl.paused) {
-          try { this.plugin.miniPlayer.mediaEl.pause(); } catch (_) {}
+          try { this.plugin.miniPlayer.mediaEl.pause(); } catch { /* ignored */ }
         }
         mediaEl.play().catch(() => {});
       } else {
@@ -357,7 +357,7 @@ export class AvakEmbeddedAudioManager {
         } else if (isVideo && typeof mediaEl.webkitEnterFullscreen === "function") {
           mediaEl.webkitEnterFullscreen();
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
     };
 
     const onVideoClick = (e) => {
@@ -442,7 +442,7 @@ export class AvakEmbeddedAudioManager {
       e.stopPropagation();
       const curSec = Number.isFinite(mediaEl.currentTime) ? Math.max(0, mediaEl.currentTime) : 0;
       const wasPlaying = !mediaEl.paused;
-      try { mediaEl.pause(); } catch (_) {}
+      try { mediaEl.pause(); } catch { /* ignored */ }
 
       const notePath = this.findOwningNotePath(embedEl) || sourcePath || "";
       if (notePath && tfile?.path && this.plugin?.bindAudioToNote) {
@@ -500,7 +500,7 @@ export class AvakEmbeddedAudioManager {
     backBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      try { mediaEl.currentTime = Math.max(0, (mediaEl.currentTime || 0) - 5); } catch (_) {}
+      try { mediaEl.currentTime = Math.max(0, (mediaEl.currentTime || 0) - 5); } catch { /* ignored */ }
     });
 
     const playBtn = document.createElement("button");
@@ -523,7 +523,7 @@ export class AvakEmbeddedAudioManager {
       e.preventDefault();
       e.stopPropagation();
       const dur = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
-      try { mediaEl.currentTime = Math.min(dur, (mediaEl.currentTime || 0) + 5); } catch (_) {}
+      try { mediaEl.currentTime = Math.min(dur, (mediaEl.currentTime || 0) + 5); } catch { /* ignored */ }
     });
 
     centerZone.append(backBtn, playBtn, fwdBtn);
@@ -592,7 +592,7 @@ export class AvakEmbeddedAudioManager {
     const onPlay = () => {
       this.pauseAll(mediaEl);
       if (this.plugin?.miniPlayer?.mediaEl && !this.plugin.miniPlayer.mediaEl.paused) {
-        try { this.plugin.miniPlayer.mediaEl.pause(); } catch (_) {}
+        try { this.plugin.miniPlayer.mediaEl.pause(); } catch { /* ignored */ }
       }
       syncPlayState();
     };

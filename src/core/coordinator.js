@@ -30,7 +30,7 @@ export class CrossVaultCoordinator {
       try {
         const msg = JSON.parse(ev.newValue);
         this.handleMessage(msg);
-      } catch (_) {}
+      } catch { /* ignored */ }
     };
     window.addEventListener("storage", this.boundStorage);
   }
@@ -68,7 +68,7 @@ export class CrossVaultCoordinator {
           updatedAt: Date.now(),
         })
       );
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   clearLockIfOwned() {
@@ -80,7 +80,7 @@ export class CrossVaultCoordinator {
       if (data && data.instanceId === this.instanceId) {
         localStorage.removeItem(AVAK_SESSION_LOCK_KEY);
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   markActive(kind) {
@@ -110,12 +110,12 @@ export class CrossVaultCoordinator {
       fromVault: this.vaultName,
       ts: Date.now(),
     };
-    try { this.channel?.postMessage(payload); } catch (_) {}
+    try { this.channel?.postMessage(payload); } catch { /* ignored */ }
     try {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(AVAK_STOP_SIGNAL_KEY, JSON.stringify(payload));
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
 
     // Wait up to 900ms for the other vault to release its lock
     for (let i = 0; i < 9; i++) {
@@ -129,7 +129,7 @@ export class CrossVaultCoordinator {
     this.markIdle();
     window.removeEventListener("storage", this.boundStorage);
     if (this.channel) {
-      try { this.channel.close(); } catch (_) {}
+      try { this.channel.close(); } catch { /* ignored */ }
       this.channel = null;
     }
   }

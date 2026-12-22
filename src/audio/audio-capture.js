@@ -26,7 +26,7 @@ export class AudioCapture {
     if (this.workletNode?.port) {
       try {
         this.workletNode.port.postMessage({ type: "setSendToMain", sendToMain: Boolean(enabled) });
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
   }
 
@@ -34,14 +34,14 @@ export class AudioCapture {
     if (!this.active || this.paused) return;
     this.paused = true;
     if (this.context && this.context.state === "running") {
-      try { await this.context.suspend(); } catch (_) {}
+      try { await this.context.suspend(); } catch { /* ignored */ }
     }
   }
 
   async resume() {
     if (!this.active || !this.paused) return;
     if (this.context && this.context.state === "suspended") {
-      try { await this.context.resume(); } catch (_) {}
+      try { await this.context.resume(); } catch { /* ignored */ }
     }
     this.paused = false;
   }
@@ -185,31 +185,31 @@ export class AudioCapture {
     this.paused = false;
 
     if (this.workletNode) {
-      try { this.workletNode.port.postMessage({ type: "clearDirectPort" }); } catch (_) {}
+      try { this.workletNode.port.postMessage({ type: "clearDirectPort" }); } catch { /* ignored */ }
       this.workletNode.port.onmessage = null;
-      try { this.workletNode.disconnect(); } catch (_) {}
+      try { this.workletNode.disconnect(); } catch { /* ignored */ }
       this.workletNode = null;
     }
 
     if (this.silentGain) {
-      try { this.silentGain.disconnect(); } catch (_) {}
+      try { this.silentGain.disconnect(); } catch { /* ignored */ }
       this.silentGain = null;
     }
 
     if (this.fallbackNode) {
       this.fallbackNode.onaudioprocess = null;
-      try { this.fallbackNode.disconnect(); } catch (_) {}
+      try { this.fallbackNode.disconnect(); } catch { /* ignored */ }
       this.fallbackNode = null;
     }
 
     if (this.source) {
-      try { this.source.disconnect(); } catch (_) {}
+      try { this.source.disconnect(); } catch { /* ignored */ }
       this.source = null;
     }
 
     if (this.stream) {
       for (const track of this.stream.getTracks()) {
-        try { track.stop(); } catch (_) {}
+        try { track.stop(); } catch { /* ignored */ }
       }
       this.stream = null;
     }
@@ -217,7 +217,7 @@ export class AudioCapture {
     if (this.context) {
       try {
         await this.context.close();
-      } catch (_) {}
+      } catch { /* ignored */ }
       this.context = null;
     }
 

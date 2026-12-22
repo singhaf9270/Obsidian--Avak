@@ -75,7 +75,7 @@ export function setContentEditableCaretOffset(el, targetOffset) {
     range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
-  } catch (_) {}
+  } catch { /* ignored */ }
 }
 
 export class DOMInputIntegration {
@@ -173,12 +173,12 @@ export class DOMInputIntegration {
 
     try {
       if (document.activeElement !== el) {
-        try { el.focus({ preventScroll: true }); } catch (_) {}
+        try { el.focus({ preventScroll: true }); } catch { /* ignored */ }
       }
       if (this.isInputLike(el)) {
         el.value = nextValue;
         if (!isNumberInput) {
-          try { el.setSelectionRange(caretPos, caretPos); } catch (_) {}
+          try { el.setSelectionRange(caretPos, caretPos); } catch { /* ignored */ }
         }
       } else {
         el.textContent = nextValue;
@@ -188,14 +188,14 @@ export class DOMInputIntegration {
       this.lastCaretPos = caretPos;
       el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
     } catch (_) {
-      try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch (_) {}
+      try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch { /* ignored */ }
     }
   }
 
   finalizeSession(el) {
     const target = el || this.el;
     if (target && target.isConnected) {
-      try { target.dispatchEvent(new Event("change", { bubbles: true })); } catch (_) {}
+      try { target.dispatchEvent(new Event("change", { bubbles: true })); } catch { /* ignored */ }
     }
     this.resetSession();
   }
@@ -210,7 +210,7 @@ export class DOMInputIntegration {
           target.textContent = this.originalValue;
         }
         target.dispatchEvent(new Event("input", { bubbles: true }));
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     this.resetSession();
   }

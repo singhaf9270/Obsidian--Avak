@@ -42,15 +42,15 @@ export function getDateTokens(app, date = new Date(), options = {}) {
         jm = j.jm;
         jd = j.jd;
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
     if (typeof pcApi.jalaliMonthName === "function") {
-      try { jalaliMonthFa = pcApi.jalaliMonthName(jm) || ""; } catch (_) {}
-      try { jalaliMonthEn = pcApi.jalaliMonthName(jm, "en") || ""; } catch (_) {}
+      try { jalaliMonthFa = pcApi.jalaliMonthName(jm) || ""; } catch { /* ignored */ }
+      try { jalaliMonthEn = pcApi.jalaliMonthName(jm, "en") || ""; } catch { /* ignored */ }
     }
     if (typeof pcApi.seasonName === "function") {
       const seasonIdx = Math.min(4, Math.max(1, Math.floor((jm - 1) / 3) + 1));
-      try { seasonFa = pcApi.seasonName(seasonIdx) || ""; } catch (_) {}
-      try { seasonEn = pcApi.seasonName(seasonIdx, "en") || ""; } catch (_) {}
+      try { seasonFa = pcApi.seasonName(seasonIdx) || ""; } catch { /* ignored */ }
+      try { seasonEn = pcApi.seasonName(seasonIdx, "en") || ""; } catch { /* ignored */ }
     }
     if (typeof pcApi.gregorianToHijri === "function") {
       try {
@@ -58,15 +58,15 @@ export function getDateTokens(app, date = new Date(), options = {}) {
         if (h && Number.isFinite(h.hy)) {
           hijriDate = `${h.hy}-${pad(h.hm)}-${pad(h.hd)}`;
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
     if (typeof pcApi.checkHoliday === "function") {
-      try { isHoliday = Boolean(pcApi.checkHoliday(date)); } catch (_) {}
+      try { isHoliday = Boolean(pcApi.checkHoliday(date)); } catch { /* ignored */ }
     }
     if (typeof pcApi.dateToEvents === "function") {
       try {
         events = (hijriOpts ? pcApi.dateToEvents(date, hijriOpts) : pcApi.dateToEvents(date)) || [];
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
   } else {
     try {
@@ -78,7 +78,7 @@ export function getDateTokens(app, date = new Date(), options = {}) {
       jy = parseInt(parts.find((p) => p.type === "year")?.value || String(gy), 10);
       jm = parseInt(parts.find((p) => p.type === "month")?.value || String(gm), 10);
       jd = parseInt(parts.find((p) => p.type === "day")?.value || String(gd), 10);
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   const jalaliDateRaw = `${jy}-${pad(jm)}-${pad(jd)}`;

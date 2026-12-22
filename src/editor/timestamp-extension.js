@@ -10,7 +10,7 @@ export function createAvakTimestampEditorExtension(plugin) {
 
     const { ViewPlugin, Decoration, WidgetType } = cmView;
     const { RangeSetBuilder } = cmState;
-    const tsRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
+    const tsRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
 
     class AvakTimestampWidget extends WidgetType {
       constructor(clock, sec) {
@@ -108,7 +108,7 @@ export function createAvakTimestampEditorExtension(plugin) {
             return leaf?.view?.file?.path || "";
           }
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
       return plugin?.app?.workspace?.getActiveFile?.()?.path || "";
     };
 
@@ -140,7 +140,7 @@ export function createAvakTimestampEditorExtension(plugin) {
             try {
               const isLive = view.state.field(editorLivePreviewField, false);
               if (isLive === false) return builder.finish();
-            } catch (_) {}
+            } catch { /* ignored */ }
           }
 
           const selRanges = view.state.selection?.ranges || [];

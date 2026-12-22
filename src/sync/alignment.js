@@ -12,7 +12,7 @@ export function tokenizeMarkdownForSync(docText) {
 
   const skipSpans = [];
   const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\(obsidian:\/\/avak-play\?[^)]+\)\u2069?/g;
-  const plainRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?)(?!\]|\()/g;
+  const plainRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?)(?!\]|\()/g;
   let m;
   while ((m = linkRe.exec(text)) !== null) {
     if (m.index >= scanStart) skipSpans.push([m.index, m.index + m[0].length]);
@@ -94,7 +94,7 @@ export function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDura
 
   const markers = [];
   const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\(obsidian:\/\/avak-play\?([^)]+)\)\u2069?/g;
-  const plainRe = /(^|[^\[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
+  const plainRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
   let m;
   while ((m = linkRe.exec(text)) !== null) {
     if (m.index < scanStart) continue;
@@ -187,7 +187,7 @@ export function buildReadingViewAlignedFromPills(previewEl, mediaDurationSec = 0
         }
       }
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 
   if (!markers.length || !tokens.length) return { tokens, aligned: [] };
 

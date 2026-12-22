@@ -1050,7 +1050,7 @@ export class AudioFileTranscriptionModal extends Modal {
       this.startHandle.classList.toggle("is-active", mode === "start");
       this.endHandle.classList.toggle("is-active", mode === "end");
 
-      try { this.sliderTrackWrap.setPointerCapture(e.pointerId); } catch (_) {}
+      try { this.sliderTrackWrap.setPointerCapture(e.pointerId); } catch { /* ignored */ }
       applyDrag(e.clientX);
     };
 
@@ -1062,7 +1062,7 @@ export class AudioFileTranscriptionModal extends Modal {
       if (mode === "start") {
         this.rangeStart = Math.max(0, Math.min(this.rangeEnd - minGap, sec));
         if (this.previewAudio && (this.previewAudio.currentTime < this.rangeStart || this.previewAudio.currentTime > this.rangeEnd)) {
-          try { this.previewAudio.currentTime = this.rangeStart; } catch (_) {}
+          try { this.previewAudio.currentTime = this.rangeStart; } catch { /* ignored */ }
         }
       } else if (mode === "end") {
         this.rangeEnd = Math.min(this.fileDuration, Math.max(this.rangeStart + minGap, sec));
@@ -1084,7 +1084,7 @@ export class AudioFileTranscriptionModal extends Modal {
       if (!this.dragState) return;
       try {
         if (e && e.pointerId !== undefined) this.sliderTrackWrap.releasePointerCapture(e.pointerId);
-      } catch (_) {}
+      } catch { /* ignored */ }
       this.dragState = null;
       this.sliderTrackWrap.classList.remove("is-dragging");
       this.startHandle.classList.remove("is-active");
@@ -1137,11 +1137,11 @@ export class AudioFileTranscriptionModal extends Modal {
         this.previewAudio.pause();
         this.previewAudio.removeAttribute("src");
         this.previewAudio.load();
-      } catch (_) {}
+      } catch { /* ignored */ }
       this.previewAudio = null;
     }
     if (this.previewUrl) {
-      try { URL.revokeObjectURL(this.previewUrl); } catch (_) {}
+      try { URL.revokeObjectURL(this.previewUrl); } catch { /* ignored */ }
       this.previewUrl = null;
     }
   }
@@ -1149,7 +1149,7 @@ export class AudioFileTranscriptionModal extends Modal {
   stopPreviewPlayback() {
     this.isPreviewPlaying = false;
     if (this.previewAudio) {
-      try { this.previewAudio.pause(); } catch (_) {}
+      try { this.previewAudio.pause(); } catch { /* ignored */ }
     }
     if (this.previewPlayBtn) {
       this.previewPlayBtn.classList.remove("is-playing");
@@ -1168,7 +1168,7 @@ export class AudioFileTranscriptionModal extends Modal {
     this.syncRangeFromInputs(false);
     const cur = this.previewAudio.currentTime || 0;
     if (cur < this.rangeStart || cur >= this.rangeEnd - 0.15) {
-      try { this.previewAudio.currentTime = this.rangeStart; } catch (_) {}
+      try { this.previewAudio.currentTime = this.rangeStart; } catch { /* ignored */ }
     }
     this.previewAudio.play().then(() => {
       this.isPreviewPlaying = true;
@@ -1265,7 +1265,7 @@ export class AudioFileTranscriptionModal extends Modal {
       if (this.sliderPlayhead) this.sliderPlayhead.setCssStyles({ left: `${pct}%` });
       if (cur >= this.rangeEnd) {
         this.stopPreviewPlayback();
-        try { audio.currentTime = this.rangeStart; } catch (_) {}
+        try { audio.currentTime = this.rangeStart; } catch { /* ignored */ }
       }
     });
 
@@ -1834,7 +1834,7 @@ export class AudioFileTranscriptionModal extends Modal {
           for (const f of filesToRun) {
             preloadedBuffers.push(await readFileAsArrayBuffer(f));
           }
-        } catch (err) {
+        } catch {
           preloadedBuffers = null;
         } finally {
           this.isBusy = false;

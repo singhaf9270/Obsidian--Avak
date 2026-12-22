@@ -33,7 +33,7 @@ export function captureActiveScrollPositions(app, triggerEl = null) {
       }
       cur = cur.parentElement;
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 
   return list;
 }

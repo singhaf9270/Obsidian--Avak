@@ -33,7 +33,7 @@ export class EditorIntegration {
     const targetEd = editor || this.liveWidgetCtrl?.editor;
     if (this.liveWidgetCtrl) {
       if (this.liveWidgetCtrl.domEl) {
-        try { this.liveWidgetCtrl.domEl.textContent = ""; } catch (_) {}
+        try { this.liveWidgetCtrl.domEl.textContent = ""; } catch { /* ignored */ }
       }
       this.liveWidgetCtrl = null;
     }
@@ -42,7 +42,7 @@ export class EditorIntegration {
     if (ext && cm && cm.state && typeof cm.dispatch === "function" && cm.state.field(ext.field, false) !== undefined) {
       try {
         cm.dispatch({ effects: [ext.setEffect.of(null)] });
-      } catch (_) {}
+      } catch { /* ignored */ }
     }
   }
 
@@ -83,7 +83,7 @@ export class EditorIntegration {
       this.clearLiveWidget(editor);
       if (widgetText && oldEnd) {
         safeReplaceRange(editor, widgetText, oldEnd, oldEnd);
-        try { editor.setCursor(clampEditorPos(editor, editor.getCursor())); } catch (_) {}
+        try { editor.setCursor(clampEditorPos(editor, editor.getCursor())); } catch { /* ignored */ }
       }
     }
     if (this.lastPartialRaw) {
@@ -175,7 +175,7 @@ export class EditorIntegration {
       this.lastCursorPos = { line: start.line, ch: start.ch };
       try {
         cm.dispatch({ effects: [ext.setEffect.of({ pos: offset, text: insertText, controller: ctrl })] });
-      } catch (_) {}
+      } catch { /* ignored */ }
       return;
     }
 
@@ -290,7 +290,7 @@ export class EditorIntegration {
       if (safeReplaceRange(editor, "", from, pos)) {
         this.committedEnd = clampEditorPos(editor, from);
         this.lastCursorPos = { line: this.committedEnd.line, ch: this.committedEnd.ch };
-        try { editor.setCursor(this.committedEnd); } catch (_) {}
+        try { editor.setCursor(this.committedEnd); } catch { /* ignored */ }
       }
     } else if (pos.line > 0 && pos.ch === 0) {
       const prevLineLen = (editor.getLine(pos.line - 1) || "").length;
@@ -298,7 +298,7 @@ export class EditorIntegration {
       if (safeReplaceRange(editor, "", from, pos)) {
         this.committedEnd = clampEditorPos(editor, from);
         this.lastCursorPos = { line: this.committedEnd.line, ch: this.committedEnd.ch };
-        try { editor.setCursor(this.committedEnd); } catch (_) {}
+        try { editor.setCursor(this.committedEnd); } catch { /* ignored */ }
       }
     }
     this.clearUtteranceFreeze();
@@ -324,7 +324,7 @@ export class EditorIntegration {
       this.interimEnd = null;
       this.lastInsertedInterimText = "";
       this.lastCursorPos = { line: this.committedEnd.line, ch: this.committedEnd.ch };
-      try { editor.setCursor(this.committedEnd); } catch (_) {}
+      try { editor.setCursor(this.committedEnd); } catch { /* ignored */ }
     }
   }
 
@@ -334,7 +334,7 @@ export class EditorIntegration {
       const start = clampEditorPos(editor, this.sessionStart);
       const end = clampEditorPos(editor, this.interimEnd || this.committedEnd || start);
       safeReplaceRange(editor, "", start, end);
-      try { editor.setCursor(start); } catch (_) {}
+      try { editor.setCursor(start); } catch { /* ignored */ }
     }
     this.resetSession(editor);
   }

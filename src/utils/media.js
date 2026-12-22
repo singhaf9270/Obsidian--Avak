@@ -21,7 +21,7 @@ export async function readFileAsArrayBuffer(file) {
     try {
       const buf = await file.arrayBuffer();
       if (buf && buf.byteLength > 0) return buf;
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
   return await new Promise((resolve, reject) => {
     try {
@@ -85,7 +85,7 @@ export async function decodeAudioBufferSafe(bytes, mobile = false) {
       const decoded = await runDecode(ctx, bytes);
       return { decoded, ctx };
     } catch (err) {
-      try { await ctx.close(); } catch (_) {}
+      try { await ctx.close(); } catch { /* ignored */ }
       throw err;
     }
   }
@@ -99,14 +99,14 @@ export async function decodeAudioBufferSafe(bytes, mobile = false) {
     return { decoded, ctx };
   } catch (_) {
     if (ctx) {
-      try { await ctx.close(); } catch (_) {}
+      try { await ctx.close(); } catch { /* ignored */ }
     }
     const fallbackCtx = new AudioCtx();
     try {
       const decoded = await runDecode(fallbackCtx, bytes);
       return { decoded, ctx: fallbackCtx };
     } catch (err2) {
-      try { await fallbackCtx.close(); } catch (_) {}
+      try { await fallbackCtx.close(); } catch { /* ignored */ }
       throw err2;
     }
   }
@@ -148,7 +148,7 @@ export function parseFrontmatterAudioValue(rawVal) {
     try {
       s = decodeURIComponent(s.replace(/^file:\/\//i, ""));
       if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
   return s;
 }
@@ -162,7 +162,7 @@ export function getDesktopFilePath(file) {
       const electron = require("electron");
       const p = electron?.webUtils?.getPathForFile?.(file);
       if (p && String(p).trim()) return String(p).trim();
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
   return "";
 }
@@ -203,7 +203,7 @@ export function resolveAudioPathInfo(app, file, explicitVaultPath = "") {
       if (base && normLocal.toLowerCase().startsWith(base.toLowerCase() + "/")) {
         vaultPath = safeNormalizePath(normLocal.slice(base.length + 1));
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   // Try matching an existing file in the Vault by filename (and size if available)
@@ -218,7 +218,7 @@ export function resolveAudioPathInfo(app, file, explicitVaultPath = "") {
         const exact = sameName.find((f) => f.stat?.size === file.size);
         if (exact) vaultPath = safeNormalizePath(exact.path);
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   let localLink = "";
@@ -323,7 +323,7 @@ export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue,
       const rawBefore = await app.vault.read(tfile);
       linesBefore = rawBefore ? rawBefore.split(/\r?\n/).length : 0;
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 
   try {
     await app.fileManager.processFrontMatter(tfile, (fm) => {
@@ -403,7 +403,7 @@ export function readAudioPathFromNoteFrontmatter(app, notePath, preferredKey = "
         }
       }
     }
-  } catch (_) {}
+  } catch { /* ignored */ }
 
   return "";
 }

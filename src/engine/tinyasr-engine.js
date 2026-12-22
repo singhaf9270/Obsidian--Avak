@@ -136,7 +136,7 @@ export class TinyAsrEngine {
     if (!this.worker) return;
     try {
       this.worker.postMessage({ type: "detachAudioPort" });
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   pushAudioChunk(pcm16kMono) {
@@ -216,11 +216,11 @@ export class TinyAsrEngine {
         this.worker.onmessage = null;
         this.worker.onerror = null;
         this.worker.terminate();
-      } catch (_) {}
+      } catch { /* ignored */ }
       this.worker = null;
     }
     if (this.workerUrl) {
-      try { URL.revokeObjectURL(this.workerUrl); } catch (_) {}
+      try { URL.revokeObjectURL(this.workerUrl); } catch { /* ignored */ }
       this.workerUrl = null;
     }
     this.listeners.clear();

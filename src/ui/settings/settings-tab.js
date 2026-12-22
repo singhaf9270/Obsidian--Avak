@@ -104,7 +104,7 @@ export class AvakSettingTab extends PluginSettingTab {
         this.syncTabButtonsVisual();
         try {
           btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-        } catch (_) {}
+        } catch { /* ignored */ }
         this.renderActiveTabPanel();
       });
       this.tabButtons.set(tab.id, btn);

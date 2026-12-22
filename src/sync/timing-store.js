@@ -38,7 +38,7 @@ export class AvakWordTimingStore {
             }
           }
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
       try {
         if (typeof localStorage !== "undefined") {
           const raw = localStorage.getItem(AVAK_SYNC_TIMINGS_LS_KEY);
@@ -49,7 +49,7 @@ export class AvakWordTimingStore {
             }
           }
         }
-      } catch (_) {}
+      } catch { /* ignored */ }
       this.loaded = true;
     })().finally(() => {
       this.loadingPromise = null;
@@ -74,12 +74,12 @@ export class AvakWordTimingStore {
         await this.app.vault.adapter.write(path, serialized);
         return;
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
     try {
       if (typeof localStorage !== "undefined" && serialized.length < 3500000) {
         localStorage.setItem(AVAK_SYNC_TIMINGS_LS_KEY, serialized);
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   pruneOldEntries() {
@@ -122,7 +122,7 @@ export class AvakWordTimingStore {
           if (direct && !Array.isArray(direct.children)) return direct;
         }
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
 
     // 2) Check configured sync folder & beside the note (.srt, .vtt, .avak-sync.json)
     const parts = cleanNote.split("/");
@@ -217,7 +217,7 @@ export class AvakWordTimingStore {
           : (this.plugin?.settings?.syncFileFormat || "srt");
         await this.writeExternalSyncFile(cleanPath, merged, extFmt);
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
   }
 
   async getForNote(notePath) {
@@ -242,7 +242,7 @@ export class AvakWordTimingStore {
           }
         }
       }
-    } catch (_) {}
+    } catch { /* ignored */ }
 
     return Array.isArray(entry?.w) && entry.w.length ? entry.w : null;
   }
