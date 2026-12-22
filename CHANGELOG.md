@@ -1,6 +1,6 @@
 # Avak Plugin — Changelog
 
-## [1.1.6] - 2026-12-22
+## [1.1.7] - 2026-12-22
 
 ### 🛠 Compatibility & Review Fixes
 - Updated the declared minimum Obsidian version to 1.13.0 to match the APIs used by the plugin.
