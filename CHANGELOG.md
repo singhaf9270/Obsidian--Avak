@@ -1,6 +1,6 @@
 # Avak Plugin — Changelog
 
-## [1.1.4] - 2026-12-22
+## [1.1.5] - 2026-12-22
 
 ### ✨ New Features
 - **Batch / Multi-File Audio & Video Transcription:** Select multiple audio/video files at once from your device, drag & drop a group of files, append additional files with **+ Add more**, or queue multiple files from your Vault picker.
