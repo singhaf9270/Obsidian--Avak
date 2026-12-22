@@ -797,7 +797,7 @@ export class AvakMiniPlayer {
     drawer.appendChild(vaultWrap);
 
     vaultBtn.addEventListener("click", () => {
-      const show = vaultWrap.setCssStyles({ display: == "none" });
+      const show = vaultWrap.style.display === "none";
       vaultWrap.setCssStyles({ display: show ? "flex" : "none" });
       if (!show) {
         this.mobileKbWatcher?.sync();
