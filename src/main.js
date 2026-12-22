@@ -547,6 +547,23 @@ export default class AvakPlugin extends Plugin {
               .setIcon("file-audio")
               .onClick(() => this.openVaultFileInTranscriber(file));
           });
+          return;
+        }
+        if (this.settings?.showTranscribeInContextMenu !== false && Array.isArray(file.children)) {
+          const folderMedia = this.collectMediaFilesFromFolder(file, true);
+          if (folderMedia.length > 0) {
+            const fa = this.settings.uiLanguage === "fa";
+            menu.addItem((item) => {
+              item
+                .setTitle(
+                  fa
+                    ? `تبدیل همه فایل‌های صوتی پوشه با آواک (${folderMedia.length})`
+                    : `Transcribe folder audio with Avak (${folderMedia.length})`
+                )
+                .setIcon("folder-audio")
+                .onClick(() => this.openVaultFolderInTranscriber(file, true));
+            });
+          }
         }
       })
     );
@@ -2107,6 +2124,44 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  collectMediaFilesFromFolder(folder, recursive = true) {
+    if (!folder || !Array.isArray(folder.children)) return [];
+    const out = [];
+    const visit = (node) => {
+      if (!node) return;
+      if (Array.isArray(node.children)) {
+        if (!recursive && node !== folder) return;
+        const sorted = node.children.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+        for (const child of sorted) visit(child);
+      } else if (isVaultMediaFile(node)) {
+        out.push(node);
+      }
+    };
+    visit(folder);
+    return out;
+  }
+
+  async openVaultFolderInTranscriber(folder, recursive = true, options = {}) {
+    const uiText = getUiText(this.settings.uiLanguage);
+    const mediaFiles = this.collectMediaFilesFromFolder(folder, recursive);
+    if (!mediaFiles.length) {
+      avakNotice(uiText.noMediaInFolder, { type: "warning" });
+      return;
+    }
+    const loaded = [];
+    for (const tfile of mediaFiles) {
+      try {
+        const f = await readVaultMediaFile(this.app, tfile);
+        if (f) loaded.push(f);
+      } catch (_) {}
+    }
+    if (!loaded.length) {
+      avakNotice(uiText.vaultMediaReadError, { type: "error" });
+      return;
+    }
+    await this.openFileTranscriber({ ...options, preselectedFiles: loaded });
+  }
+
   async openVaultFileInTranscriber(tfile, options = {}) {
     if (!tfile) return;
     const uiText = getUiText(this.settings.uiLanguage);
@@ -2537,7 +2592,7 @@ export default class AvakPlugin extends Plugin {
           headingQueued = true;
           const prefixNl = anyHeadingInserted ? "\n\n" : "";
           anyHeadingInserted = true;
-          enqueueInsert(`${prefixNl}### ${baseName}\n`);
+          enqueueInsert(`${prefixNl}### ${baseName}\n\n`);
         };
 
         try {

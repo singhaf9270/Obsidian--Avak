@@ -293,11 +293,7 @@ export class RecognitionManager {
   }
 
   isMobileDevice() {
-    if (typeof navigator === "undefined") return false;
-    const ua = navigator.userAgent || "";
-    if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
-    if (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua)) return true;
-    return false;
+    return isMobilePlatform();
   }
 
   cancelPendingPartialRaf() {

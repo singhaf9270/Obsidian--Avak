@@ -4285,3 +4285,9 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
   margin-inline-start: auto;
   font-size: 12px;
 }
+
+.vt-settings-title-setting {
+  border-top: none;
+  padding: 0;
+  margin: 0;
+}

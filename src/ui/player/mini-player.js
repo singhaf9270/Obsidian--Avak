@@ -89,7 +89,7 @@ export class AvakMiniPlayer {
 
     if (this.syncRow) {
       const showSync = !this.collapsed && this.hasLoadedMedia() && (!kbOpen || this.syncRowExpanded);
-      this.syncRow.style.display = showSync ? "flex" : "none";
+      this.syncRow.setCssStyles({ display: showSync ? "flex" : "none" });
     }
     syncAvakFloatingStack(rect);
   }
@@ -107,14 +107,14 @@ export class AvakMiniPlayer {
       this.collapseBtn.setAttribute("aria-label", this.collapseBtn.title);
     }
     if (this.collapsed && this.pickerDrawer) {
-      this.pickerDrawer.style.display = "none";
+      this.pickerDrawer.setCssStyles({ display: "none" });
     }
     if (this.videoStageEl) {
-      this.videoStageEl.style.display = (!this.collapsed && this.currentIsVideo && this.miniVideoVisible) ? "flex" : "none";
+      this.videoStageEl.setCssStyles({ display: (!this.collapsed && this.currentIsVideo && this.miniVideoVisible) ? "flex" : "none" });
     }
     if (this.syncRow) {
       const showSync = !this.collapsed && this.hasLoadedMedia() && (!this.isMobile || this.syncRowExpanded);
-      this.syncRow.style.display = showSync ? "flex" : "none";
+      this.syncRow.setCssStyles({ display: showSync ? "flex" : "none" });
     }
     if (this.isMobile) this.mobileKbWatcher?.sync();
     else syncAvakFloatingStack();
@@ -199,7 +199,7 @@ export class AvakMiniPlayer {
     }
 
     this.ensureBarUI();
-    if (this.pickerDrawer) this.pickerDrawer.style.display = "none";
+    if (this.pickerDrawer) this.pickerDrawer.setCssStyles({ display: "none" });
 
     if (!srcUrl) {
       if (reviewMode || openChooser) {
@@ -279,13 +279,13 @@ export class AvakMiniPlayer {
     videoToggleBtn.type = "button";
     videoToggleBtn.className = "vt-mini-player-icon-btn vt-mini-video-toggle";
     videoToggleBtn.title = fa ? "نمایش / مخفی کردن تصویر ویدیو" : "Toggle video preview";
-    videoToggleBtn.style.display = "none";
+    videoToggleBtn.setCssStyles({ display: "none" });
     setIcon(videoToggleBtn, "video");
     keepEditorFocus(videoToggleBtn);
     videoToggleBtn.addEventListener("click", () => {
       this.miniVideoVisible = !this.miniVideoVisible;
       if (this.videoStageEl) {
-        this.videoStageEl.style.display = (this.currentIsVideo && this.miniVideoVisible && !this.collapsed) ? "flex" : "none";
+        this.videoStageEl.setCssStyles({ display: (this.currentIsVideo && this.miniVideoVisible && !this.collapsed) ? "flex" : "none" });
       }
       videoToggleBtn.classList.toggle("is-active", this.miniVideoVisible);
       if (this.isMobile) this.mobileKbWatcher?.sync();
@@ -324,7 +324,7 @@ export class AvakMiniPlayer {
       this.syncRowExpanded = !this.syncRowExpanded;
       syncToggleBtn.classList.toggle("is-active", this.syncRowExpanded);
       if (this.syncRow) {
-        this.syncRow.style.display = this.syncRowExpanded ? "flex" : "none";
+        this.syncRow.setCssStyles({ display: this.syncRowExpanded ? "flex" : "none" });
       }
       this.mobileKbWatcher?.sync();
     });
@@ -350,7 +350,7 @@ export class AvakMiniPlayer {
 
     const videoStageEl = document.createElement("div");
     videoStageEl.className = "vt-mini-video-stage";
-    videoStageEl.style.display = "none";
+    videoStageEl.setCssStyles({ display: "none" });
 
     const seekbarCtrl = createAvakInteractiveSeekbar({
       getMedia: () => this.mediaEl,
@@ -430,7 +430,7 @@ export class AvakMiniPlayer {
     syncRow.className = "vt-mini-player-sync";
     this.syncRowExpanded = !this.isMobile;
     if (this.isMobile) {
-      syncRow.style.display = "none";
+      syncRow.setCssStyles({ display: "none" });
     } else {
       syncToggleBtn.classList.add("is-active");
     }
@@ -486,8 +486,8 @@ export class AvakMiniPlayer {
       else if (m === "sentence") hlModeBtn.textContent = fa ? "هایلایت: جمله" : "HL: Sentence";
       else hlModeBtn.textContent = fa ? "هایلایت: خاموش" : "HL: Off";
 
-      hlColorBtn.style.display = m === "off" ? "none" : "inline-flex";
-      hlColorDot.style.backgroundColor = cObj.swatch;
+      hlColorBtn.setCssStyles({ display: m === "off" ? "none" : "inline-flex" });
+      hlColorDot.setCssStyles({ backgroundColor: cObj.swatch });
       hlColorBtn.title = fa
         ? `رنگ هایلایت: ${cObj.labelFa} (کلیک برای تغییر)`
         : `Highlight color: ${cObj.labelEn} (click to cycle)`;
@@ -557,11 +557,11 @@ export class AvakMiniPlayer {
 
     const missingRow = document.createElement("div");
     missingRow.className = "vt-mini-player-missing";
-    missingRow.style.display = "none";
+    missingRow.setCssStyles({ display: "none" });
 
     const pickerDrawer = document.createElement("div");
     pickerDrawer.className = "vt-mini-player-picker";
-    pickerDrawer.style.display = "none";
+    pickerDrawer.setCssStyles({ display: "none" });
     this.pickerDrawer = pickerDrawer;
 
     bar.append(videoStageEl, topRow, seekbarCtrl.el, controlsRow, syncRow, missingRow, pickerDrawer);
@@ -612,10 +612,10 @@ export class AvakMiniPlayer {
     this.disposeMedia();
     if (this.titleEl) this.titleEl.textContent = title;
     if (this.timeEl) this.timeEl.textContent = "00:00 / 00:00";
-    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.style.display = "none";
-    if (this.controlsRow) this.controlsRow.style.display = "none";
-    if (this.syncRow) this.syncRow.style.display = "none";
-    if (this.missingRow) this.missingRow.style.display = "none";
+    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.setCssStyles({ display: "none" });
+    if (this.controlsRow) this.controlsRow.setCssStyles({ display: "none" });
+    if (this.syncRow) this.syncRow.setCssStyles({ display: "none" });
+    if (this.missingRow) this.missingRow.setCssStyles({ display: "none" });
     if (this.stampBtn) this.stampBtn.disabled = true;
   }
 
@@ -700,7 +700,7 @@ export class AvakMiniPlayer {
       }
     }
 
-    if (this.pickerDrawer) this.pickerDrawer.style.display = "none";
+    if (this.pickerDrawer) this.pickerDrawer.setCssStyles({ display: "none" });
     const titleLabel = savedToFm ? `${f.name} · FM` : f.name;
     this.mountMediaAndSeek(url, titleLabel, isVideo, seekTo, resolvedKey, true);
     this.mobileKbWatcher?.sync();
@@ -708,14 +708,14 @@ export class AvakMiniPlayer {
 
   openFileChooser() {
     if (!this.pickerDrawer) return;
-    this.pickerDrawer.style.display = "none";
+    this.pickerDrawer.setCssStyles({ display: "none" });
     this.toggleFileChooser();
   }
 
   toggleFileChooser() {
     if (!this.pickerDrawer) return;
     if (this.pickerDrawer.style.display !== "none") {
-      this.pickerDrawer.style.display = "none";
+      this.pickerDrawer.setCssStyles({ display: "none" });
       this.vaultPickerOpen = false;
       if (this.isMobile) this.mobileKbWatcher?.sync();
       else syncAvakFloatingStack();
@@ -781,7 +781,7 @@ export class AvakMiniPlayer {
       resetFmBtn.textContent = fa ? "بازگشت به فرانت‌متر" : "Use frontmatter";
       resetFmBtn.addEventListener("click", () => {
         this.plugin.manualNoteMediaMap.delete(cleanNote);
-        drawer.style.display = "none";
+        drawer.setCssStyles({ display: "none" });
         const curSec = this.mediaEl && Number.isFinite(this.mediaEl.currentTime) ? this.mediaEl.currentTime : this.currentTargetSec;
         this.plugin.playTimestampFromNote(curSec, notePath);
       });
@@ -793,12 +793,12 @@ export class AvakMiniPlayer {
     // Inline Vault Media Picker section
     const vaultWrap = document.createElement("div");
     vaultWrap.className = "vt-mini-vault-wrap";
-    vaultWrap.style.display = "none";
+    vaultWrap.setCssStyles({ display: "none" });
     drawer.appendChild(vaultWrap);
 
     vaultBtn.addEventListener("click", () => {
-      const show = vaultWrap.style.display === "none";
-      vaultWrap.style.display = show ? "flex" : "none";
+      const show = vaultWrap.setCssStyles({ display: == "none" });
+      vaultWrap.setCssStyles({ display: show ? "flex" : "none" });
       if (!show) {
         this.mobileKbWatcher?.sync();
         return;
@@ -872,7 +872,7 @@ export class AvakMiniPlayer {
               } else if (notePath) {
                 this.plugin?.bindAudioToNote?.(notePath, { vaultPath: tfile.path, title: tfile.name });
               }
-              drawer.style.display = "none";
+              drawer.setCssStyles({ display: "none" });
               await this.openAndPlay({ file: tfile.path, time: curSec, title: tfile.name, notePath, fromFrontmatter: savedFm, autoPlay: true });
             },
           });
@@ -931,7 +931,7 @@ export class AvakMiniPlayer {
               if (notePath && !savedFm) {
                 this.plugin?.setManualAudioForNote?.(notePath, { vaultPath: item.vaultPath, title: item.name });
               }
-              drawer.style.display = "none";
+              drawer.setCssStyles({ display: "none" });
               await this.openAndPlay({ file: item.vaultPath, time: curSec, title: item.name, notePath, fromFrontmatter: savedFm, autoPlay: true });
               return;
             }
@@ -950,7 +950,7 @@ export class AvakMiniPlayer {
     }
 
     if (this.collapsed) this.toggleCollapsed(false);
-    drawer.style.display = "flex";
+    drawer.setCssStyles({ display: "flex" });
     if (this.isMobile) this.mobileKbWatcher?.sync();
     else syncAvakFloatingStack();
   }
@@ -959,11 +959,11 @@ export class AvakMiniPlayer {
     const fa = this.fa;
     this.titleEl.textContent = label;
     this.timeEl.textContent = formatSecondsClock(targetSec);
-    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.style.display = "none";
-    this.controlsRow.style.display = "none";
-    if (this.syncRow) this.syncRow.style.display = "none";
+    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.setCssStyles({ display: "none" });
+    this.controlsRow.setCssStyles({ display: "none" });
+    if (this.syncRow) this.syncRow.setCssStyles({ display: "none" });
     if (this.stampBtn) this.stampBtn.disabled = true;
-    this.missingRow.style.display = "flex";
+    this.missingRow.setCssStyles({ display: "flex" });
     this.missingRow.empty();
 
     const msg = document.createElement("span");
@@ -994,12 +994,12 @@ export class AvakMiniPlayer {
   }
 
   mountMediaAndSeek(srcUrl, displayTitle, isVideo, targetSec, resolvedKey, autoPlay = true) {
-    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.style.display = "flex";
-    this.controlsRow.style.display = "flex";
-    this.missingRow.style.display = "none";
+    if (this.seekbarCtrl?.el) this.seekbarCtrl.el.setCssStyles({ display: "flex" });
+    this.controlsRow.setCssStyles({ display: "flex" });
+    this.missingRow.setCssStyles({ display: "none" });
     if (this.stampBtn) this.stampBtn.disabled = false;
     if (this.syncRow && (!this.isMobile || this.syncRowExpanded)) {
-      this.syncRow.style.display = "flex";
+      this.syncRow.setCssStyles({ display: "flex" });
     }
     this.titleEl.textContent = displayTitle;
     this.currentIsVideo = Boolean(isVideo);
@@ -1031,18 +1031,18 @@ export class AvakMiniPlayer {
       if (this.videoStageEl) {
         this.videoStageEl.empty();
         this.videoStageEl.appendChild(media);
-        this.videoStageEl.style.display = (this.miniVideoVisible && !this.collapsed) ? "flex" : "none";
+        this.videoStageEl.setCssStyles({ display: (this.miniVideoVisible && !this.collapsed) ? "flex" : "none" });
       }
       if (this.videoToggleBtn) {
-        this.videoToggleBtn.style.display = "inline-flex";
+        this.videoToggleBtn.setCssStyles({ display: "inline-flex" });
         this.videoToggleBtn.classList.toggle("is-active", this.miniVideoVisible);
       }
     } else {
       if (this.videoStageEl) {
         this.videoStageEl.empty();
-        this.videoStageEl.style.display = "none";
+        this.videoStageEl.setCssStyles({ display: "none" });
       }
-      if (this.videoToggleBtn) this.videoToggleBtn.style.display = "none";
+      if (this.videoToggleBtn) this.videoToggleBtn.setCssStyles({ display: "none" });
     }
     this.mediaEl = media;
     this.pendingSeekSec = targetSec;
@@ -1168,9 +1168,9 @@ export class AvakMiniPlayer {
     }
     if (this.videoStageEl) {
       this.videoStageEl.empty();
-      this.videoStageEl.style.display = "none";
+      this.videoStageEl.setCssStyles({ display: "none" });
     }
-    if (this.videoToggleBtn) this.videoToggleBtn.style.display = "none";
+    if (this.videoToggleBtn) this.videoToggleBtn.setCssStyles({ display: "none" });
     this.seekbarCtrl?.reset?.();
     this.currentIsVideo = false;
     this.currentKey = "";

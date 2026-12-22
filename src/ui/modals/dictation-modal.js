@@ -97,15 +97,15 @@ export class AvakDictationModal extends Modal {
       this.mobileKbWatcher = attachMobileKeyboardWatcher(this.app, (bounds) => {
         if (!this.modalEl) return;
         const availH = Math.max(200, bounds.safeBottom - bounds.visTop - 24);
-        this.modalEl.style.maxHeight = `${availH}px`;
+        this.modalEl.setCssStyles({ maxHeight: `${availH}px` });
         const container = this.modalEl.closest?.(".modal-container");
         if (container) {
           if (bounds.kbOpen) {
-            container.style.alignItems = "flex-start";
-            container.style.paddingTop = `${bounds.visTop + 10}px`;
+            container.setCssStyles({ alignItems: "flex-start" });
+            container.setCssStyles({ paddingTop: `${bounds.visTop + 10}px` });
           } else {
-            container.style.alignItems = "";
-            container.style.paddingTop = "";
+            container.setCssStyles({ alignItems: "" });
+            container.setCssStyles({ paddingTop: "" });
           }
         }
       });
@@ -198,8 +198,8 @@ export class AvakDictationModal extends Modal {
     }
     const container = this.modalEl?.closest?.(".modal-container");
     if (container) {
-      container.style.alignItems = "";
-      container.style.paddingTop = "";
+      container.setCssStyles({ alignItems: "" });
+      container.setCssStyles({ paddingTop: "" });
     }
     await this.stopIfNeeded(true);
     this.finish(null);

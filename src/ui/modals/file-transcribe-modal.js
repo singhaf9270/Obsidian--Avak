@@ -1,5 +1,6 @@
 import { Modal, setIcon } from "obsidian";
 import { MEDIA_EXTENSIONS_RE } from "../../constants/app.js";
+import { getUiText } from "../../constants/i18n.js";
 import { LANGUAGE_LABELS, LANGUAGE_OPTIONS, TINYASR_ASSETS } from "../../constants/languages.js";
 import { hasAvakTimestamps, shiftAvakTimestamps, stripAvakTimestamps } from "../../core/timestamps.js";
 import { insertAtCapturedTarget } from "../../editor/target-manager.js";
@@ -131,6 +132,7 @@ export class AudioFileTranscriptionModal extends Modal {
     this.fileInput.addClass("vt-hidden-file-input");
     makeVisuallyHiddenFileInput(this.fileInput);
 
+    const uiText = getUiText(this.uiLanguage);
     const pickerActions = picker.createDiv({ cls: "vt-picker-actions" });
 
     this.chooseBtn = pickerActions.createEl("button", {
@@ -142,6 +144,45 @@ export class AudioFileTranscriptionModal extends Modal {
     this.chooseBtn.addEventListener("click", () => {
       this.appendModeOnPick = false;
       this.fileInput.click();
+    });
+
+    this.folderInput = picker.createEl("input", {
+      type: "file",
+      attr: { accept: getMediaFileAcceptAttr(), webkitdirectory: "", directory: "" },
+    });
+    this.folderInput.webkitdirectory = true;
+    this.folderInput.multiple = true;
+    this.folderInput.addClass("vt-hidden-file-input");
+    makeVisuallyHiddenFileInput(this.folderInput);
+    this.folderInput.addEventListener("change", () => {
+      const picked = Array.from(this.folderInput.files || []);
+      this.folderInput.value = "";
+      const valid = picked.filter(
+        (f) => f.type.startsWith("audio/") || f.type.startsWith("video/") || MEDIA_EXTENSIONS_RE.test(f.name || "")
+      );
+      if (!valid.length) {
+        avakNotice(uiText.noMediaInFolder, { type: "warning" });
+        return;
+      }
+      valid.sort((a, b) => String(a.webkitRelativePath || a.name || "").localeCompare(String(b.webkitRelativePath || b.name || "")));
+      const replace = !this.appendModeOnPick;
+      this.appendModeOnPick = false;
+      this.addFilesToQueue(valid, { replace });
+      avakNotice(
+        fa ? `${valid.length} فایل صوتی/ویدیویی از پوشه به صف اضافه شد.` : `Added ${valid.length} media file(s) from folder to queue.`,
+        { type: "success", duration: 2500 }
+      );
+    });
+
+    this.folderBtn = pickerActions.createEl("button", {
+      type: "button",
+      text: uiText.pickFolder,
+      cls: "vt-mini-btn",
+      attr: { title: fa ? "انتخاب یک پوشه؛ فایل‌های متنی نادیده گرفته می‌شوند و فقط فایل‌های صوتی/ویدیویی وارد صف می‌شوند" : "Pick a folder; non-media notes are ignored and only audio/video files are queued" },
+    });
+    this.folderBtn.addEventListener("click", () => {
+      this.appendModeOnPick = this.fileQueue.length > 0;
+      this.folderInput.click();
     });
 
     this.addMoreBtn = pickerActions.createEl("button", {
@@ -536,18 +577,18 @@ export class AudioFileTranscriptionModal extends Modal {
       this.mobileKbWatcher = attachMobileKeyboardWatcher(this.app, (bounds) => {
         if (!this.modalEl) return;
         const availH = Math.max(220, bounds.safeBottom - bounds.visTop - 24);
-        this.modalEl.style.maxHeight = `${availH}px`;
+        this.modalEl.setCssStyles({ maxHeight: `${availH}px` });
         if (this.contentEl) {
-          this.contentEl.style.maxHeight = `${Math.max(200, availH - 12)}px`;
+          this.contentEl.setCssStyles({ maxHeight: `${Math.max(200, availH - 12)}px` });
         }
         const container = this.modalEl.closest?.(".modal-container");
         if (container) {
           if (bounds.kbOpen) {
-            container.style.alignItems = "flex-start";
-            container.style.paddingTop = `${bounds.visTop + 10}px`;
+            container.setCssStyles({ alignItems: "flex-start" });
+            container.setCssStyles({ paddingTop: `${bounds.visTop + 10}px` });
           } else {
-            container.style.alignItems = "";
-            container.style.paddingTop = "";
+            container.setCssStyles({ alignItems: "" });
+            container.setCssStyles({ paddingTop: "" });
           }
         }
       });
@@ -966,7 +1007,7 @@ export class AudioFileTranscriptionModal extends Modal {
     if (!this.sliderCrashMarker) return;
     if (this.fileDuration > 0 && Number.isFinite(this.crashPositionSec) && this.crashPositionSec > 0) {
       const pct = Math.max(0, Math.min(100, (this.crashPositionSec / this.fileDuration) * 100));
-      this.sliderCrashMarker.style.left = `${pct}%`;
+      this.sliderCrashMarker.setCssStyles({ left: `${pct}%` });
       this.sliderCrashMarker.show();
     } else {
       this.sliderCrashMarker.hide();
@@ -1138,7 +1179,7 @@ export class AudioFileTranscriptionModal extends Modal {
       }
       if (this.sliderPlayhead) {
         const pct = Math.max(0, Math.min(100, ((this.previewAudio.currentTime || this.rangeStart) / this.fileDuration) * 100));
-        this.sliderPlayhead.style.left = `${pct}%`;
+        this.sliderPlayhead.setCssStyles({ left: `${pct}%` });
         this.sliderPlayhead.show();
       }
     }).catch(() => {
@@ -1221,7 +1262,7 @@ export class AudioFileTranscriptionModal extends Modal {
       if (this.previewAudio !== audio || !this.isPreviewPlaying || this.fileDuration <= 0) return;
       const cur = audio.currentTime || 0;
       const pct = Math.max(0, Math.min(100, (cur / this.fileDuration) * 100));
-      if (this.sliderPlayhead) this.sliderPlayhead.style.left = `${pct}%`;
+      if (this.sliderPlayhead) this.sliderPlayhead.setCssStyles({ left: `${pct}%` });
       if (cur >= this.rangeEnd) {
         this.stopPreviewPlayback();
         try { audio.currentTime = this.rangeStart; } catch (_) {}
@@ -1257,12 +1298,12 @@ export class AudioFileTranscriptionModal extends Modal {
 
       const leftPct = (start / dur) * 100;
       const rightPct = (end / dur) * 100;
-      this.sliderFill.style.left = `${leftPct}%`;
-      this.sliderFill.style.width = `${Math.max(0, rightPct - leftPct)}%`;
+      this.sliderFill.setCssStyles({ left: `${leftPct}%` });
+      this.sliderFill.setCssStyles({ width: `${Math.max(0, rightPct - leftPct)}%` });
       this.sliderFill.classList.toggle("is-draggable", !isFull);
 
-      this.startHandle.style.left = `${leftPct}%`;
-      this.endHandle.style.left = `${rightPct}%`;
+      this.startHandle.setCssStyles({ left: `${leftPct}%` });
+      this.endHandle.setCssStyles({ left: `${rightPct}%` });
       this.startHandle.classList.toggle("is-top", start > dur * 0.85);
 
       const startClock = formatSecondsClock(start);
@@ -1455,7 +1496,8 @@ export class AudioFileTranscriptionModal extends Modal {
         this.plugin.rememberAudioSession(file, this.selectedRange, this.includeTimestamps, this.addAudioToFrontmatter, this.copyFileToVault);
       }
       this.refreshFrontmatterHint();
-      this.batchPanelEl?.hide();
+      this.renderBatchQueuePanel();
+      this.batchPanelEl?.show();
       this.rangeEl.show();
       this.rangeStartInput.value = this.selectedRange ? formatSecondsClock(this.selectedRange.start) : "";
       this.rangeEndInput.value = (this.selectedRange && Number.isFinite(this.selectedRange.end) && this.selectedRange.end !== Infinity)
@@ -1535,7 +1577,7 @@ export class AudioFileTranscriptionModal extends Modal {
     if (!this.batchPanelEl) return;
     const fa = this.uiLanguage === "fa";
     this.batchPanelEl.empty();
-    if (this.fileQueue.length <= 1) {
+    if (this.fileQueue.length < 1) {
       this.batchPanelEl.hide();
       return;
     }
@@ -1663,7 +1705,7 @@ export class AudioFileTranscriptionModal extends Modal {
 
   async transferTextToNote() {
     const fa = this.uiLanguage === "fa";
-    const value = this.transcriptInput.value.trim();
+    const value = this.transcriptInput.value.replace(/\\n/g, "\n").trim();
     if (!value) return;
     if (!insertAtCapturedTarget(this.target, value, this.uiLanguage, this.app)) {
       try {
@@ -1765,7 +1807,7 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   async transcribeBatchQueue() {
-    if (this.fileQueue.length <= 1 || this.isBusy) return;
+    if (this.fileQueue.length < 1 || this.isBusy) return;
     const fa = this.uiLanguage === "fa";
     const total = this.fileQueue.length;
 
@@ -1830,7 +1872,7 @@ export class AudioFileTranscriptionModal extends Modal {
     this.savedNoteBadge.hide();
     this.transcriptInput.value = "";
     this.progressFillEl.addClass("is-indeterminate");
-    this.progressFillEl.style.width = "0%";
+    this.progressFillEl.setCssStyles({ width: "0%" });
     this.progressContainerEl.show();
 
     for (const it of this.fileQueue) {
@@ -1875,7 +1917,7 @@ export class AudioFileTranscriptionModal extends Modal {
               if (!progress) return;
               this.progressFillEl.removeClass("is-indeterminate");
               this.progressLabelEl.setText(`${progress.assetLabel} (${progress.percent}%)`);
-              this.progressFillEl.style.width = `${progress.percent}%`;
+              this.progressFillEl.setCssStyles({ width: `${progress.percent}%` });
             },
             onFileProgress: (progress) => {
               this.progressFillEl.removeClass("is-indeterminate");
@@ -1885,12 +1927,12 @@ export class AudioFileTranscriptionModal extends Modal {
                   ? `[${idx + 1}/${total}] ${f.name} · ${progress.percent}٪ (کل ${overallPct}٪)`
                   : `[${idx + 1}/${total}] ${f.name} · ${progress.percent}% (overall ${overallPct}%)`
               );
-              this.progressFillEl.style.width = `${overallPct}%`;
+              this.progressFillEl.setCssStyles({ width: `${overallPct}%` });
             },
             onTranscriptUpdate: (committed, partial) => {
               const liveText = [committed, partial].filter(Boolean).join(" ").trim();
               const prefix = completedSections.join("\n\n");
-              const curBlock = liveText ? `### ${baseName}\n${liveText}` : "";
+              const curBlock = liveText ? `### ${baseName}\n\n${liveText}` : "";
               this.transcriptInput.value = [prefix, curBlock].filter(Boolean).join("\n\n");
               this.transcriptInput.scrollTop = this.transcriptInput.scrollHeight;
             },
@@ -1908,7 +1950,7 @@ export class AudioFileTranscriptionModal extends Modal {
           item.status = "done";
           succeeded++;
           if (fileText) {
-            completedSections.push(`### ${baseName}\n${fileText}`);
+            completedSections.push(`### ${baseName}\n\n${fileText}`);
             this.transcriptInput.value = completedSections.join("\n\n");
             this.transcriptInput.scrollTop = this.transcriptInput.scrollHeight;
           }
@@ -2025,7 +2067,7 @@ export class AudioFileTranscriptionModal extends Modal {
 
     this.progressLabelEl.setText(fa ? "آماده‌سازی…" : "Preparing…");
     this.progressFillEl.addClass("is-indeterminate");
-    this.progressFillEl.style.width = "0%";
+    this.progressFillEl.setCssStyles({ width: "0%" });
     this.progressContainerEl.show();
 
     let failedWithCrash = false;
@@ -2049,7 +2091,7 @@ export class AudioFileTranscriptionModal extends Modal {
           const asset = Object.values(TINYASR_ASSETS).find((item) => item.label === progress.assetLabel);
           const label = fa && asset?.labelFa ? asset.labelFa : progress.assetLabel;
           this.progressLabelEl.setText(`${label}: ${loaded}/${total} MB (${progress.percent}%)`);
-          this.progressFillEl.style.width = `${progress.percent}%`;
+          this.progressFillEl.setCssStyles({ width: `${progress.percent}%` });
           this.progressContainerEl.show();
         },
         onFileProgress: (progress) => {
@@ -2061,7 +2103,7 @@ export class AudioFileTranscriptionModal extends Modal {
               ? `تبدیل تا ${curClock} از ${endClock} (${progress.percent}٪)`
               : `Transcribed to ${curClock} / ${endClock} (${progress.percent}%)`
           );
-          this.progressFillEl.style.width = `${progress.percent}%`;
+          this.progressFillEl.setCssStyles({ width: `${progress.percent}%` });
           this.progressContainerEl.show();
         },
         onTranscriptUpdate: (committed, partial) => {
@@ -2160,8 +2202,8 @@ export class AudioFileTranscriptionModal extends Modal {
     }
     const container = this.modalEl?.closest?.(".modal-container");
     if (container) {
-      container.style.alignItems = "";
-      container.style.paddingTop = "";
+      container.setCssStyles({ alignItems: "" });
+      container.setCssStyles({ paddingTop: "" });
     }
     this.cleanupPreviewAudio();
     this.batchCancelled = true;

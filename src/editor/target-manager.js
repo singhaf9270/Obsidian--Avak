@@ -94,7 +94,10 @@ export function insertTextIntoMarkdownString(content, text, from, to, targetToUp
       if (prev && !/\s/.test(prev) && !/[([{«“‘]/.test(prev)) prefix = " ";
       if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
     }
-    const insertion = `${prefix}${text}${suffix}`;
+    const normalizedText = String(text).replace(/\\n/g, "\n");
+    const startsWithNewline = /^\r?\n/.test(normalizedText);
+    const effPrefix = startsWithNewline ? "" : prefix;
+    const insertion = `${effPrefix}${normalizedText}${suffix}`;
     const insertedLines = `${before}${insertion}${after}`.split(/\r?\n/);
     lines.splice(lineIdx, toLine - lineIdx + 1, ...insertedLines);
     if (targetToUpdate) {
@@ -112,7 +115,9 @@ export function insertTextIntoMarkdownString(content, text, from, to, targetToUp
 }
 
 export async function insertIntoPinnedTarget(app, target, rawText) {
-  const text = stripFeedTrailingPeriods(rawText);
+  const rawStr = String(rawText || "");
+  const isHeadingOrBlock = /^\s*(?:\\n)*#{1,6}\s/.test(rawStr);
+  const text = isHeadingOrBlock ? rawStr.replace(/\\n/g, "\n") : stripFeedTrailingPeriods(rawStr);
   if (!text || !target) return { inserted: false, targetName: "" };
 
   // ۱) اگر یادداشت مقصد مشخص است، بدون مزاحمت برای کار فعلی کاربر، دقیقاً در همان یادداشت درج کن
@@ -136,7 +141,10 @@ export async function insertIntoPinnedTarget(app, target, rawText) {
         if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
       }
 
-      const insertion = `${prefix}${text}${suffix}`;
+      const normalizedText = String(text).replace(/\\n/g, "\n");
+      const startsWithNewline = /^\r?\n/.test(normalizedText);
+      const effPrefix = startsWithNewline ? "" : prefix;
+      const insertion = `${effPrefix}${normalizedText}${suffix}`;
       if (safeReplaceRange(editor, insertion, from, to)) {
         const lines = insertion.split("\n");
         const nextCursor = lines.length === 1

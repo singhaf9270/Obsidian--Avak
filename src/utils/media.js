@@ -12,13 +12,7 @@ export function getMediaFileAcceptAttr() {
 
 export function makeVisuallyHiddenFileInput(inputEl) {
   if (!inputEl) return;
-  inputEl.style.position = "fixed";
-  inputEl.style.left = "-9999px";
-  inputEl.style.top = "-9999px";
-  inputEl.style.width = "1px";
-  inputEl.style.height = "1px";
-  inputEl.style.opacity = "0";
-  inputEl.style.pointerEvents = "none";
+  inputEl.classList.add("vt-hidden-file-input");
 }
 
 export async function readFileAsArrayBuffer(file) {

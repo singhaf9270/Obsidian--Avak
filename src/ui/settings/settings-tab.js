@@ -1,4 +1,4 @@
-import { PluginSettingTab, setIcon } from "obsidian";
+import { PluginSettingTab, Setting, setIcon } from "obsidian";
 import { AVAK_GUIDE_URL_EN, AVAK_GUIDE_URL_FA } from "../../constants/app.js";
 import { getUiText } from "../../constants/i18n.js";
 import { renderAudioReviewTab } from "./tabs/audio-review-tab.js";
@@ -28,7 +28,7 @@ export class AvakSettingTab extends PluginSettingTab {
     // --- Header ---
     const settingsHeader = containerEl.createDiv({ cls: "vt-settings-header" });
     const titleGroup = settingsHeader.createDiv({ cls: "vt-settings-title-group" });
-    titleGroup.createEl("h2", { text: t.settings, cls: "vt-settings-title" });
+    new Setting(titleGroup).setName(t.settings).setHeading().settingEl.addClass("vt-settings-title-setting");
     if (this.plugin.manifest?.version) {
       titleGroup.createSpan({
         text: `v${this.plugin.manifest.version}`,
@@ -140,7 +140,7 @@ export class AvakSettingTab extends PluginSettingTab {
       }
       // قفل موقت ارتفاع برای جلوگیری از پرش صفحه هنگام خالی شدن پنل
       if (panel.offsetHeight > 0) {
-        panel.style.minHeight = `${panel.offsetHeight}px`;
+        panel.setCssStyles({ minHeight: `${panel.offsetHeight}px` });
       }
     }
 
@@ -163,7 +163,7 @@ export class AvakSettingTab extends PluginSettingTab {
 
     if (renderSeq !== this._panelRenderSeq) return;
 
-    panel.style.minHeight = "";
+    panel.setCssStyles({ minHeight: "" });
     if (preserveScroll && scrollTargets.length) {
       const restore = () => {
         for (const s of scrollTargets) {

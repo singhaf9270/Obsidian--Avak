@@ -83,8 +83,8 @@ export function createAvakInteractiveSeekbar({
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeCur = Number.isFinite(cur) && cur > 0 ? cur : 0;
     const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeCur / safeDur) * 100)) : 0;
-    fillEl.style.width = `${pct}%`;
-    thumbEl.style.left = `${pct}%`;
+    fillEl.setCssStyles({ width: `${pct}%` });
+    thumbEl.setCssStyles({ left: `${pct}%` });
     hitArea.setAttribute("aria-valuemin", "0");
     hitArea.setAttribute("aria-valuemax", String(Math.round(safeDur)));
     hitArea.setAttribute("aria-valuenow", String(Math.round(safeCur)));
@@ -96,10 +96,10 @@ export function createAvakInteractiveSeekbar({
       try {
         const endBuf = m.buffered.end(m.buffered.length - 1);
         const bufPct = Math.max(0, Math.min(100, (endBuf / safeDur) * 100));
-        bufferedEl.style.width = `${bufPct}%`;
+        bufferedEl.setCssStyles({ width: `${bufPct}%` });
       } catch (_) {}
     } else {
-      bufferedEl.style.width = "0%";
+      bufferedEl.setCssStyles({ width: "0%" });
     }
   };
 
@@ -112,7 +112,7 @@ export function createAvakInteractiveSeekbar({
     const ratio = clientXToRatio(clientX);
     const sec = ratio * dur;
     hoverTip.textContent = formatSecondsClock(sec);
-    hoverTip.style.left = `${Math.max(4, Math.min(96, ratio * 100))}%`;
+    hoverTip.setCssStyles({ left: `${Math.max(4, Math.min(96, ratio * 100))}%` });
     hoverTip.classList.add("is-visible");
   };
 

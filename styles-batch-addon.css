@@ -1,0 +1,187 @@
+/* ============================================================================
+ * Avak v1.1.4 — Batch / Multi-File Queue Styles
+ * Append these rules to the end of your existing styles.css file.
+ * Uses Obsidian CSS variables with zero !important rules.
+ * ============================================================================ */
+
+.vt-batch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.vt-batch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vt-batch-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vt-batch-output-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vt-batch-output-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.vt-batch-output-select {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 12px;
+  height: 28px;
+  border-radius: 7px;
+  padding: 0 8px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+}
+
+.vt-batch-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vt-batch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.vt-batch-item.is-active {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-primary));
+}
+
+.vt-batch-item.is-done {
+  border-color: color-mix(in srgb, var(--color-green, #22c55e) 40%, var(--background-modifier-border));
+}
+
+.vt-batch-item.is-error {
+  border-color: color-mix(in srgb, var(--color-red, #ef4444) 45%, var(--background-modifier-border));
+}
+
+.vt-batch-index {
+  min-width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  flex-shrink: 0;
+}
+
+.vt-batch-item.is-active .vt-batch-index {
+  color: var(--text-on-accent);
+  background: var(--interactive-accent);
+}
+
+.vt-batch-item-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vt-batch-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vt-batch-status {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.vt-batch-status.is-active {
+  background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--interactive-accent);
+  font-weight: 500;
+}
+
+.vt-batch-status.is-done {
+  background: color-mix(in srgb, var(--color-green, #22c55e) 16%, transparent);
+  color: var(--color-green, #22c55e);
+}
+
+.vt-batch-status.is-error {
+  background: color-mix(in srgb, var(--color-red, #ef4444) 16%, transparent);
+  color: var(--color-red, #ef4444);
+}
+
+.vt-batch-err-hint {
+  font-size: 11px;
+  color: var(--color-red, #ef4444);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+
+.vt-batch-item-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.vt-batch-ctrl-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.vt-batch-ctrl-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.vt-batch-ctrl-btn.is-del:hover {
+  color: var(--color-red, #ef4444);
+}
+
+.vt-batch-vault-check {
+  margin-inline-start: auto;
+  font-size: 12px;
+}

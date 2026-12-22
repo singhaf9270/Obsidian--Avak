@@ -2,13 +2,9 @@ import { Platform } from "obsidian";
 
 export function isMobilePlatform() {
   try {
-    if (typeof document !== "undefined" && document.body?.classList?.contains("is-mobile")) return true;
     if (Platform && typeof Platform.isMobile === "boolean") return Platform.isMobile;
+    if (typeof document !== "undefined" && document.body?.classList?.contains("is-mobile")) return true;
   } catch (_) {}
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent || "";
-  if (/Android|iPhone|iPad|iPod/i.test(ua)) return true;
-  if (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua)) return true;
   return typeof window !== "undefined" && window.innerWidth <= 600 && ("ontouchstart" in window);
 }
 
@@ -195,29 +191,29 @@ export function syncAvakFloatingStack(bounds = null) {
         for (const el of stack) {
           if (el === miniEl) {
             const availForMini = Math.max(76, rect.safeBottom - rect.safeTop - otherHeights - GAP);
-            el.style.maxHeight = `${availForMini}px`;
             const h = Math.min(availForMini, Math.ceil(el.offsetHeight || 88));
             const topPx = Math.max(rect.safeTop, curBottom - h);
-            el.style.top = `${topPx}px`;
-            el.style.bottom = "auto";
-            el.style.left = `${rect.visLeft + 8}px`;
-            el.style.right = "8px";
-            el.style.width = "auto";
-            el.style.transform = "none";
+            el.setCssStyles({
+              maxHeight: `${availForMini}px`,
+              top: `${topPx}px`,
+              bottom: "auto",
+              left: `${rect.visLeft + 8}px`,
+              right: "8px",
+              width: "auto",
+              transform: "none",
+            });
             curBottom = topPx - GAP;
           } else {
             const h = Math.ceil(el.offsetHeight || 50);
             const topPx = Math.max(rect.safeTop, curBottom - h);
-            el.style.top = `${topPx}px`;
-            el.style.bottom = "auto";
+            el.setCssStyles({ top: `${topPx}px`, bottom: "auto" });
             curBottom = topPx - GAP;
           }
         }
       } else {
         let curBottom = 20;
         for (const el of stack) {
-          el.style.top = "auto";
-          el.style.bottom = `${curBottom}px`;
+          el.setCssStyles({ top: "auto", bottom: `${curBottom}px` });
           const h = Math.ceil(el.getBoundingClientRect().height || el.offsetHeight || 52);
           curBottom += h + GAP;
         }

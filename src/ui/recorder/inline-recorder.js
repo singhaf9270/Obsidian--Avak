@@ -96,9 +96,9 @@ export class InlineRecorderUI {
     if (this.suppressed === next) return;
     this.suppressed = next;
     const disp = next ? "none" : "";
-    if (this.micButton) this.micButton.style.display = disp;
-    if (this.pauseButton) this.pauseButton.style.display = disp;
-    if (this.directBar) this.directBar.style.display = disp;
+    if (this.micButton) this.micButton.setCssStyles({ display: disp });
+    if (this.pauseButton) this.pauseButton.setCssStyles({ display: disp });
+    if (this.directBar) this.directBar.setCssStyles({ display: disp });
   }
 
   open() {
@@ -309,7 +309,7 @@ export class InlineRecorderUI {
 
     document.body.appendChild(button);
     this.micButton = button;
-    if (this.suppressed) button.style.display = "none";
+    if (this.suppressed) button.setCssStyles({ display: "none" });
     this.positionMicButton();
   }
 
@@ -384,15 +384,15 @@ export class InlineRecorderUI {
 
       this.micButton.classList.add("is-mobile-fixed");
       this.micButton.classList.remove("is-fixed-br", "is-fixed-bl");
-      this.micButton.style.top = `${topPx}px`;
-      this.micButton.style.bottom = "auto";
-      this.micButton.style.transform = "none";
-      this.micButton.style.left = sideLeft ? `${bounds.visLeft + 16}px` : "auto";
-      this.micButton.style.right = sideLeft ? "auto" : "16px";
+      this.micButton.setCssStyles({ top: `${topPx}px` });
+      this.micButton.setCssStyles({ bottom: "auto" });
+      this.micButton.setCssStyles({ transform: "none" });
+      this.micButton.setCssStyles({ left: sideLeft ? `${bounds.visLeft + 16}px` : "auto" });
+      this.micButton.setCssStyles({ right: sideLeft ? "auto" : "16px" });
       if (this.suppressed || this.directBar) {
-        this.micButton.style.display = "none";
+        this.micButton.setCssStyles({ display: "none" });
       } else {
-        this.micButton.style.display = "";
+        this.micButton.setCssStyles({ display: "" });
       }
       this.positionDirectPauseButton();
       return;
@@ -414,25 +414,25 @@ export class InlineRecorderUI {
           ? rect.right - size - padX
           : rect.left + padX;
         const y = rect.bottom - size - padBottom;
-        this.micButton.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px`;
-        this.micButton.style.top = `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px`;
-        this.micButton.style.right = "auto";
-        this.micButton.style.bottom = "auto";
-        this.micButton.style.transform = "none";
+        this.micButton.setCssStyles({ left: `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px` });
+        this.micButton.setCssStyles({ top: `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px` });
+        this.micButton.setCssStyles({ right: "auto" });
+        this.micButton.setCssStyles({ bottom: "auto" });
+        this.micButton.setCssStyles({ transform: "none" });
       } else {
-        this.micButton.style.left = "";
-        this.micButton.style.top = "";
-        this.micButton.style.right = "";
-        this.micButton.style.bottom = "";
-        this.micButton.style.transform = "";
+        this.micButton.setCssStyles({ left: "" });
+        this.micButton.setCssStyles({ top: "" });
+        this.micButton.setCssStyles({ right: "" });
+        this.micButton.setCssStyles({ bottom: "" });
+        this.micButton.setCssStyles({ transform: "" });
       }
       this.positionDirectPauseButton();
       return;
     }
 
     this.micButton.classList.remove("is-mobile-fixed", "is-fixed-br", "is-fixed-bl");
-    this.micButton.style.right = "";
-    this.micButton.style.bottom = "";
+    this.micButton.setCssStyles({ right: "" });
+    this.micButton.setCssStyles({ bottom: "" });
 
     const isRtl = this.detectRtlDirection();
     this.micButton.classList.toggle("is-rtl", isRtl);
@@ -469,9 +469,9 @@ export class InlineRecorderUI {
     }
 
     if (!rect) {
-      this.micButton.style.left = "50%";
-      this.micButton.style.top = "50%";
-      this.micButton.style.transform = "translate(-50%, -50%)";
+      this.micButton.setCssStyles({ left: "50%" });
+      this.micButton.setCssStyles({ top: "50%" });
+      this.micButton.setCssStyles({ transform: "translate(-50%, -50%)" });
       return;
     }
 
@@ -484,9 +484,9 @@ export class InlineRecorderUI {
     const rawX = isRtl ? (rect.left - btnSize - 8) : (rect.right + 8);
     const x = Math.min(vpLeft + vpWidth - btnSize - 8, Math.max(vpLeft + 8, rawX));
     const y = Math.min(vpTop + vpHeight - btnSize - 8, Math.max(vpTop + 8, rect.top - 5));
-    this.micButton.style.left = `${x}px`;
-    this.micButton.style.top = `${y}px`;
-    this.micButton.style.transform = "none";
+    this.micButton.setCssStyles({ left: `${x}px` });
+    this.micButton.setCssStyles({ top: `${y}px` });
+    this.micButton.setCssStyles({ transform: "none" });
     this.positionDirectPauseButton();
   }
 
@@ -498,67 +498,67 @@ export class InlineRecorderUI {
       if (this.directBar) {
         const barH = this.directBar.offsetHeight || 48;
         const barTop = Math.max(bounds.safeTop, bounds.safeBottom - barH - 12);
-        this.directBar.style.top = `${barTop}px`;
-        this.directBar.style.bottom = "auto";
-        this.directBar.style.left = "50%";
-        this.directBar.style.transform = "translateX(-50%)";
+        this.directBar.setCssStyles({ top: `${barTop}px` });
+        this.directBar.setCssStyles({ bottom: "auto" });
+        this.directBar.setCssStyles({ left: "50%" });
+        this.directBar.setCssStyles({ transform: "translateX(-50%)" });
       }
 
       if (this.toolbar && this.previewPanel) {
         const barH = this.toolbar.offsetHeight || 50;
         const barTop = Math.max(bounds.safeTop + 76, bounds.safeBottom - barH - 10);
-        this.toolbar.style.top = `${barTop}px`;
-        this.toolbar.style.bottom = "auto";
-        this.toolbar.style.left = `${bounds.visLeft + 10}px`;
-        this.toolbar.style.right = "10px";
-        this.toolbar.style.transform = "none";
+        this.toolbar.setCssStyles({ top: `${barTop}px` });
+        this.toolbar.setCssStyles({ bottom: "auto" });
+        this.toolbar.setCssStyles({ left: `${bounds.visLeft + 10}px` });
+        this.toolbar.setCssStyles({ right: "10px" });
+        this.toolbar.setCssStyles({ transform: "none" });
 
         const availAbove = Math.max(76, barTop - bounds.safeTop - 10);
         const maxPanelH = Math.min(220, availAbove);
-        this.previewPanel.style.maxHeight = `${maxPanelH}px`;
+        this.previewPanel.setCssStyles({ maxHeight: `${maxPanelH}px` });
         const panelH = Math.min(maxPanelH, this.previewPanel.offsetHeight || maxPanelH);
         const panelTop = Math.max(bounds.safeTop, barTop - panelH - 8);
-        this.previewPanel.style.top = `${panelTop}px`;
-        this.previewPanel.style.bottom = "auto";
-        this.previewPanel.style.left = `${bounds.visLeft + 10}px`;
-        this.previewPanel.style.right = "10px";
-        this.previewPanel.style.transform = "none";
+        this.previewPanel.setCssStyles({ top: `${panelTop}px` });
+        this.previewPanel.setCssStyles({ bottom: "auto" });
+        this.previewPanel.setCssStyles({ left: `${bounds.visLeft + 10}px` });
+        this.previewPanel.setCssStyles({ right: "10px" });
+        this.previewPanel.setCssStyles({ transform: "none" });
       }
 
       if (this.downloadBar) {
         const dlH = this.downloadBar.offsetHeight || 56;
         const dlTop = Math.max(bounds.safeTop, bounds.safeBottom - dlH - 12);
-        this.downloadBar.style.top = `${dlTop}px`;
-        this.downloadBar.style.bottom = "auto";
+        this.downloadBar.setCssStyles({ top: `${dlTop}px` });
+        this.downloadBar.setCssStyles({ bottom: "auto" });
       }
       return;
     }
 
     if (!this.toolbar || !this.previewPanel) return;
     if (window.innerWidth > 520) {
-      this.toolbar.style.top = "";
-      this.toolbar.style.bottom = "";
-      this.previewPanel.style.top = "";
-      this.previewPanel.style.bottom = "";
-      this.previewPanel.style.maxHeight = "";
+      this.toolbar.setCssStyles({ top: "" });
+      this.toolbar.setCssStyles({ bottom: "" });
+      this.previewPanel.setCssStyles({ top: "" });
+      this.previewPanel.setCssStyles({ bottom: "" });
+      this.previewPanel.setCssStyles({ maxHeight: "" });
       return;
     }
     const bounds = getMobileSafeRect();
     const barH = this.toolbar.offsetHeight || 50;
     const barTop = Math.max(bounds.safeTop + 76, bounds.safeBottom - barH - 10);
-    this.toolbar.style.top = `${barTop}px`;
-    this.toolbar.style.bottom = "auto";
+    this.toolbar.setCssStyles({ top: `${barTop}px` });
+    this.toolbar.setCssStyles({ bottom: "auto" });
     const maxPanelH = Math.min(220, Math.max(76, barTop - bounds.safeTop - 10));
-    this.previewPanel.style.maxHeight = `${maxPanelH}px`;
+    this.previewPanel.setCssStyles({ maxHeight: `${maxPanelH}px` });
     const panelH = Math.min(maxPanelH, this.previewPanel.offsetHeight || maxPanelH);
-    this.previewPanel.style.top = `${Math.max(bounds.safeTop, barTop - panelH - 8)}px`;
-    this.previewPanel.style.bottom = "auto";
+    this.previewPanel.setCssStyles({ top: `${Math.max(bounds.safeTop, barTop - panelH - 8)}px` });
+    this.previewPanel.setCssStyles({ bottom: "auto" });
   }
 
   createMobileDirectBar() {
     this.removeMobileDirectBar();
     if (!this.isMobile || !this.directMode) return;
-    if (this.micButton) this.micButton.style.display = "none";
+    if (this.micButton) this.micButton.setCssStyles({ display: "none" });
     this.removeDirectPauseButton();
 
     const bar = document.createElement("div");
@@ -620,7 +620,7 @@ export class InlineRecorderUI {
     this.directPauseBtn = null;
     this.directStopBtn = null;
     if (this.micButton && !this.suppressed) {
-      this.micButton.style.display = "";
+      this.micButton.setCssStyles({ display: "" });
       this.positionMicButton();
     }
   }
@@ -663,7 +663,7 @@ export class InlineRecorderUI {
       if (metaEl) metaEl.textContent = "";
       if (fillEl) {
         fillEl.classList.add("is-indeterminate");
-        fillEl.style.width = "30%";
+        fillEl.setCssStyles({ width: "30%" });
       }
     } else {
       const loadedMb = (loadedBytes / 1048576).toFixed(1);
@@ -673,7 +673,7 @@ export class InlineRecorderUI {
       }
       if (fillEl) {
         fillEl.classList.remove("is-indeterminate");
-        fillEl.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+        fillEl.setCssStyles({ width: `${Math.max(0, Math.min(100, percent))}%` });
       }
     }
   }
@@ -714,27 +714,27 @@ export class InlineRecorderUI {
   positionDirectPauseButton() {
     if (!this.pauseButton || !this.micButton) return;
     if (this.suppressed) {
-      this.pauseButton.style.display = "none";
+      this.pauseButton.setCssStyles({ display: "none" });
       return;
     }
     if (this.isMobile) {
       if (this.directBar) {
-        this.pauseButton.style.display = "none";
+        this.pauseButton.setCssStyles({ display: "none" });
         return;
       }
       const bounds = getMobileSafeRect();
       const sideLeft = this.micPosition === "bottom-left";
       const topPx = Math.max(bounds.safeTop, bounds.safeBottom - 46 - 14 + 7);
       this.pauseButton.classList.add("is-mobile-fixed");
-      this.pauseButton.style.top = `${topPx}px`;
-      this.pauseButton.style.bottom = "auto";
-      this.pauseButton.style.left = sideLeft ? `${bounds.visLeft + 70}px` : "auto";
-      this.pauseButton.style.right = sideLeft ? "auto" : "70px";
+      this.pauseButton.setCssStyles({ top: `${topPx}px` });
+      this.pauseButton.setCssStyles({ bottom: "auto" });
+      this.pauseButton.setCssStyles({ left: sideLeft ? `${bounds.visLeft + 70}px` : "auto" });
+      this.pauseButton.setCssStyles({ right: sideLeft ? "auto" : "70px" });
       return;
     }
     this.pauseButton.classList.remove("is-mobile-fixed");
-    this.pauseButton.style.right = "";
-    this.pauseButton.style.bottom = "";
+    this.pauseButton.setCssStyles({ right: "" });
+    this.pauseButton.setCssStyles({ bottom: "" });
     const r = this.micButton.getBoundingClientRect();
     if (!r || (r.width === 0 && r.height === 0)) return;
     const size = 32;
@@ -742,8 +742,8 @@ export class InlineRecorderUI {
     const preferLeft = r.left > size + gap + 12;
     const x = preferLeft ? (r.left - size - gap) : (r.right + gap);
     const y = r.top + (r.height - size) / 2;
-    this.pauseButton.style.left = `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px`;
-    this.pauseButton.style.top = `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px`;
+    this.pauseButton.setCssStyles({ left: `${Math.max(8, Math.min(window.innerWidth - size - 8, x))}px` });
+    this.pauseButton.setCssStyles({ top: `${Math.max(8, Math.min(window.innerHeight - size - 8, y))}px` });
   }
 
   removeDirectPauseButton() {
