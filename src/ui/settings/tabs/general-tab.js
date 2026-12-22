@@ -44,6 +44,16 @@ export function renderGeneralTab(panel, t, fa) {
   );
 
   new Setting(panel)
+    .setName(t.showTranscribeInContextMenu)
+    .setDesc(t.showTranscribeInContextMenuDesc)
+    .addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.showTranscribeInContextMenu !== false).onChange(async (value) => {
+        this.plugin.settings.showTranscribeInContextMenu = value;
+        await this.plugin.saveSettings();
+      })
+    );
+
+  new Setting(panel)
     .setName(fa ? "نمایش آیکون آواک در نوار ابزار بالای کیبورد موبایل (Mobile Toolbar)" : "Show Avak icon in Mobile Toolbar")
     .setDesc(fa
       ? "آیکون میکروفن آواک را به‌صورت بومی به نوار ابزار بالای کیبورد موبایل اضافه می‌کند (از بخش Mobile ← Manage toolbar options ابسیدین نیز قابل جابه‌جایی است)."
