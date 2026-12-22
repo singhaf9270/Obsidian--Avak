@@ -2,7 +2,20 @@ import { normalizePath } from "obsidian";
 import { parseAnySyncFileContent, tuplesToSrt, tuplesToSyncJson } from "./subtitle-formats.js";
 import { AVAK_SYNC_MAX_NOTES, AVAK_SYNC_TIMINGS_LS_KEY } from "./word-timings.js";
 import { ensureFolderExists, safeNormalizePath } from "../utils/folder-filter.js";
+import { MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import { parseFrontmatterAudioValue } from "../utils/media.js";
+
+function normalizeSyncSectionKey(title = "") {
+  let s = String(title || "").trim();
+  if (!s) return "";
+  const wiki = s.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+  if (wiki) s = wiki[1].trim();
+  return s.replace(/[*_`~]/g, "").trim().toLowerCase();
+}
+
+function stripMediaExtKey(key = "") {
+  return String(key || "").replace(MEDIA_EXTENSIONS_RE, "").trim();
+}
 
 export class AvakWordTimingStore {
   constructor(app, plugin) {
@@ -188,6 +201,36 @@ export class AvakWordTimingStore {
       ]);
     if (!sanitized.length) return;
 
+    const rawSecKey = normalizeSyncSectionKey(options.sectionKey || "");
+    if (rawSecKey) {
+      const targetSecKey = stripMediaExtKey(rawSecKey) || rawSecKey;
+      if (!this.data[cleanPath] || typeof this.data[cleanPath] !== "object") {
+        this.data[cleanPath] = { t: Date.now(), w: [], sections: {} };
+      }
+      if (!this.data[cleanPath].sections || typeof this.data[cleanPath].sections !== "object") {
+        this.data[cleanPath].sections = {};
+      }
+      const prevSec = this.data[cleanPath].sections[targetSecKey]?.w;
+      let mergedSec = sanitized;
+      if (options.merge && Array.isArray(prevSec) && prevSec.length) {
+        const newMin = sanitized[0][1];
+        const newMax = sanitized[sanitized.length - 1][2];
+        const kept = prevSec.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
+        if (kept.length) {
+          const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
+          const shiftedNew = sanitized.map(([w, s, e, sid]) => [w, s, e, sid + maxOldSent]);
+          mergedSec = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
+        }
+      }
+      this.data[cleanPath].sections[targetSecKey] = {
+        t: Date.now(),
+        w: mergedSec,
+      };
+      this.data[cleanPath].t = Date.now();
+      this.schedulePersist();
+      return;
+    }
+
     const existing = this.data[cleanPath]?.w;
     let merged = sanitized;
 
@@ -202,9 +245,11 @@ export class AvakWordTimingStore {
       }
     }
 
+    const prevSections = this.data[cleanPath]?.sections;
     this.data[cleanPath] = {
       t: Date.now(),
       w: merged,
+      ...(prevSections && typeof prevSections === "object" ? { sections: prevSections } : {}),
     };
     this.schedulePersist();
 
@@ -236,7 +281,7 @@ export class AvakWordTimingStore {
           const raw = await this.app.vault.read(extFile);
           const parsed = parseAnySyncFileContent(raw, extFile.name);
           if (parsed.length) {
-            this.data[cleanPath] = { t: Math.max(Date.now(), extMtime), w: parsed };
+            this.data[cleanPath] = { t: Math.max(Date.now(), extMtime), w: parsed, ...(entry?.sections && typeof entry.sections === "object" ? { sections: entry.sections } : {}) };
             this.schedulePersist();
             return parsed;
           }
@@ -245,6 +290,18 @@ export class AvakWordTimingStore {
     } catch { /* ignored */ }
 
     return Array.isArray(entry?.w) && entry.w.length ? entry.w : null;
+  }
+
+  async getForNoteSection(notePath, sectionKey = "") {
+    const cleanPath = safeNormalizePath(notePath || "");
+    const key = normalizeSyncSectionKey(sectionKey);
+    if (!cleanPath || !key) return null;
+    await this.ensureLoaded();
+    const sections = this.data[cleanPath]?.sections;
+    if (!sections || typeof sections !== "object") return null;
+    const baseKey = stripMediaExtKey(key);
+    const hit = sections[key] || (baseKey ? sections[baseKey] : null);
+    return Array.isArray(hit?.w) && hit.w.length ? hit.w : null;
   }
 
   async shiftForNote(notePath, deltaSec) {

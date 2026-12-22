@@ -75,6 +75,7 @@ export class PerformanceTracker {
     const rtf = Number(((totalMs / 1000) / safeDur).toFixed(3));
     const report = {
       fileName: this.meta.fileName || "audio",
+      engineMode: this.meta.engineMode || "offline",
       processingMode: this.meta.processingMode || "performance",
       resampler: this.meta.resampler || "native",
       audioDurationSec: Math.round(safeDur),

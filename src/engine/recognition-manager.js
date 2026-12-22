@@ -1124,6 +1124,7 @@ export class RecognitionManager {
     this.coordinator?.markActive("file");
     const perf = new PerformanceTracker({
       fileName: file.name || "audio",
+      engineMode: this.settings?.engineMode || "offline",
       processingMode: this.settings?.processingMode || "performance",
     });
 

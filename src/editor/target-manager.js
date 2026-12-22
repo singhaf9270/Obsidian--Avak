@@ -54,6 +54,71 @@ export function clampRangeAfterEditorFrontmatter(editor, fromPos, toPos) {
   return { from, to, forceLeadingNewline };
 }
 
+function computeAppendInsertion(content, rawText, eol = "\n", options = {}) {
+  const newBlock = Boolean(options?.newBlock);
+  let text = String(rawText ?? "").replace(/\\n/g, "\n");
+  if (eol === "\r\n") {
+    text = text.replace(/\r?\n/g, "\r\n");
+  }
+  if (!text) return "";
+
+  const lines = content ? content.split(/\r?\n/) : [""];
+  const fmEnd = getLinesFrontmatterEndLine(lines);
+  const bodyAfterFm = fmEnd >= 0 ? lines.slice(fmEnd + 1).join(eol) : content;
+  const hasBody = bodyAfterFm.trim().length > 0;
+
+  if (!hasBody) {
+    const cleanText = text.replace(/^(?:\r?\n)+/, "");
+    if (fmEnd >= 0) {
+      if (/\r?\n[ \t]*$/.test(content)) return cleanText;
+      return `${eol}${cleanText}`;
+    }
+    return cleanText;
+  }
+
+  if (newBlock) {
+    const cleanText = text.replace(/^(?:\r?\n)+/, "");
+    if (/\r?\n[ \t]*\r?\n[ \t]*$/.test(content)) return cleanText;
+    if (/\r?\n[ \t]*$/.test(content)) return `${eol}${cleanText}`;
+    return `${eol}${eol}${cleanText}`;
+  }
+
+  if (/^\r?\n/.test(text)) {
+    return /\r?\n[ \t]*$/.test(content) ? text.replace(/^\r?\n/, "") : text;
+  }
+  if (/\s$/.test(content)) return text;
+  const lastChar = content.charAt(content.length - 1);
+  if (/[([{«“‘]/.test(lastChar)) return text;
+  return ` ${text}`;
+}
+
+export function appendTextToMarkdownString(content, rawText, options = {}) {
+  const src = String(content ?? "");
+  const eol = src.includes("\r\n") ? "\r\n" : "\n";
+  const insertion = computeAppendInsertion(src, rawText, eol, options);
+  return src + insertion;
+}
+
+export function appendToEditorEnd(editor, rawText, options = {}) {
+  if (!editor || typeof editor.lineCount !== "function" || typeof editor.getLine !== "function") {
+    return null;
+  }
+  const fullContent = typeof editor.getValue === "function" ? (editor.getValue() || "") : "";
+  const insertion = computeAppendInsertion(fullContent, rawText, "\n", options);
+  if (!insertion) return null;
+
+  const lastLine = Math.max(0, editor.lineCount() - 1);
+  const lastCh = (editor.getLine(lastLine) || "").length;
+  const endPos = { line: lastLine, ch: lastCh };
+
+  if (!safeReplaceRange(editor, insertion, endPos, endPos)) return null;
+  const insLines = insertion.split("\n");
+  const nextCursor = insLines.length === 1
+    ? { line: endPos.line, ch: endPos.ch + insLines[0].length }
+    : { line: endPos.line + insLines.length - 1, ch: insLines[insLines.length - 1].length };
+  return clampEditorPos(editor, nextCursor);
+}
+
 export function insertTextIntoMarkdownString(content, text, from, to, targetToUpdate = null) {
   const eol = content.includes("\r\n") ? "\r\n" : "\n";
   const lines = content.split(/\r?\n/);
@@ -114,13 +179,14 @@ export function insertTextIntoMarkdownString(content, text, from, to, targetToUp
   return trimmed ? `${trimmed}${eol}${eol}${text}${eol}` : `${text}${eol}`;
 }
 
-export async function insertIntoPinnedTarget(app, target, rawText) {
+export async function insertIntoPinnedTarget(app, target, rawText, options = {}) {
   const rawStr = String(rawText || "");
   const isHeadingOrBlock = /^\s*(?:\\n)*#{1,6}\s/.test(rawStr);
   const text = isHeadingOrBlock ? rawStr.replace(/\\n/g, "\n") : stripFeedTrailingPeriods(rawStr);
   if (!text || !target) return { inserted: false, targetName: "" };
 
-  // ۱) اگر یادداشت مقصد مشخص است، بدون مزاحمت برای کار فعلی کاربر، دقیقاً در همان یادداشت درج کن
+  const appendToEnd = Boolean(options?.appendToEnd || target?.appendToEnd);
+
   if (target.filePath && app) {
     const targetName = target.fileName || target.filePath;
     const leaves = app.workspace?.getLeavesOfType?.("markdown") || [];
@@ -128,58 +194,72 @@ export async function insertIntoPinnedTarget(app, target, rawText) {
 
     if (matchingLeaf) {
       const editor = matchingLeaf.view.editor;
-      const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, target.from, target.to || target.from);
-      const samePosition = from.line === to.line && from.ch === to.ch;
 
-      let prefix = forceLeadingNewline ? "\n" : "";
-      let suffix = "";
-      if (samePosition && !forceLeadingNewline) {
-        const line = editor.getLine(from.line) || "";
-        const previous = from.ch > 0 ? line.charAt(from.ch - 1) : "";
-        const next = line.charAt(from.ch) || "";
-        if (previous && !/\s/.test(previous) && !/[([{«“‘]/.test(previous)) prefix = " ";
-        if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
-      }
-
-      const normalizedText = String(text).replace(/\\n/g, "\n");
-      const startsWithNewline = /^\r?\n/.test(normalizedText);
-      const effPrefix = startsWithNewline ? "" : prefix;
-      const insertion = `${effPrefix}${normalizedText}${suffix}`;
-      if (safeReplaceRange(editor, insertion, from, to)) {
-        const lines = insertion.split("\n");
-        const nextCursor = lines.length === 1
-          ? { line: from.line, ch: from.ch + insertion.length }
-          : { line: from.line + lines.length - 1, ch: lines[lines.length - 1].length };
-        const clampedCursor = clampEditorPos(editor, nextCursor);
-        target.from = clampedCursor;
-        target.to = clampedCursor;
-
-        // فقط اگر کاربر هنوز در همین یادداشت است مکان‌نما را جابجا کن تا مزاحم کارش در تب‌های دیگر نشود
-        const activeView = app.workspace?.getActiveViewOfType?.(MarkdownView);
-        if (activeView === matchingLeaf.view) {
-          try { editor.setCursor(clampedCursor); } catch { /* ignored */ }
+      if (appendToEnd) {
+        const clampedCursor = appendToEditorEnd(editor, text, { newBlock: Boolean(options?.newBlock) });
+        if (clampedCursor) {
+          target.from = clampedCursor;
+          target.to = clampedCursor;
+          const activeView = app.workspace?.getActiveViewOfType?.(MarkdownView);
+          if (activeView === matchingLeaf.view) {
+            try { editor.setCursor(clampedCursor); } catch { /* ignored */ }
+          }
+          return { inserted: true, targetName };
         }
-        return { inserted: true, targetName };
+      } else {
+        const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, target.from, target.to || target.from);
+        const samePosition = from.line === to.line && from.ch === to.ch;
+
+        let prefix = forceLeadingNewline ? "\n" : "";
+        let suffix = "";
+        if (samePosition && !forceLeadingNewline) {
+          const line = editor.getLine(from.line) || "";
+          const previous = from.ch > 0 ? line.charAt(from.ch - 1) : "";
+          const next = line.charAt(from.ch) || "";
+          if (previous && !/\s/.test(previous) && !/[([{«“‘]/.test(previous)) prefix = " ";
+          if (next && !/\s/.test(next) && !/[.,!?;:،؛؟)}\]»”’]/.test(next)) suffix = " ";
+        }
+
+        const normalizedText = String(text).replace(/\\n/g, "\n");
+        const startsWithNewline = /^\r?\n/.test(normalizedText);
+        const effPrefix = startsWithNewline ? "" : prefix;
+        const insertion = `${effPrefix}${normalizedText}${suffix}`;
+        if (safeReplaceRange(editor, insertion, from, to)) {
+          const lines = insertion.split("\n");
+          const nextCursor = lines.length === 1
+            ? { line: from.line, ch: from.ch + insertion.length }
+            : { line: from.line + lines.length - 1, ch: lines[lines.length - 1].length };
+          const clampedCursor = clampEditorPos(editor, nextCursor);
+          target.from = clampedCursor;
+          target.to = clampedCursor;
+
+          const activeView = app.workspace?.getActiveViewOfType?.(MarkdownView);
+          if (activeView === matchingLeaf.view) {
+            try { editor.setCursor(clampedCursor); } catch { /* ignored */ }
+          }
+          return { inserted: true, targetName };
+        }
       }
     }
 
-    // اگر کاربر تب یادداشت را بسته یا به یادداشت دیگری رفته، مستقیم روی فایل در پس‌زمینه درج کن
     const tfile = app.vault?.getAbstractFileByPath?.(target.filePath);
     if (tfile) {
       try {
+        const updater = (content) =>
+          appendToEnd
+            ? appendTextToMarkdownString(content, text, { newBlock: Boolean(options?.newBlock) })
+            : insertTextIntoMarkdownString(content, text, target.from, target.to, target);
         if (typeof app.vault.process === "function") {
-          await app.vault.process(tfile, (content) => insertTextIntoMarkdownString(content, text, target.from, target.to, target));
+          await app.vault.process(tfile, updater);
         } else {
           const content = await app.vault.read(tfile);
-          const updated = insertTextIntoMarkdownString(content, text, target.from, target.to, target);
-          await app.vault.modify(tfile, updated);
+          await app.vault.modify(tfile, updater(content));
         }
         return { inserted: true, targetName: target.fileName || tfile.basename || target.filePath };
       } catch { /* ignored */ }
     }
   }
 
-  // ۲) اگر هدف یک فیلد متنی متصل در DOM بود
   if (target.type === "dom" && target.domEl && target.domEl.isConnected) {
     const domInt = new DOMInputIntegration();
     domInt.applySessionText(target.domEl, text);
@@ -240,10 +320,12 @@ export function refreshEditorTarget(target, app, options = {}) {
   return target;
 }
 
-export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null) {
-  const text = stripFeedTrailingPeriods(rawText);
+export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null, options = {}) {
+  const rawStr = String(rawText || "");
+  const isHeadingOrBlock = /^\s*(?:\\n)*#{1,6}\s/.test(rawStr);
+  const text = isHeadingOrBlock ? rawStr.replace(/\\n/g, "\n") : stripFeedTrailingPeriods(rawStr);
   if (!text) return false;
-  if (app) refreshEditorTarget(target, app);
+  if (app && !target?.appendToEnd && !options?.appendToEnd) refreshEditorTarget(target, app);
 
   if (target?.type === "dom" && target.domEl && target.domEl.isConnected) {
     const domInt = new DOMInputIntegration();
@@ -253,8 +335,17 @@ export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app =
   }
 
   if (!target?.editor) return false;
-
   const editor = target.editor;
+
+  if (options?.appendToEnd || target?.appendToEnd) {
+    const clampedCursor = appendToEditorEnd(editor, text, { newBlock: Boolean(options?.newBlock) });
+    if (!clampedCursor) return false;
+    try { editor.setCursor(clampedCursor); } catch { /* ignored */ }
+    target.from = clampedCursor;
+    target.to = clampedCursor;
+    return true;
+  }
+
   const { from, to, forceLeadingNewline } = clampRangeAfterEditorFrontmatter(editor, target.from, target.to || target.from);
   const samePosition = from.line === to.line && from.ch === to.ch;
 

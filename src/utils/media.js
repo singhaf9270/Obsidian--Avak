@@ -337,7 +337,7 @@ export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue,
         if (getEditorFrontmatterEndLine(edAfter) >= 1) break;
         await new Promise((r) => window.setTimeout(r, 25));
       }
-      if (targetToAdjust && targetToAdjust.type === "editor") {
+      if (targetToAdjust && targetToAdjust.type === "editor" && !targetToAdjust.appendToEnd) {
         const linesAfter = edAfter.lineCount();
         const delta = Math.max(0, linesAfter - linesBefore);
         const fmEnd = getEditorFrontmatterEndLine(edAfter);

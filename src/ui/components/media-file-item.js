@@ -9,16 +9,21 @@ export function createMediaFileItem({
   sourceLabel = "",
   sourceTone = "",
   compact = false,
+  selected = false,
+  partial = false,
+  iconName = "",
+  customBadge = "",
   fa = true,
   onSelect = null,
   onDelete = null,
 } = {}) {
   const cleanName = String(name || path || "audio").trim();
-  const dotIdx = cleanName.lastIndexOf(".");
+  const isFolder = iconName === "folder" || iconName === "folder-check" || iconName === "folder-open";
+  const dotIdx = !isFolder ? cleanName.lastIndexOf(".") : -1;
   const ext = dotIdx > 0 && dotIdx < cleanName.length - 1
     ? cleanName.slice(dotIdx + 1).toUpperCase().slice(0, 5)
     : "";
-  const isVideo = /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(cleanName);
+  const isVideo = !isFolder && /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(cleanName);
 
   const folderOnly = (() => {
     if (!path || !path.includes("/")) return "";
@@ -28,14 +33,19 @@ export function createMediaFileItem({
   })();
 
   const item = document.createElement("div");
-  item.className = "vt-media-item" + (compact ? " is-compact" : "");
+  item.className =
+    "vt-media-item" +
+    (compact ? " is-compact" : "") +
+    (selected ? " is-selected" : "") +
+    (!selected && partial ? " is-partial" : "");
   item.setAttribute("role", "button");
   item.setAttribute("tabindex", "0");
+  item.setAttribute("aria-pressed", selected ? "true" : (partial ? "mixed" : "false"));
   item.title = path || cleanName;
 
   const iconBox = document.createElement("span");
-  iconBox.className = "vt-media-item-icon" + (isVideo ? " is-video" : "");
-  setIcon(iconBox, isVideo ? "file-video" : "file-audio");
+  iconBox.className = "vt-media-item-icon" + (isVideo ? " is-video" : "") + (isFolder ? " is-folder" : "");
+  setIcon(iconBox, iconName || (isVideo ? "file-video" : "file-audio"));
 
   const body = document.createElement("div");
   body.className = "vt-media-item-body";
@@ -49,7 +59,13 @@ export function createMediaFileItem({
   nameEl.textContent = cleanName;
   titleRow.appendChild(nameEl);
 
-  if (ext) {
+  if (customBadge) {
+    const cBadge = document.createElement("span");
+    cBadge.className = "vt-media-custom-badge";
+    cBadge.setAttribute("dir", "auto");
+    cBadge.textContent = customBadge;
+    titleRow.appendChild(cBadge);
+  } else if (ext) {
     const extEl = document.createElement("span");
     extEl.className = "vt-media-ext-pill" + (isVideo ? " is-video" : "");
     extEl.setAttribute("dir", "ltr");
@@ -85,6 +101,20 @@ export function createMediaFileItem({
   }
 
   item.append(iconBox, body);
+
+  if (selected) {
+    const checkBadge = document.createElement("span");
+    checkBadge.className = "vt-media-item-check";
+    checkBadge.setAttribute("aria-hidden", "true");
+    setIcon(checkBadge, "check");
+    item.appendChild(checkBadge);
+  } else if (partial) {
+    const partBadge = document.createElement("span");
+    partBadge.className = "vt-media-item-check is-partial";
+    partBadge.setAttribute("aria-hidden", "true");
+    setIcon(partBadge, "minus");
+    item.appendChild(partBadge);
+  }
 
   if (typeof onDelete === "function") {
     const delBtn = document.createElement("button");

@@ -6,6 +6,7 @@ import {
   setIcon,
 } from "obsidian";
 import { buildAvakApi } from "./api/build-api.js";
+import { MEDIA_EXTENSIONS_RE } from "./constants/app.js";
 import { DEFAULT_API_PROFILES, DEFAULT_SETTINGS } from "./constants/defaults.js";
 import { getUiText } from "./constants/i18n.js";
 import { CrossVaultCoordinator } from "./core/coordinator.js";
@@ -58,6 +59,7 @@ export default class AvakPlugin extends Plugin {
     this.apiSessionCount = 0;
     this.apiManagedContainers = new WeakSet();
     this.noteMediaMap = new Map();
+    this.noteSectionMediaMap = new Map();
     this.manualNoteMediaMap = new Map();
     this.historyFileMap = new Map();
     this.mobileToolbarObserver = null;
@@ -228,6 +230,15 @@ export default class AvakPlugin extends Plugin {
               this.manualNoteMediaMap.set(newKey, this.manualNoteMediaMap.get(oldKey));
               this.manualNoteMediaMap.delete(oldKey);
             }
+            if (this.noteSectionMediaMap?.has(oldKey)) {
+              this.noteSectionMediaMap.set(newKey, this.noteSectionMediaMap.get(oldKey));
+              this.noteSectionMediaMap.delete(oldKey);
+            }
+            if (this.settings?.noteSectionAudioBindings?.[oldKey]) {
+              this.settings.noteSectionAudioBindings[newKey] = this.settings.noteSectionAudioBindings[oldKey];
+              delete this.settings.noteSectionAudioBindings[oldKey];
+              this.saveData(this.settings).catch(() => {});
+            }
             if (this.settings?.noteAudioBindings?.[oldKey]) {
               this.settings.noteAudioBindings[newKey] = this.settings.noteAudioBindings[oldKey];
               delete this.settings.noteAudioBindings[oldKey];
@@ -246,7 +257,12 @@ export default class AvakPlugin extends Plugin {
           this.playbackHighlighter?.invalidateNote?.(file.path);
           if (key) {
             this.noteMediaMap?.delete(key);
+            this.noteSectionMediaMap?.delete(key);
             this.manualNoteMediaMap?.delete(key);
+            if (this.settings?.noteSectionAudioBindings?.[key]) {
+              delete this.settings.noteSectionAudioBindings[key];
+              this.saveData(this.settings).catch(() => {});
+            }
             if (this.settings?.noteAudioBindings?.[key]) {
               delete this.settings.noteAudioBindings[key];
               this.saveData(this.settings).catch(() => {});
@@ -320,7 +336,7 @@ export default class AvakPlugin extends Plugin {
       e.stopPropagation();
       preserveScrollPositions(this.app, pill);
       const notePath = pill.dataset.avakNote || this.app?.workspace?.getActiveFile?.()?.path || "";
-      this.playTimestampFromNote(sec, notePath);
+      this.playTimestampFromNote(sec, notePath, this.extractReadingViewSectionContext(pill));
     });
 
     this.registerDomEvent(document, "click", (e) => {
@@ -339,7 +355,7 @@ export default class AvakPlugin extends Plugin {
       e.stopPropagation();
       preserveScrollPositions(this.app, pill);
       const notePath = pill.dataset.avakNote || this.app?.workspace?.getActiveFile?.()?.path || "";
-      this.playTimestampFromNote(sec, notePath);
+      this.playTimestampFromNote(sec, notePath, this.extractReadingViewSectionContext(pill));
     });
 
     // Legacy obsidian://avak-play links in Reading View — prevent mobile scroll jump
@@ -1643,10 +1659,177 @@ export default class AvakPlugin extends Plugin {
     return null;
   }
 
-  playTimestampFromNote(seconds, notePath = "") {
+  normalizeSectionKey(title = "") {
+    let s = String(title || "").trim();
+    if (!s) return "";
+    const wiki = s.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+    if (wiki) s = wiki[1].trim();
+    return s.replace(/[*_`~]/g, "").trim().toLowerCase();
+  }
+
+  extractReadingViewSectionContext(pillEl) {
+    try {
+      if (!pillEl) return null;
+      const sizer = pillEl.closest?.(".markdown-preview-sizer");
+      if (!sizer) return null;
+      let block = pillEl;
+      while (block && block.parentElement && block.parentElement !== sizer) {
+        block = block.parentElement;
+      }
+      if (!block || block.parentElement !== sizer) return null;
+
+      let sectionTitle = "";
+      let sectionMediaLink = "";
+      let cur = block.previousElementSibling;
+      while (cur) {
+        if (!sectionMediaLink) {
+          const embed = cur.matches?.(".internal-embed") ? cur : cur.querySelector?.(".internal-embed");
+          const rawSrc = String(embed?.getAttribute?.("src") || embed?.getAttribute?.("alt") || "").trim();
+          const cleanSrc = rawSrc.split("#")[0].split("|")[0].trim();
+          if (cleanSrc && MEDIA_EXTENSIONS_RE.test(cleanSrc)) {
+            sectionMediaLink = cleanSrc;
+          }
+        }
+        const heading = cur.matches?.("h1, h2, h3, h4, h5, h6")
+          ? cur
+          : cur.querySelector?.("h1, h2, h3, h4, h5, h6");
+        if (heading) {
+          sectionTitle = String(heading.textContent || "").trim();
+          break;
+        }
+        cur = cur.previousElementSibling;
+      }
+      if (!sectionTitle && !sectionMediaLink) return null;
+      return { sectionTitle, sectionMediaLink };
+    } catch {
+      return null;
+    }
+  }
+
+  bindSectionAudioToNote(notePath, sectionTitle, meta = {}) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    const key = this.normalizeSectionKey(sectionTitle);
+    if (!cleanPath || !key) return;
+    const entry = {
+      vaultPath: meta.vaultPath || "",
+      localPath: meta.localPath || "",
+      sessionId: meta.sessionId || "",
+      title: meta.title || sectionTitle || "",
+    };
+    if (!entry.vaultPath && !entry.localPath && !entry.sessionId) return;
+
+    if (!this.noteSectionMediaMap.has(cleanPath)) {
+      this.noteSectionMediaMap.set(cleanPath, new Map());
+    }
+    this.noteSectionMediaMap.get(cleanPath).set(key, entry);
+
+    if (entry.vaultPath || entry.localPath) {
+      if (!this.settings.noteSectionAudioBindings || typeof this.settings.noteSectionAudioBindings !== "object") {
+        this.settings.noteSectionAudioBindings = {};
+      }
+      if (!this.settings.noteSectionAudioBindings[cleanPath] || typeof this.settings.noteSectionAudioBindings[cleanPath] !== "object") {
+        this.settings.noteSectionAudioBindings[cleanPath] = {};
+      }
+      this.settings.noteSectionAudioBindings[cleanPath][key] = {
+        vaultPath: entry.vaultPath,
+        localPath: entry.localPath,
+        title: entry.title || "",
+      };
+      const noteKeys = Object.keys(this.settings.noteSectionAudioBindings);
+      if (noteKeys.length > 50) {
+        for (const oldKey of noteKeys.slice(0, noteKeys.length - 50)) {
+          delete this.settings.noteSectionAudioBindings[oldKey];
+        }
+      }
+      this.saveData(this.settings).catch(() => {});
+    }
+  }
+
+  resolveSectionMediaForNote(notePath = "", context = null) {
+    if (!context) return null;
+    const cleanPath = safeNormalizePath(notePath || "");
+
+    const rawLink = String(context.sectionMediaLink || "").trim();
+    if (rawLink) {
+      if (this.app?.metadataCache?.getFirstLinkpathDest) {
+        const linked = this.app.metadataCache.getFirstLinkpathDest(rawLink, cleanPath);
+        if (linked) return { vaultPath: linked.path, title: linked.name };
+      }
+      const normLink = safeNormalizePath(rawLink);
+      const direct = normLink ? this.app?.vault?.getAbstractFileByPath?.(normLink) : null;
+      if (direct) return { vaultPath: direct.path, title: direct.name };
+      const base = rawLink.split(/[\\/]/).pop()?.toLowerCase() || "";
+      if (base && this.app?.vault?.getFiles) {
+        const found = this.app.vault.getFiles().find((f) => (f.name || "").toLowerCase() === base);
+        if (found) return { vaultPath: found.path, title: found.name };
+      }
+    }
+
+    const key = this.normalizeSectionKey(context.sectionTitle || "");
+    if (!key) return null;
+    const baseKey = key.replace(MEDIA_EXTENSIONS_RE, "").trim();
+
+    if (cleanPath && this.noteSectionMediaMap?.has(cleanPath)) {
+      const secMap = this.noteSectionMediaMap.get(cleanPath);
+      const hit = secMap.get(key) || (baseKey && secMap.get(baseKey));
+      if (hit) return hit;
+    }
+
+    const persisted = cleanPath ? this.settings?.noteSectionAudioBindings?.[cleanPath] : null;
+    if (persisted && typeof persisted === "object") {
+      const hit = persisted[key] || (baseKey && persisted[baseKey]);
+      if (hit) return hit;
+    }
+
+    if (this.app?.vault?.getFiles) {
+      const matches = this.app.vault.getFiles().filter((f) => {
+        if (!isVaultMediaFile(f)) return false;
+        const fName = String(f.name || "").toLowerCase();
+        const fBase = String(f.basename || fName.replace(/\.[^.]+$/, "")).toLowerCase();
+        return fName === key || fBase === key || (baseKey && fBase === baseKey);
+      });
+      if (matches.length === 1) {
+        return { vaultPath: matches[0].path, title: matches[0].name };
+      }
+      if (matches.length > 1) {
+        const noteFolder = cleanPath.includes("/") ? cleanPath.slice(0, cleanPath.lastIndexOf("/")) : "";
+        const sameFolder = noteFolder ? matches.find((f) => f.path.startsWith(`${noteFolder}/`)) : null;
+        const chosen = sameFolder || matches[0];
+        return { vaultPath: chosen.path, title: chosen.name };
+      }
+    }
+
+    for (const [sid, val] of this.sessionMediaMap.entries()) {
+      const n = String(val?.name || "").toLowerCase();
+      const b = n.replace(/\.[^.]+$/, "");
+      if (n === key || b === key || (baseKey && b === baseKey)) {
+        return { sessionId: sid, title: val.name };
+      }
+    }
+    if (Array.isArray(this.settings?.fileHistory)) {
+      const hHit = this.settings.fileHistory.find((it) => {
+        const n = String(it?.name || "").toLowerCase();
+        const b = n.replace(/\.[^.]+$/, "");
+        return n === key || b === key || (baseKey && b === baseKey);
+      });
+      if (hHit && (hHit.vaultPath || hHit.localPath)) {
+        return { vaultPath: hHit.vaultPath || "", localPath: hHit.localPath || "", title: hHit.name || "" };
+      }
+    }
+
+    return null;
+  }
+
+  playTimestampFromNote(seconds, notePath = "", context = null) {
     if (notePath && !this.guardFolderAllowed(notePath, true)) return;
     preserveScrollPositions(this.app);
-    const media = this.resolveMediaForNote(notePath);
+    const sectionMedia = context ? this.resolveSectionMediaForNote(notePath, context) : null;
+    const media = sectionMedia || this.resolveMediaForNote(notePath);
+    const sectionKey = sectionMedia
+      ? this.normalizeSectionKey(
+          context?.sectionTitle || String(sectionMedia.title || "").replace(MEDIA_EXTENSIONS_RE, "")
+        )
+      : "";
     this.miniPlayer?.openAndPlay({
       file: media?.vaultPath || "",
       localPath: media?.localPath || "",
@@ -1654,6 +1837,7 @@ export default class AvakPlugin extends Plugin {
       time: Math.max(0, Number(seconds) || 0),
       title: media?.title || "",
       notePath,
+      sectionKey,
       fromFrontmatter: Boolean(media?.fromFrontmatter),
       autoPlay: true,
     });
@@ -1818,7 +2002,7 @@ export default class AvakPlugin extends Plugin {
       const url = URL.createObjectURL(file);
       const isVideo = Boolean(file.type?.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name || ""));
       this.sessionMediaMap.set(sid, { url, name: file.name || "audio", isVideo });
-      if (this.sessionMediaMap.size > 10) {
+      if (this.sessionMediaMap.size > 50) {
         const oldestKey = this.sessionMediaMap.keys().next().value;
         const oldest = this.sessionMediaMap.get(oldestKey);
         if (oldest?.url) {
@@ -2187,6 +2371,9 @@ export default class AvakPlugin extends Plugin {
       workEverywhere: false,
       fallbackDomEl: null,
     });
+    if (target && (target.type === "editor" || target.type === "file")) {
+      target.appendToEnd = true;
+    }
     new AudioFileTranscriptionModal(
       this.app,
       this.recognition,
@@ -2315,12 +2502,20 @@ export default class AvakPlugin extends Plugin {
     let lastInsertedTargetName = pinnedNoteName;
     let insertQueue = Promise.resolve();
 
+    if (target) target.appendToEnd = true;
+    let queuedAnyInsert = false;
+
     const enqueueLiveInsert = (chunkText) => {
       const clean = stripFeedTrailingPeriods(chunkText);
       if (!clean) return;
+      const isNewBlock = !queuedAnyInsert;
+      queuedAnyInsert = true;
       insertQueue = insertQueue
         .then(async () => {
-          const res = await insertIntoPinnedTarget(this.app, target, clean);
+          const res = await insertIntoPinnedTarget(this.app, target, clean, {
+            appendToEnd: true,
+            newBlock: isNewBlock,
+          });
           if (res.inserted) {
             liveInsertedAny = true;
             if (res.targetName) lastInsertedTargetName = res.targetName;
@@ -2389,7 +2584,7 @@ export default class AvakPlugin extends Plugin {
               : (fa ? "تبدیل فایل کامل شد" : "File transcription complete")
           );
         } else {
-          const res = await insertIntoPinnedTarget(this.app, target, cleanText);
+          const res = await insertIntoPinnedTarget(this.app, target, cleanText, { appendToEnd: true, newBlock: true });
           if (res.inserted) {
             notes.push(
               res.targetName
@@ -2425,7 +2620,7 @@ export default class AvakPlugin extends Plugin {
         }
         avakNotice(notes.join(" · "), 7000);
       } else if (partialText) {
-        const res = await insertIntoPinnedTarget(this.app, target, partialText);
+        const res = await insertIntoPinnedTarget(this.app, target, partialText, { appendToEnd: true, newBlock: true });
         const notes = [];
         if (res.inserted) {
           notes.push(
@@ -2557,11 +2752,16 @@ export default class AvakPlugin extends Plugin {
     let insertQueue = Promise.resolve();
     let anyHeadingInserted = false;
 
-    const enqueueInsert = (chunkText) => {
+    if (target) target.appendToEnd = true;
+
+    const enqueueInsert = (chunkText, isNewBlock = false) => {
       if (!insertIntoActiveNote || !chunkText) return;
       insertQueue = insertQueue
         .then(async () => {
-          await insertIntoPinnedTarget(this.app, target, chunkText);
+          await insertIntoPinnedTarget(this.app, target, chunkText, {
+            appendToEnd: true,
+            newBlock: isNewBlock,
+          });
         })
         .catch(() => {});
     };
@@ -2577,11 +2777,25 @@ export default class AvakPlugin extends Plugin {
         if (batchCancelled) break;
         const file = fileList[idx];
         const baseName = String(file.name || `audio-${idx + 1}`).replace(/\.[^.]+$/, "");
+        const targetNotePath = insertIntoActiveNote
+          ? (target?.filePath || this.app?.workspace?.getActiveFile?.()?.path || "")
+          : "";
+        const batchSid = insertIntoActiveNote ? this.registerSessionMedia(file) : "";
+        if (insertIntoActiveNote && targetNotePath) {
+          const preInfo = resolveAudioPathInfo(this.app, file);
+          this.bindSectionAudioToNote(targetNotePath, baseName, {
+            vaultPath: preInfo.vaultPath,
+            localPath: preInfo.localPath,
+            sessionId: batchSid,
+            title: file.name || baseName,
+          });
+        }
         const preloaded = Array.isArray(extraOpts?.preloadedBuffers) ? extraOpts.preloadedBuffers[idx] : null;
         let headingQueued = false;
         let fileLiveInserted = false;
         let fileFinalText = "";
         let fileSavedPath = null;
+        let fileWordTimings = null;
 
         statusEl.textContent = fa
           ? `[${idx + 1}/${total}] آماده‌سازی ${file.name}…`
@@ -2590,9 +2804,8 @@ export default class AvakPlugin extends Plugin {
         const ensureFileHeading = () => {
           if (!insertIntoActiveNote || headingQueued) return;
           headingQueued = true;
-          const prefixNl = anyHeadingInserted ? "\n\n" : "";
           anyHeadingInserted = true;
-          enqueueInsert(`${prefixNl}### ${baseName}\n\n`);
+          enqueueInsert(`### ${baseName}\n\n`, true);
         };
 
         try {
@@ -2636,15 +2849,31 @@ export default class AvakPlugin extends Plugin {
             onError: (msg, crashInfo) => {
               if (crashInfo?.isCancelled) batchCancelled = true;
             },
-            onComplete: (text, savedPath) => {
+            onComplete: (text, savedPath, wordTimings) => {
               fileFinalText = text || "";
               fileSavedPath = savedPath || null;
+              fileWordTimings = Array.isArray(wordTimings) ? wordTimings : null;
             },
           });
 
           if (insertIntoActiveNote && !fileLiveInserted && String(fileFinalText || "").trim()) {
             ensureFileHeading();
             enqueueInsert(String(fileFinalText).trim());
+          }
+          if (insertIntoActiveNote && targetNotePath) {
+            const postInfo = resolveAudioPathInfo(this.app, file);
+            this.bindSectionAudioToNote(targetNotePath, baseName, {
+              vaultPath: postInfo.vaultPath,
+              localPath: postInfo.localPath,
+              sessionId: batchSid,
+              title: file.name || baseName,
+            });
+            if (fileWordTimings?.length && this.saveWordTimingsForNote) {
+              await this.saveWordTimingsForNote(targetNotePath, fileWordTimings, {
+                sectionKey: baseName,
+                merge: false,
+              });
+            }
           }
           if (fileSavedPath) savedNotesCount++;
           succeeded++;
@@ -2764,6 +2993,7 @@ export default class AvakPlugin extends Plugin {
     }
     this.lastAudioSession = null;
     if (this.noteMediaMap) this.noteMediaMap.clear();
+    if (this.noteSectionMediaMap) this.noteSectionMediaMap.clear();
     this.removeFileProgressBar();
     if (this.recognition) {
       this.recognition.cancelFileTranscription();

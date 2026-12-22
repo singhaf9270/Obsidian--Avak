@@ -32,6 +32,7 @@ export class AvakMiniPlayer {
     this.objectUrl = null;
     this.currentKey = "";
     this.currentNotePath = "";
+    this.currentSectionKey = "";
     this.currentTargetSec = 0;
     this.playbackRates = [1, 1.25, 1.5, 2, 0.75];
     this.rateIndex = 0;
@@ -128,6 +129,7 @@ export class AvakMiniPlayer {
     time = 0,
     title = "",
     notePath = "",
+    sectionKey = "",
     fromFrontmatter = false,
     autoPlay = true,
     openChooser = false,
@@ -138,6 +140,7 @@ export class AvakMiniPlayer {
     this.currentTargetSec = targetSec;
     this.shouldAutoPlay = Boolean(autoPlay);
     this.currentNotePath = notePath || this.app?.workspace?.getActiveFile?.()?.path || "";
+    this.currentSectionKey = sectionKey ? String(sectionKey) : "";
     this.saveToFrontmatterChecked = this.plugin?.settings?.addAudioPathToFrontmatter !== false;
     this.copyToVaultChecked = Boolean(this.plugin?.settings?.copyAudioToVaultByDefault);
 
@@ -316,7 +319,7 @@ export class AvakMiniPlayer {
     const syncToggleBtn = document.createElement("button");
     syncToggleBtn.type = "button";
     syncToggleBtn.className = "vt-mini-player-icon-btn vt-mini-sync-toggle";
-    syncToggleBtn.title = fa ? "ابزارهای تنظیم و حذف زمان‌ها" : "Toggle timestamp sync tools";
+    syncToggleBtn.title = fa ? "ابزارهای هایلایت و تایم‌سینک" : "Toggle highlight & sync tools";
     syncToggleBtn.setAttribute("aria-label", syncToggleBtn.title);
     setIcon(syncToggleBtn, "sliders-horizontal");
     keepEditorFocus(syncToggleBtn);
@@ -346,7 +349,7 @@ export class AvakMiniPlayer {
     keepEditorFocus(closeBtn);
     closeBtn.addEventListener("click", () => this.close());
 
-    topRow.append(miniPlayBtn, titleWrap, timeEl, videoToggleBtn, pickFileBtn, syncToggleBtn, collapseBtn, closeBtn, switcherInput);
+    topRow.append(miniPlayBtn, titleWrap, timeEl, videoToggleBtn, pickFileBtn, syncToggleBtn, collapseBtn, closeBtn);
 
     const videoStageEl = document.createElement("div");
     videoStageEl.className = "vt-mini-video-stage";
@@ -358,7 +361,7 @@ export class AvakMiniPlayer {
       showEdgeTimes: false,
       onSeek: (sec, dur) => {
         if (this.timeEl) this.timeEl.textContent = `${formatSecondsClock(sec)} / ${formatSecondsClock(dur)}`;
-        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, sec, dur);
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, sec, dur, this.currentSectionKey);
       },
     });
     this.seekbarCtrl = seekbarCtrl;
@@ -435,34 +438,6 @@ export class AvakMiniPlayer {
       syncToggleBtn.classList.add("is-active");
     }
 
-    const syncLabel = document.createElement("span");
-    syncLabel.className = "vt-mini-player-sync-label";
-    syncLabel.textContent = fa ? "تنظیم زمان‌ها:" : "Sync times:";
-
-    const shiftGroup = document.createElement("div");
-    shiftGroup.className = "vt-mini-player-shift-group";
-    shiftGroup.setAttribute("dir", "ltr");
-
-    const makeShiftBtn = (label, delta) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "vt-mini-player-step";
-      b.textContent = label;
-      b.title = fa
-        ? `جابجایی همه زمان‌های یادداشت به اندازه ${delta > 0 ? `+${delta}` : delta} ثانیه`
-        : `Shift all timestamps in note by ${delta > 0 ? `+${delta}` : delta}s`;
-      keepEditorFocus(b);
-      b.addEventListener("click", () => this.plugin?.shiftTimestampsInActiveNote?.(delta));
-      return b;
-    };
-
-    shiftGroup.append(
-      makeShiftBtn("-5s", -5),
-      makeShiftBtn("-1s", -1),
-      makeShiftBtn("+1s", 1),
-      makeShiftBtn("+5s", 5)
-    );
-
     const hlGroup = document.createElement("div");
     hlGroup.className = "vt-mini-hl-group";
 
@@ -510,7 +485,7 @@ export class AvakMiniPlayer {
       if (next === "off") {
         this.plugin?.playbackHighlighter?.clear?.();
       } else if (this.mediaEl) {
-        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, this.mediaEl.currentTime || 0, this.mediaEl.duration || 0);
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, this.mediaEl.currentTime || 0, this.mediaEl.duration || 0, this.currentSectionKey);
       }
     });
 
@@ -553,7 +528,7 @@ export class AvakMiniPlayer {
     keepEditorFocus(clearAllBtn);
     clearAllBtn.addEventListener("click", () => this.plugin?.stripTimestampsInActiveNote?.());
 
-    syncRow.append(syncLabel, shiftGroup, hlGroup, syncFileBtn, clearAllBtn);
+    syncRow.append(hlGroup, syncFileBtn, clearAllBtn);
 
     const missingRow = document.createElement("div");
     missingRow.className = "vt-mini-player-missing";
@@ -564,7 +539,7 @@ export class AvakMiniPlayer {
     pickerDrawer.setCssStyles({ display: "none" });
     this.pickerDrawer = pickerDrawer;
 
-    bar.append(videoStageEl, topRow, seekbarCtrl.el, controlsRow, syncRow, missingRow, pickerDrawer);
+    bar.append(switcherInput, videoStageEl, topRow, seekbarCtrl.el, controlsRow, syncRow, missingRow, pickerDrawer);
     document.body.appendChild(bar);
 
     this.barEl = bar;
@@ -1009,7 +984,7 @@ export class AvakMiniPlayer {
       try {
         this.mediaEl.currentTime = targetSec;
         this.seekbarCtrl?.updateProgress?.(targetSec, this.mediaEl.duration || 0);
-        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, targetSec, this.mediaEl.duration || 0);
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, targetSec, this.mediaEl.duration || 0, this.currentSectionKey);
         if (autoPlay) this.mediaEl.play().catch(() => {});
       } catch { /* ignored */ }
       if (this.isMobile) this.mobileKbWatcher?.sync();
@@ -1076,7 +1051,7 @@ export class AvakMiniPlayer {
 
     const syncHighlightNow = () => {
       if (this.mediaEl !== media) return;
-      this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, media.currentTime || 0, media.duration || 0);
+      this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, media.currentTime || 0, media.duration || 0, this.currentSectionKey);
     };
 
     media.addEventListener("loadedmetadata", () => {
@@ -1139,7 +1114,7 @@ export class AvakMiniPlayer {
       }
       if (!this.hlLastTickAt || ts - this.hlLastTickAt >= 45) {
         this.hlLastTickAt = ts;
-        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, this.mediaEl.currentTime || 0, this.mediaEl.duration || 0);
+        this.plugin?.playbackHighlighter?.update?.(this.currentNotePath, this.mediaEl.currentTime || 0, this.mediaEl.duration || 0, this.currentSectionKey);
       }
       this.hlTickerRaf = window.requestAnimationFrame(tick);
     };
@@ -1191,6 +1166,7 @@ export class AvakMiniPlayer {
       this.barEl.remove();
       this.barEl = null;
     }
+    this.currentSectionKey = "";
     this.collapsed = false;
     syncAvakFloatingStack();
   }

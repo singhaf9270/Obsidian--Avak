@@ -1,4 +1,5 @@
 import { editorLivePreviewField } from "obsidian";
+import { MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import { preserveScrollPositions } from "../utils/scroll.js";
 import { parseTimeTokenToSeconds } from "../utils/time.js";
 
@@ -12,6 +13,18 @@ export function createAvakTimestampEditorExtension(plugin) {
     const { RangeSetBuilder } = cmState;
     const tsRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
 
+    const resolveViewFilePath = (cmViewInst) => {
+      try {
+        const leaves = plugin?.app?.workspace?.getLeavesOfType?.("markdown") || [];
+        for (const leaf of leaves) {
+          if (leaf?.view?.editor?.cm === cmViewInst) {
+            return leaf?.view?.file?.path || "";
+          }
+        }
+      } catch { /* ignored */ }
+      return plugin?.app?.workspace?.getActiveFile?.()?.path || "";
+    };
+
     class AvakTimestampWidget extends WidgetType {
       constructor(clock, sec) {
         super();
@@ -23,7 +36,7 @@ export function createAvakTimestampEditorExtension(plugin) {
         return other instanceof AvakTimestampWidget && other.clock === this.clock && other.sec === this.sec;
       }
 
-      toDOM() {
+      toDOM(view) {
         const span = document.createElement("span");
         span.className = "vt-ts-pill vt-ts-widget";
         span.setAttribute("dir", "ltr");
@@ -37,10 +50,40 @@ export function createAvakTimestampEditorExtension(plugin) {
         let touchStartPos = null;
         let lastTouchTapAt = 0;
 
+        const extractSectionContext = () => {
+          try {
+            if (!view?.state?.doc) return null;
+            const pos = view.posAtDOM(span);
+            if (!Number.isFinite(pos)) return null;
+            const doc = view.state.doc;
+            const curLineNo = doc.lineAt(Math.max(0, Math.min(doc.length, pos))).number;
+            let sectionTitle = "";
+            let sectionMediaLink = "";
+            for (let ln = curLineNo; ln >= 1; ln--) {
+              const lineText = doc.line(ln).text || "";
+              if (!sectionMediaLink) {
+                const embedMatch = lineText.match(/!?\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/);
+                if (embedMatch && MEDIA_EXTENSIONS_RE.test(embedMatch[1].trim())) {
+                  sectionMediaLink = embedMatch[1].trim();
+                }
+              }
+              const hMatch = lineText.match(/^\s*#{1,6}\s+(.+?)\s*#*\s*$/);
+              if (hMatch) {
+                sectionTitle = hMatch[1].trim();
+                break;
+              }
+            }
+            if (!sectionTitle && !sectionMediaLink) return null;
+            return { sectionTitle, sectionMediaLink };
+          } catch {
+            return null;
+          }
+        };
+
         const activatePill = () => {
           preserveScrollPositions(plugin?.app, span);
-          const notePath = plugin?.app?.workspace?.getActiveFile?.()?.path || "";
-          plugin?.playTimestampFromNote?.(this.sec, notePath);
+          const notePath = resolveViewFilePath(view) || plugin?.app?.workspace?.getActiveFile?.()?.path || "";
+          plugin?.playTimestampFromNote?.(this.sec, notePath, extractSectionContext());
         };
 
         // On mobile WebViews, stopping touchend default prevents .cm-content from taking focus
@@ -99,18 +142,6 @@ export function createAvakTimestampEditorExtension(plugin) {
         );
       }
     }
-
-    const resolveViewFilePath = (cmViewInst) => {
-      try {
-        const leaves = plugin?.app?.workspace?.getLeavesOfType?.("markdown") || [];
-        for (const leaf of leaves) {
-          if (leaf?.view?.editor?.cm === cmViewInst) {
-            return leaf?.view?.file?.path || "";
-          }
-        }
-      } catch { /* ignored */ }
-      return plugin?.app?.workspace?.getActiveFile?.()?.path || "";
-    };
 
     return ViewPlugin.fromClass(
       class {

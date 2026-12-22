@@ -4291,3 +4291,420 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
   padding: 0;
   margin: 0;
 }
+
+
+/* === Avak Fix: Global Hidden File Input, Vault Selected State & Polished MiniPlayer === */
+.vt-hidden-file-input {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.vt-file-picker {
+  cursor: default;
+}
+
+/* Active drawer toggle button in File Modal */
+.vt-picker-actions .vt-mini-btn.is-active {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
+  color: var(--interactive-accent);
+  font-weight: var(--font-semibold);
+}
+
+/* Selected state for Vault media items */
+.vt-vault-selected-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--interactive-accent);
+  font-size: 10.5px;
+  font-weight: var(--font-semibold);
+  white-space: nowrap;
+}
+
+.vt-media-item.is-selected {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 10%, var(--background-primary));
+}
+
+.vt-media-item.is-selected .vt-media-item-icon {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.vt-media-item-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.vt-media-item-check svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.6;
+}
+
+/* Subtle MiniPlayer visual polish */
+.vt-mini-player {
+  padding: 10px 14px 10px;
+  gap: 7px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--background-primary) 96%, var(--background-secondary));
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22);
+}
+
+.vt-mini-player-top {
+  gap: 6px;
+  padding-bottom: 2px;
+}
+
+.vt-mini-player-time {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.vt-mini-player-icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.vt-mini-player-sync {
+  gap: 8px;
+  padding-top: 8px;
+  justify-content: flex-start;
+}
+
+
+/* === Avak Update: File Modal Tabs, Queue Summary, Estimates, Sorting & Vault Folders === */
+.vt-file-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-secondary);
+}
+
+.vt-file-tabs button.vt-file-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: auto;
+  min-height: 30px;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.vt-file-tabs button.vt-file-tab:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.vt-file-tabs button.vt-file-tab.is-active {
+  background: var(--background-primary);
+  border-color: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.vt-file-tabs button.vt-file-tab.is-active .vt-file-tab-icon {
+  color: var(--interactive-accent);
+}
+
+.vt-file-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.vt-file-tab-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.vt-file-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vt-file-tab-badge.is-nonzero {
+  background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
+  color: var(--interactive-accent);
+  font-weight: var(--font-semibold);
+}
+
+.vt-file-tab-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.vt-file-tab-pane .vt-batch-panel {
+  margin-top: 0;
+}
+
+.vt-file-name.is-clickable {
+  cursor: pointer;
+}
+
+.vt-file-name.is-clickable:hover {
+  filter: brightness(1.06);
+}
+
+.vt-file-status-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vt-range-est-chip,
+.vt-batch-est-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 28%, var(--background-modifier-border));
+  color: var(--interactive-accent);
+  font-size: 10.5px;
+  font-weight: var(--font-medium);
+  white-space: nowrap;
+}
+
+/* Queue Tab layout */
+.vt-queue-summary-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 9px;
+  background: var(--background-primary);
+}
+
+.vt-queue-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-width: 0;
+}
+
+.vt-queue-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.vt-queue-stat-label {
+  font-size: 10px;
+  color: var(--text-faint);
+  line-height: 1.2;
+}
+
+.vt-queue-stat-val {
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.vt-queue-toolbar,
+.vt-queue-bulk-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vt-queue-sort-select {
+  flex: 1 1 130px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+}
+
+.vt-queue-sort-dir-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+
+.vt-queue-sort-dir-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.vt-queue-bulk-del {
+  margin-inline-start: auto;
+  color: var(--text-error);
+  border-color: color-mix(in srgb, var(--text-error) 38%, var(--background-modifier-border));
+}
+
+.vt-queue-bulk-del:hover {
+  background: color-mix(in srgb, var(--text-error) 12%, var(--background-primary));
+  border-color: var(--text-error);
+}
+
+.vt-batch-checkbox {
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.vt-batch-list {
+  max-height: min(44vh, 300px);
+}
+
+.vt-batch-ctrl-btn.is-del {
+  color: var(--text-muted);
+}
+
+.vt-batch-ctrl-btn.is-del:hover {
+  background: color-mix(in srgb, var(--text-error) 14%, transparent);
+  color: var(--text-error);
+}
+
+.vt-batch-ctrl-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.vt-queue-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+/* Vault Picker Folders & Filter Chips */
+.vt-vault-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vt-vault-filter-chip {
+  height: auto;
+  min-height: 23px;
+  margin: 0;
+  padding: 2px 9px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.vt-vault-filter-chip:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+
+.vt-vault-filter-chip.is-active {
+  border-color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 15%, transparent);
+  color: var(--interactive-accent);
+  font-weight: var(--font-semibold);
+}
+
+.vt-media-item.is-partial {
+  border-color: color-mix(in srgb, var(--interactive-accent) 55%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--interactive-accent) 5%, var(--background-primary));
+}
+
+.vt-media-item-icon.is-folder {
+  background: color-mix(in srgb, var(--color-orange, #d97706) 13%, var(--background-secondary));
+  color: var(--color-orange, #d97706);
+}
+
+.vt-media-item.is-selected .vt-media-item-icon.is-folder {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.vt-media-item-check.is-partial {
+  background: color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+  color: var(--interactive-accent);
+}
+
+.vt-media-custom-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: var(--font-medium);
+  white-space: nowrap;
+}

@@ -1,14 +1,200 @@
 import { MarkdownView } from "obsidian";
-import { AVAK_HIGHLIGHT_COLORS } from "../constants/app.js";
+import { AVAK_HIGHLIGHT_COLORS, MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import {
   alignTimedWordsToTokens,
   buildAlignedFromMarkdownTimestamps,
   buildReadingViewAlignedFromPills,
+  finalizeAlignedSpans,
   findActiveAlignedWord,
   tokenizeMarkdownForSync,
 } from "./alignment.js";
 import { normalizeSyncWordToken } from "./word-timings.js";
 import { safeNormalizePath } from "../utils/folder-filter.js";
+import { parseTimeTokenToSeconds } from "../utils/time.js";
+
+function normalizeHighlightSectionKey(title = "") {
+  let s = String(title || "").trim();
+  if (!s) return "";
+  const wiki = s.match(/^\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/);
+  if (wiki) s = wiki[1].trim();
+  return s.replace(/[*_`~]/g, "").trim().toLowerCase();
+}
+
+function stripMediaExtKey(key = "") {
+  return String(key || "").replace(MEDIA_EXTENSIONS_RE, "").trim();
+}
+
+function findSectionRangeInMarkdown(fullText, sectionKey) {
+  const text = String(fullText || "");
+  const key = normalizeHighlightSectionKey(sectionKey);
+  if (!text || !key) return null;
+  const baseKey = stripMediaExtKey(key);
+
+  let offset = 0;
+  const fmMatch = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (fmMatch) offset = fmMatch[0].length;
+
+  const rest = text.slice(offset);
+  const lineRe = /[^\r\n]*(?:\r?\n|$)/g;
+  let m;
+  let matchedLevel = 0;
+  let secStart = -1;
+  let secEnd = text.length;
+
+  while ((m = lineRe.exec(rest)) !== null) {
+    if (m[0].length === 0) break;
+    const absStart = offset + m.index;
+    const absEnd = absStart + m[0].length;
+    const rawLine = m[0].replace(/\r?\n$/, "");
+    const hMatch = rawLine.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const hKey = normalizeHighlightSectionKey(hMatch[2]);
+      const hBase = stripMediaExtKey(hKey);
+      if (secStart < 0) {
+        if (hKey === key || (baseKey && hBase === baseKey) || (baseKey && hKey === baseKey)) {
+          matchedLevel = level;
+          secStart = absEnd;
+        }
+      } else if (level <= matchedLevel) {
+        secEnd = absStart;
+        break;
+      }
+    }
+  }
+
+  if (secStart < 0 || secEnd <= secStart) return null;
+  return { start: secStart, end: secEnd };
+}
+
+function collectReadingViewSectionBlocks(previewEl, sectionKey) {
+  const key = normalizeHighlightSectionKey(sectionKey);
+  if (!previewEl || !key) return null;
+  const baseKey = stripMediaExtKey(key);
+  const sizer = previewEl.querySelector?.(".markdown-preview-sizer") || previewEl;
+  const headings = Array.from(sizer.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+  let targetHeading = null;
+  let targetLevel = 0;
+
+  for (const h of headings) {
+    const hKey = normalizeHighlightSectionKey(h.textContent || "");
+    const hBase = stripMediaExtKey(hKey);
+    if (hKey === key || (baseKey && hBase === baseKey) || (baseKey && hKey === baseKey)) {
+      targetHeading = h;
+      targetLevel = parseInt(h.tagName.slice(1), 10) || 6;
+      break;
+    }
+  }
+  if (!targetHeading) return null;
+
+  let block = targetHeading;
+  while (block && block.parentElement && block.parentElement !== sizer) {
+    block = block.parentElement;
+  }
+  if (!block || block.parentElement !== sizer) return null;
+
+  const blocks = [];
+  let cur = block.nextElementSibling;
+  while (cur) {
+    const hInside = cur.matches?.("h1, h2, h3, h4, h5, h6")
+      ? cur
+      : cur.querySelector?.("h1, h2, h3, h4, h5, h6");
+    if (hInside) {
+      const lv = parseInt(hInside.tagName.slice(1), 10) || 6;
+      if (lv <= targetLevel) break;
+    }
+    blocks.push(cur);
+    cur = cur.nextElementSibling;
+  }
+  return blocks.length ? blocks : null;
+}
+
+function buildReadingViewTokensAndMarkers(rootEls, includeMarkers = false) {
+  const tokens = [];
+  const markers = [];
+  const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
+  const filter = includeMarkers
+    ? (NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
+    : NodeFilter.SHOW_TEXT;
+
+  for (const root of rootEls) {
+    try {
+      const walker = document.createTreeWalker(root, filter);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (includeMarkers && node.nodeType === 1) {
+          if (node.classList?.contains("vt-ts-pill") || node.classList?.contains("vt-ts-link")) {
+            const secAttr = node.dataset?.avakSec;
+            let sec = secAttr !== undefined ? parseFloat(secAttr) : NaN;
+            if (!Number.isFinite(sec)) sec = parseTimeTokenToSeconds(node.textContent || "");
+            if (Number.isFinite(sec)) {
+              markers.push({ tokStart: tokens.length, sec: Math.max(0, sec) });
+            }
+          }
+          continue;
+        }
+        const val = node.nodeValue;
+        if (!val || !val.trim()) continue;
+        const p = node.parentElement;
+        if (!p || p.closest(".frontmatter-container, .metadata-container, .vt-ts-pill, .vt-ts-link, code, pre, script, style")) {
+          continue;
+        }
+        wordRe.lastIndex = 0;
+        let m;
+        while ((m = wordRe.exec(val)) !== null) {
+          const norm = normalizeSyncWordToken(m[0]);
+          if (norm) {
+            tokens.push({
+              norm,
+              from: m.index,
+              to: m.index + m[0].length,
+              node,
+              rawAfter: val.slice(m.index + m[0].length, m.index + m[0].length + 2),
+            });
+          }
+        }
+      }
+    } catch { /* ignored */ }
+  }
+  return { tokens, markers };
+}
+
+function buildSectionReadingViewAlignedFromPills(rootEls, mediaDurationSec = 0) {
+  const { tokens, markers } = buildReadingViewTokensAndMarkers(rootEls, true);
+  if (!markers.length || !tokens.length) return { tokens, aligned: [] };
+
+  const aligned = [];
+  let sentId = 0;
+  for (let i = 0; i < markers.length; i++) {
+    const startIdx = markers[i].tokStart;
+    const endIdx = i + 1 < markers.length ? markers[i + 1].tokStart : tokens.length;
+    if (endIdx <= startIdx) continue;
+    const count = endIdx - startIdx;
+    const s0 = markers[i].sec;
+    const nextSec = i + 1 < markers.length
+      ? markers[i + 1].sec
+      : (mediaDurationSec > s0 + 0.5 ? mediaDurationSec : s0 + Math.max(2, count * 0.36));
+    const span = Math.max(0.4, nextSec > s0 ? (nextSec - s0) : Math.max(2, count * 0.36));
+
+    let wSum = 0;
+    for (let k = startIdx; k < endIdx; k++) wSum += Math.max(2, tokens[k].norm.length);
+    wSum = wSum || 1;
+
+    let acc = 0;
+    for (let k = startIdx; k < endIdx; k++) {
+      const tok = tokens[k];
+      const f0 = acc / wSum;
+      acc += Math.max(2, tok.norm.length);
+      const f1 = acc / wSum;
+      const ws = s0 + span * f0;
+      const we = Math.max(ws + 0.08, s0 + span * f1);
+      aligned.push({ s: ws, e: we, sid: sentId, from: tok.from, to: tok.to, tokIdx: k });
+      if (/^[.?!؟!]/.test(tok.rawAfter || "") && k < endIdx - 1) sentId++;
+    }
+    sentId++;
+  }
+  return { tokens, aligned: finalizeAlignedSpans(aligned) };
+}
 
 export function applyAvakHighlightColorToDom(colorId = "accent") {
   try {
@@ -77,12 +263,14 @@ export class AvakPlaybackHighlighter {
     this.app = app;
     this.plugin = plugin;
     this.cacheNotePath = "";
+    this.cacheSectionKey = "";
     this.cacheDocLen = -1;
     this.cacheDocSample = "";
     this.cacheTimingsRef = undefined;
     this.cacheMediaDur = 0;
     this.cacheAligned = [];
     this.cacheRvEl = null;
+    this.cacheRvSectionKey = "";
     this.cacheRvTimingsRef = undefined;
     this.cacheRvDur = 0;
     this.cacheRvTokens = [];
@@ -90,8 +278,9 @@ export class AvakPlaybackHighlighter {
     this.activeCmView = null;
     this.activeRvMarks = [];
     this.lastAppliedKey = "";
-    this.pendingFetchNote = "";
+    this.pendingFetchKey = "";
     this.lastReqNote = "";
+    this.lastReqSection = "";
     this.lastReqSec = 0;
     this.lastReqDur = 0;
     this.cachedTimingsByNote = new Map();
@@ -100,18 +289,27 @@ export class AvakPlaybackHighlighter {
   invalidateNote(notePath = "") {
     const clean = safeNormalizePath(notePath || "");
     if (clean) {
-      this.cachedTimingsByNote.delete(clean);
+      const prefix = `${clean}::`;
+      for (const k of Array.from(this.cachedTimingsByNote.keys())) {
+        if (k === clean || k.startsWith(prefix)) {
+          this.cachedTimingsByNote.delete(k);
+        }
+      }
       if (this.cacheNotePath === clean) {
         this.cacheNotePath = "";
+        this.cacheSectionKey = "";
         this.cacheAligned = [];
         this.cacheRvEl = null;
+        this.cacheRvSectionKey = "";
         this.cacheRvAligned = [];
       }
     } else {
       this.cachedTimingsByNote.clear();
       this.cacheNotePath = "";
+      this.cacheSectionKey = "";
       this.cacheAligned = [];
       this.cacheRvEl = null;
+      this.cacheRvSectionKey = "";
       this.cacheRvAligned = [];
     }
   }
@@ -132,7 +330,6 @@ export class AvakPlaybackHighlighter {
     for (const p of parentsToNormalize) {
       try { p.normalize(); } catch { /* ignored */ }
     }
-    // Text nodes were merged back — force re-scan next time Reading View updates
     this.cacheRvEl = null;
   }
 
@@ -166,10 +363,12 @@ export class AvakPlaybackHighlighter {
     return null;
   }
 
-  ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec) {
+  ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec, sectionKey = "") {
+    const cleanSec = normalizeHighlightSectionKey(sectionKey);
     const roundedDur = Math.round(Number(mediaDurationSec) || 0);
     if (
       this.cacheRvEl === previewEl &&
+      this.cacheRvSectionKey === cleanSec &&
       this.cacheRvTimingsRef === tuples &&
       (tuples || this.cacheRvDur === roundedDur) &&
       this.cacheRvAligned.length
@@ -177,41 +376,32 @@ export class AvakPlaybackHighlighter {
       return { tokens: this.cacheRvTokens, aligned: this.cacheRvAligned };
     }
 
+    const sectionBlocks = cleanSec ? collectReadingViewSectionBlocks(previewEl, cleanSec) : null;
+    const roots = sectionBlocks || [previewEl];
+
     let tokens = [];
     let aligned = [];
 
     if (Array.isArray(tuples) && tuples.length) {
-      try {
-        const walker = document.createTreeWalker(previewEl, NodeFilter.SHOW_TEXT);
-        const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
-        let node;
-        while ((node = walker.nextNode())) {
-          const val = node.nodeValue;
-          if (!val || !val.trim()) continue;
-          const p = node.parentElement;
-          if (!p || p.closest(".frontmatter-container, .metadata-container, .vt-ts-pill, .vt-ts-link, code, pre, script, style")) {
-            continue;
-          }
-          wordRe.lastIndex = 0;
-          let m;
-          while ((m = wordRe.exec(val)) !== null) {
-            const norm = normalizeSyncWordToken(m[0]);
-            if (norm) {
-              tokens.push({ norm, from: m.index, to: m.index + m[0].length, node });
-            }
-          }
-        }
-      } catch { /* ignored */ }
+      const collected = buildReadingViewTokensAndMarkers(roots, false);
+      tokens = collected.tokens;
       aligned = alignTimedWordsToTokens(tuples, tokens);
     }
 
     if (!aligned.length) {
-      const fb = buildReadingViewAlignedFromPills(previewEl, mediaDurationSec);
-      tokens = fb.tokens;
-      aligned = fb.aligned;
+      if (sectionBlocks) {
+        const fb = buildSectionReadingViewAlignedFromPills(sectionBlocks, mediaDurationSec);
+        tokens = fb.tokens;
+        aligned = fb.aligned;
+      } else {
+        const fb = buildReadingViewAlignedFromPills(previewEl, mediaDurationSec);
+        tokens = fb.tokens;
+        aligned = fb.aligned;
+      }
     }
 
     this.cacheRvEl = previewEl;
+    this.cacheRvSectionKey = cleanSec;
     this.cacheRvTimingsRef = tuples;
     this.cacheRvDur = roundedDur;
     this.cacheRvTokens = tokens;
@@ -225,7 +415,6 @@ export class AvakPlaybackHighlighter {
       ? "vt-sync-hl vt-sync-hl-sentence vt-sync-hl-rv"
       : "vt-sync-hl vt-sync-hl-word vt-sync-hl-rv";
 
-    // Group contiguous spans per text node (reverse offset order so offsets stay valid during splitText)
     const perNode = new Map();
     for (let i = startTokIdx; i <= endTokIdx; i++) {
       const tok = tokens[i];
@@ -256,7 +445,7 @@ export class AvakPlaybackHighlighter {
     }
   }
 
-  update(notePath, currentSec, mediaDurationSec = 0) {
+  update(notePath, currentSec, mediaDurationSec = 0, sectionKey = "") {
     const mode = this.plugin?.settings?.playbackHighlightMode || "word";
     if (mode === "off") {
       if (this.lastAppliedKey) this.clear();
@@ -273,31 +462,38 @@ export class AvakPlaybackHighlighter {
       return;
     }
 
+    const cleanSec = normalizeHighlightSectionKey(sectionKey);
+    const cacheKey = cleanSec ? `${cleanPath}::${cleanSec}` : cleanPath;
+
     this.lastReqNote = cleanPath;
+    this.lastReqSection = cleanSec;
     this.lastReqSec = Number(currentSec) || 0;
     this.lastReqDur = Number(mediaDurationSec) || 0;
 
-    if (!this.cachedTimingsByNote.has(cleanPath)) {
-      if (this.pendingFetchNote !== cleanPath && this.plugin?.timingStore) {
-        this.pendingFetchNote = cleanPath;
-        this.plugin.timingStore.getForNote(cleanPath).then((tuples) => {
-          this.pendingFetchNote = "";
-          this.cachedTimingsByNote.set(cleanPath, tuples || null);
-          if (this.lastReqNote === cleanPath) {
-            this.update(cleanPath, this.lastReqSec, this.lastReqDur);
+    if (!this.cachedTimingsByNote.has(cacheKey)) {
+      if (this.pendingFetchKey !== cacheKey && this.plugin?.timingStore) {
+        this.pendingFetchKey = cacheKey;
+        const loader = cleanSec && typeof this.plugin.timingStore.getForNoteSection === "function"
+          ? this.plugin.timingStore.getForNoteSection(cleanPath, cleanSec)
+          : this.plugin.timingStore.getForNote(cleanPath);
+        loader.then((tuples) => {
+          this.pendingFetchKey = "";
+          this.cachedTimingsByNote.set(cacheKey, tuples || null);
+          if (this.lastReqNote === cleanPath && this.lastReqSection === cleanSec) {
+            this.update(cleanPath, this.lastReqSec, this.lastReqDur, cleanSec);
           }
         }).catch(() => {
-          this.pendingFetchNote = "";
-          this.cachedTimingsByNote.set(cleanPath, null);
-          if (this.lastReqNote === cleanPath) {
-            this.update(cleanPath, this.lastReqSec, this.lastReqDur);
+          this.pendingFetchKey = "";
+          this.cachedTimingsByNote.set(cacheKey, null);
+          if (this.lastReqNote === cleanPath && this.lastReqSection === cleanSec) {
+            this.update(cleanPath, this.lastReqSec, this.lastReqDur, cleanSec);
           }
         });
       }
       return;
     }
 
-    const tuples = this.cachedTimingsByNote.get(cleanPath) || null;
+    const tuples = this.cachedTimingsByNote.get(cacheKey) || null;
     const view = this.findMarkdownViewForNote(cleanPath);
     if (!view) {
       if (this.lastAppliedKey) this.clear();
@@ -318,11 +514,10 @@ export class AvakPlaybackHighlighter {
         || view.containerEl?.querySelector?.(".markdown-preview-view");
       if (!previewEl) return;
 
-      // Clear active marks before checking alignment if cache was invalidated
-      if (this.cacheRvEl !== previewEl && this.activeRvMarks.length) {
+      if ((this.cacheRvEl !== previewEl || this.cacheRvSectionKey !== cleanSec) && this.activeRvMarks.length) {
         this.clearReadingViewMarks();
       }
-      const { tokens, aligned } = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec);
+      const { tokens, aligned } = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec, cleanSec);
       const hit = findActiveAlignedWord(aligned, currentSec);
       if (!hit) {
         if (this.lastAppliedKey) {
@@ -333,14 +528,13 @@ export class AvakPlaybackHighlighter {
       }
       const startIdx = mode === "sentence" ? hit.sFirstTok : hit.tokIdx;
       const endIdx = mode === "sentence" ? hit.sLastTok : hit.tokIdx;
-      const key = `rv:${cleanPath}:${mode}:${startIdx}-${endIdx}`;
+      const key = `rv:${cacheKey}:${mode}:${startIdx}-${endIdx}`;
       if (key === this.lastAppliedKey) return;
 
-      // Unwrap previous marks, re-acquire clean text nodes, then wrap new span
       if (this.activeRvMarks.length) {
         this.clearReadingViewMarks();
       }
-      const fresh = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec);
+      const fresh = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec, cleanSec);
       const freshHit = findActiveAlignedWord(fresh.aligned, currentSec);
       if (!freshHit) {
         this.lastAppliedKey = "";
@@ -348,7 +542,7 @@ export class AvakPlaybackHighlighter {
       }
       const sIdx = mode === "sentence" ? freshHit.sFirstTok : freshHit.tokIdx;
       const eIdx = mode === "sentence" ? freshHit.sLastTok : freshHit.tokIdx;
-      this.lastAppliedKey = `rv:${cleanPath}:${mode}:${sIdx}-${eIdx}`;
+      this.lastAppliedKey = `rv:${cacheKey}:${mode}:${sIdx}-${eIdx}`;
       this.applyReadingViewMark(fresh.tokens, sIdx, eIdx, mode);
       return;
     }
@@ -371,19 +565,45 @@ export class AvakPlaybackHighlighter {
 
     if (
       this.cacheNotePath !== cleanPath ||
+      this.cacheSectionKey !== cleanSec ||
       this.cacheDocLen !== docLen ||
       this.cacheDocSample !== docSample ||
       this.cacheTimingsRef !== tuples ||
       (!tuples && this.cacheMediaDur !== roundedDur)
     ) {
       const fullText = cm.state.doc.toString();
-      const docTokens = tokenizeMarkdownForSync(fullText);
-      let aligned = tuples && tuples.length ? alignTimedWordsToTokens(tuples, docTokens) : [];
-      if (!aligned.length) {
-        aligned = buildAlignedFromMarkdownTimestamps(fullText, docTokens, mediaDurationSec);
+      const secRange = cleanSec ? findSectionRangeInMarkdown(fullText, cleanSec) : null;
+      let aligned = [];
+
+      if (secRange) {
+        const secText = fullText.slice(secRange.start, secRange.end);
+        const rawTokens = tokenizeMarkdownForSync(secText);
+        const shiftedTokens = rawTokens.map((t) => ({
+          norm: t.norm,
+          from: t.from + secRange.start,
+          to: t.to + secRange.start,
+        }));
+        aligned = tuples && tuples.length ? alignTimedWordsToTokens(tuples, shiftedTokens) : [];
+        if (!aligned.length) {
+          aligned = buildAlignedFromMarkdownTimestamps(secText, rawTokens, mediaDurationSec).map((it) => ({
+            ...it,
+            from: it.from + secRange.start,
+            to: it.to + secRange.start,
+            sf: it.sf + secRange.start,
+            st: it.st + secRange.start,
+          }));
+        }
+      } else {
+        const docTokens = tokenizeMarkdownForSync(fullText);
+        aligned = tuples && tuples.length ? alignTimedWordsToTokens(tuples, docTokens) : [];
+        if (!aligned.length) {
+          aligned = buildAlignedFromMarkdownTimestamps(fullText, docTokens, mediaDurationSec);
+        }
       }
+
       this.cacheAligned = aligned;
       this.cacheNotePath = cleanPath;
+      this.cacheSectionKey = cleanSec;
       this.cacheDocLen = docLen;
       this.cacheDocSample = docSample;
       this.cacheTimingsRef = tuples;
@@ -401,7 +621,7 @@ export class AvakPlaybackHighlighter {
 
     const from = mode === "sentence" ? hit.sf : hit.from;
     const to = mode === "sentence" ? hit.st : hit.to;
-    const key = `cm:${cleanPath}:${mode}:${from}:${to}`;
+    const key = `cm:${cacheKey}:${mode}:${from}:${to}`;
     if (key === this.lastAppliedKey && this.activeCmView === cm) return;
 
     if (this.activeCmView && this.activeCmView !== cm) {

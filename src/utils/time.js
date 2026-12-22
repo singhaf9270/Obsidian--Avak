@@ -54,3 +54,19 @@ export function compareSemver(a, b) {
   }
   return 0;
 }
+
+export function formatEstimateDuration(sec, fa = true) {
+  const s = Math.max(1, Math.round(Number(sec) || 0));
+  if (s < 60) return fa ? `~${s} ثانیه` : `~${s}s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const remS = s % 60;
+  if (h > 0) {
+    if (m === 0) return fa ? `~${h} ساعت` : `~${h}h`;
+    return fa ? `~${h} ساعت و ${m} دقیقه` : `~${h}h ${m}m`;
+  }
+  if (m < 10 && remS >= 10) {
+    return fa ? `~${m} دقیقه و ${remS} ثانیه` : `~${m}m ${remS}s`;
+  }
+  return fa ? `~${m} دقیقه` : `~${m}m`;
+}

@@ -1,9 +1,9 @@
-import { Modal, setIcon } from "obsidian";
+import { Menu, Modal, setIcon } from "obsidian";
 import { MEDIA_EXTENSIONS_RE } from "../../constants/app.js";
 import { getUiText } from "../../constants/i18n.js";
 import { LANGUAGE_LABELS, LANGUAGE_OPTIONS, TINYASR_ASSETS } from "../../constants/languages.js";
 import { hasAvakTimestamps, shiftAvakTimestamps, stripAvakTimestamps } from "../../core/timestamps.js";
-import { insertAtCapturedTarget } from "../../editor/target-manager.js";
+import { insertAtCapturedTarget, insertIntoPinnedTarget } from "../../editor/target-manager.js";
 import { getActiveApiProfile } from "../../engine/api-client.js";
 import { createMediaFileItem } from "../components/media-file-item.js";
 import { safeNormalizePath } from "../../utils/folder-filter.js";
@@ -17,9 +17,9 @@ import {
   writeAudioPathToNoteFrontmatter,
 } from "../../utils/media.js";
 import { avakNotice } from "../../utils/notice.js";
-import { clearFileCheckpoint, loadFileCheckpoint } from "../../utils/perf.js";
+import { clearFileCheckpoint, loadFileCheckpoint, loadLastBenchmark } from "../../utils/perf.js";
 import { attachMobileKeyboardWatcher, isMobilePlatform } from "../../utils/platform.js";
-import { formatSecondsClock, parseTimeTokenToSeconds } from "../../utils/time.js";
+import { formatEstimateDuration, formatSecondsClock, parseTimeTokenToSeconds } from "../../utils/time.js";
 
 export class AudioFileTranscriptionModal extends Modal {
   constructor(app, recognition, target, language, uiLanguage = "fa", options = {}) {
@@ -53,7 +53,30 @@ export class AudioFileTranscriptionModal extends Modal {
     this.batchOutputMode = this.plugin?.settings?.batchOutputMode || "note-and-save";
     this.batchCancelled = false;
     this.appendModeOnPick = false;
-    this.vaultAddToQueue = false;
+    this.hasOnlyRestoredFile = false;
+    this.vaultSearchQuery = "";
+    this.vaultFilter = "all";
+    this._pendingVaultPaths = new Set();
+    this._pendingVaultFolders = new Set();
+    this._vaultItemsWrap = null;
+    this._vaultCountBadge = null;
+    this._vaultSelectedBadge = null;
+    this._vaultFilterFolderBtn = null;
+    this._vaultFilterFileBtn = null;
+    this._vaultAllMedia = [];
+    this.activeTab = "main";
+    this.queueSortBy = "manual";
+    this.queueSortDir = "asc";
+    this._durationCache = new Map();
+    this._probeActiveCount = 0;
+    this._modalClosed = false;
+    this._lastProbeRenderAt = 0;
+    this._mainTabBtn = null;
+    this._queueTabBtn = null;
+    this._queueTabBadge = null;
+    this._mainTabEl = null;
+    this._queueTabEl = null;
+    this._singleEstimateEl = null;
   }
 
   onOpen() {
@@ -121,7 +144,35 @@ export class AudioFileTranscriptionModal extends Modal {
       cls: isApi ? "vt-badge vt-badge-api" : "vt-badge vt-badge-offline",
     });
 
-    const bodyScroll = contentEl.createDiv({ cls: "vt-file-body" });
+    const tabsBar = contentEl.createDiv({ cls: "vt-file-tabs vt-shrink-0", attr: { role: "tablist" } });
+
+    this._mainTabBtn = tabsBar.createEl("button", {
+      type: "button",
+      cls: "vt-file-tab is-active",
+      attr: { role: "tab", "aria-selected": "true" },
+    });
+    const mainTabIcon = this._mainTabBtn.createSpan({ cls: "vt-file-tab-icon" });
+    setIcon(mainTabIcon, "file-audio");
+    this._mainTabBtn.createSpan({ text: fa ? "فایل و تنظیمات" : "Files & Settings" });
+    this._mainTabBtn.addEventListener("click", () => this.switchModalTab("main"));
+
+    this._queueTabBtn = tabsBar.createEl("button", {
+      type: "button",
+      cls: "vt-file-tab",
+      attr: { role: "tab", "aria-selected": "false" },
+    });
+    const queueTabIcon = this._queueTabBtn.createSpan({ cls: "vt-file-tab-icon" });
+    setIcon(queueTabIcon, "list-ordered");
+    this._queueTabBtn.createSpan({ text: fa ? "صف تبدیل" : "Queue" });
+    this._queueTabBadge = this._queueTabBtn.createSpan({ text: "0", cls: "vt-file-tab-badge" });
+    this._queueTabBtn.addEventListener("click", () => this.switchModalTab("queue"));
+
+    const bodyContainer = contentEl.createDiv({ cls: "vt-file-body" });
+    this._mainTabEl = bodyContainer.createDiv({ cls: "vt-file-tab-pane" });
+    this._queueTabEl = bodyContainer.createDiv({ cls: "vt-file-tab-pane" });
+    this._queueTabEl.hide();
+
+    const bodyScroll = this._mainTabEl;
 
     const picker = bodyScroll.createDiv({ cls: "vt-file-picker vt-file-picker-compact" });
     this.fileInput = picker.createEl("input", {
@@ -134,17 +185,6 @@ export class AudioFileTranscriptionModal extends Modal {
 
     const uiText = getUiText(this.uiLanguage);
     const pickerActions = picker.createDiv({ cls: "vt-picker-actions" });
-
-    this.chooseBtn = pickerActions.createEl("button", {
-      type: "button",
-      text: fa ? "انتخاب فایل‌ها" : "Choose files",
-      cls: "mod-cta vt-picker-browse",
-      attr: { title: fa ? "می‌توانید یک یا چند فایل صوتی/ویدیویی را هم‌زمان انتخاب کنید" : "Select one or multiple audio/video files at once" },
-    });
-    this.chooseBtn.addEventListener("click", () => {
-      this.appendModeOnPick = false;
-      this.fileInput.click();
-    });
 
     this.folderInput = picker.createEl("input", {
       type: "file",
@@ -165,7 +205,7 @@ export class AudioFileTranscriptionModal extends Modal {
         return;
       }
       valid.sort((a, b) => String(a.webkitRelativePath || a.name || "").localeCompare(String(b.webkitRelativePath || b.name || "")));
-      const replace = !this.appendModeOnPick;
+      const replace = this.hasOnlyRestoredFile || !this.appendModeOnPick;
       this.appendModeOnPick = false;
       this.addFilesToQueue(valid, { replace });
       avakNotice(
@@ -174,27 +214,38 @@ export class AudioFileTranscriptionModal extends Modal {
       );
     });
 
-    this.folderBtn = pickerActions.createEl("button", {
+    this.chooseBtn = pickerActions.createEl("button", {
       type: "button",
-      text: uiText.pickFolder,
-      cls: "vt-mini-btn",
-      attr: { title: fa ? "انتخاب یک پوشه؛ فایل‌های متنی نادیده گرفته می‌شوند و فقط فایل‌های صوتی/ویدیویی وارد صف می‌شوند" : "Pick a folder; non-media notes are ignored and only audio/video files are queued" },
+      text: fa ? "افزودن فایل / پوشه ▾" : "Add files / folder ▾",
+      cls: "mod-cta vt-picker-browse",
+      attr: { title: fa ? "انتخاب یک یا چند فایل یا کل یک پوشه از سیستم" : "Pick one or more files or a whole folder from device" },
     });
-    this.folderBtn.addEventListener("click", () => {
-      this.appendModeOnPick = this.fileQueue.length > 0;
-      this.folderInput.click();
-    });
-
-    this.addMoreBtn = pickerActions.createEl("button", {
-      type: "button",
-      text: fa ? "+ افزودن به صف" : "+ Add more",
-      cls: "vt-mini-btn vt-batch-add-btn",
-      attr: { title: fa ? "افزودن فایل‌های بیشتر به صف تبدیل" : "Add more files to batch queue" },
-    });
-    this.addMoreBtn.hide();
-    this.addMoreBtn.addEventListener("click", () => {
-      this.appendModeOnPick = true;
-      this.fileInput.click();
+    this.chooseBtn.addEventListener("click", (e) => {
+      const menu = new Menu();
+      menu.addItem((item) => {
+        item
+          .setTitle(fa ? "انتخاب فایل‌ها (تکی یا چندتایی)" : "Choose file(s)")
+          .setIcon("file-audio")
+          .onClick(() => {
+            this.appendModeOnPick = !this.hasOnlyRestoredFile;
+            this.fileInput.click();
+          });
+      });
+      menu.addItem((item) => {
+        item
+          .setTitle(fa ? "انتخاب کل یک پوشه" : "Choose a folder")
+          .setIcon("folder-open")
+          .onClick(() => {
+            this.appendModeOnPick = !this.hasOnlyRestoredFile;
+            this.folderInput.click();
+          });
+      });
+      if (e && typeof e.clientX === "number" && (e.clientX > 0 || e.clientY > 0)) {
+        menu.showAtMouseEvent(e);
+      } else {
+        const r = this.chooseBtn.getBoundingClientRect();
+        menu.showAtPosition({ x: Math.round(r.left), y: Math.round(r.bottom + 4) });
+      }
     });
 
     this.vaultPickBtn = pickerActions.createEl("button", {
@@ -217,6 +268,9 @@ export class AudioFileTranscriptionModal extends Modal {
     this.fileNameEl = picker.createDiv({
       cls: "vt-file-name",
       text: fa ? "فایلی انتخاب نشده (یا اینجا رها کنید)" : "No file selected (or drop here)",
+    });
+    this.fileNameEl.addEventListener("click", () => {
+      if (this.fileQueue.length > 0) this.switchModalTab("queue");
     });
 
     this.historyDrawerEl = bodyScroll.createDiv({ cls: "vt-history-drawer" });
@@ -248,14 +302,14 @@ export class AudioFileTranscriptionModal extends Modal {
           { type: "warning" }
         );
       }
-      const shouldAppend = this.fileQueue.length > 0;
-      this.addFilesToQueue(valid, { replace: !shouldAppend });
+      const shouldReplace = this.fileQueue.length === 0 || this.hasOnlyRestoredFile;
+      this.addFilesToQueue(valid, { replace: shouldReplace });
     });
 
     this.fileInput.addEventListener("change", () => {
       const picked = Array.from(this.fileInput.files || []);
       this.fileInput.value = "";
-      const replace = !this.appendModeOnPick;
+      const replace = this.hasOnlyRestoredFile || !this.appendModeOnPick;
       this.appendModeOnPick = false;
       if (picked.length) {
         this.addFilesToQueue(picked, { replace });
@@ -266,9 +320,9 @@ export class AudioFileTranscriptionModal extends Modal {
     this.checkpointBannerEl = bodyScroll.createDiv({ cls: "vt-crash-banner" });
     this.checkpointBannerEl.hide();
 
-    // --- پنل صف تبدیل چندفایلی (Batch Queue) ---
-    this.batchPanelEl = bodyScroll.createDiv({ cls: "vt-batch-panel" });
-    this.batchPanelEl.hide();
+    // --- پنل صف تبدیل چندفایلی در تب جداگانه (Batch Queue Tab) ---
+    this.batchPanelEl = this._queueTabEl.createDiv({ cls: "vt-batch-panel" });
+    this.renderBatchQueuePanel();
 
     // --- پنل انتخاب بازه با نوار لغزان تعاملی ---
     this.rangeEl = bodyScroll.createDiv({ cls: "vt-range-panel" });
@@ -281,6 +335,8 @@ export class AudioFileTranscriptionModal extends Modal {
     });
 
     const rangeHeaderMeta = rangeHeader.createDiv({ cls: "vt-range-header-meta" });
+    this._singleEstimateEl = rangeHeaderMeta.createSpan({ cls: "vt-range-est-chip" });
+    this._singleEstimateEl.hide();
     this.rangeDurationBadge = rangeHeaderMeta.createSpan({ cls: "vt-range-badge" });
     this.rangeClearBtn = rangeHeaderMeta.createEl("button", {
       type: "button",
@@ -422,14 +478,7 @@ export class AudioFileTranscriptionModal extends Modal {
       this.refreshFrontmatterHint();
     });
 
-    this.progressContainerEl = bodyScroll.createDiv({ cls: "vt-progress-container" });
-    this.progressLabelEl = this.progressContainerEl.createDiv();
-    const bar = this.progressContainerEl.createDiv({ cls: "vt-progress-bar" });
-    this.progressFillEl = bar.createDiv({ cls: "vt-progress-fill" });
-    this.progressContainerEl.hide();
 
-    this.errorEl = bodyScroll.createDiv({ cls: "vt-error" });
-    this.errorEl.hide();
 
     const preview = bodyScroll.createDiv({ cls: "vt-live-preview" });
     this.previewSection = preview;
@@ -495,6 +544,16 @@ export class AudioFileTranscriptionModal extends Modal {
     });
     this.transcriptInput.addEventListener("input", () => this.syncPreviewActionButtons());
 
+    const statusStrip = contentEl.createDiv({ cls: "vt-file-status-strip vt-shrink-0" });
+    this.progressContainerEl = statusStrip.createDiv({ cls: "vt-progress-container" });
+    this.progressLabelEl = this.progressContainerEl.createDiv();
+    const bar = this.progressContainerEl.createDiv({ cls: "vt-progress-bar" });
+    this.progressFillEl = bar.createDiv({ cls: "vt-progress-fill" });
+    this.progressContainerEl.hide();
+
+    this.errorEl = statusStrip.createDiv({ cls: "vt-error" });
+    this.errorEl.hide();
+
     const footer = contentEl.createDiv({ cls: "vt-footer-actions vt-shrink-0" });
     this.closeBtn = footer.createEl("button", { type: "button", text: fa ? "بستن" : "Close" });
     this.closeBtn.addEventListener("click", () => {
@@ -542,6 +601,7 @@ export class AudioFileTranscriptionModal extends Modal {
     // اگر چند فایل یا یک فایل مستقیم پاس داده شده، همان‌ها را انتخاب کن
     if (Array.isArray(this.options?.preselectedFiles) && this.options.preselectedFiles.length) {
       this.addFilesToQueue(this.options.preselectedFiles, { replace: true });
+      if (this.options.preselectedFiles.length > 1) this.switchModalTab("queue");
     } else if (this.options?.preselectedFile) {
       this.setSelectedFile(this.options.preselectedFile);
     } else if (this.options?.autoOpenPicker) {
@@ -633,8 +693,10 @@ export class AudioFileTranscriptionModal extends Modal {
 
   toggleHistoryDrawer() {
     this.historyDrawerOpen = !this.historyDrawerOpen;
+    this.historyBtn?.classList.toggle("is-active", this.historyDrawerOpen);
     if (this.historyDrawerOpen) {
       this.vaultPickerOpen = false;
+      this.vaultPickBtn?.classList.remove("is-active");
       this.vaultPickerEl?.hide();
       this.renderHistoryDrawer();
       this.historyDrawerEl?.show();
@@ -730,10 +792,75 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  findVaultQueueItem(tfile) {
+    if (!tfile) return null;
+    const normPath = safeNormalizePath(tfile.path || "");
+    return this.fileQueue.find((item) => {
+      const f = item?.file;
+      if (!f) return false;
+      if (f._avakVaultPath && safeNormalizePath(f._avakVaultPath) === normPath) return true;
+      return f.name === tfile.name && (!tfile.stat?.size || !f.size || f.size === tfile.stat.size);
+    }) || null;
+  }
+
+  switchModalTab(tabId = "main") {
+    const target = tabId === "queue" ? "queue" : "main";
+    this.activeTab = target;
+    const isQueue = target === "queue";
+    this._mainTabBtn?.classList.toggle("is-active", !isQueue);
+    this._mainTabBtn?.setAttribute("aria-selected", !isQueue ? "true" : "false");
+    this._queueTabBtn?.classList.toggle("is-active", isQueue);
+    this._queueTabBtn?.setAttribute("aria-selected", isQueue ? "true" : "false");
+    if (isQueue) {
+      this._mainTabEl?.hide();
+      this._queueTabEl?.show();
+      this.renderBatchQueuePanel();
+    } else {
+      this._queueTabEl?.hide();
+      this._mainTabEl?.show();
+    }
+  }
+
+  buildVaultFolderEntries() {
+    const folderMap = new Map();
+    for (const tfile of this._vaultAllMedia) {
+      const parts = String(tfile.path || "").split("/");
+      const folderKeys = [];
+      if (parts.length <= 1) {
+        folderKeys.push("/");
+      } else {
+        for (let i = 1; i < parts.length; i++) {
+          folderKeys.push(parts.slice(0, i).join("/"));
+        }
+      }
+      for (const fk of folderKeys) {
+        if (!folderMap.has(fk)) {
+          folderMap.set(fk, {
+            path: fk,
+            name: fk === "/" ? (this.uiLanguage === "fa" ? "ریشه والت" : "Vault root") : fk,
+            files: [],
+            totalSize: 0,
+          });
+        }
+        const entry = folderMap.get(fk);
+        entry.files.push(tfile);
+        entry.totalSize += tfile.stat?.size || 0;
+      }
+    }
+    const list = Array.from(folderMap.values());
+    list.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
+    for (const entry of list) {
+      entry.files.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
+    }
+    return list;
+  }
+
   toggleVaultPicker() {
     this.vaultPickerOpen = !this.vaultPickerOpen;
+    this.vaultPickBtn?.classList.toggle("is-active", this.vaultPickerOpen);
     if (this.vaultPickerOpen) {
       this.historyDrawerOpen = false;
+      this.historyBtn?.classList.remove("is-active");
       this.historyDrawerEl?.hide();
       this.renderVaultPicker();
       this.vaultPickerEl?.show();
@@ -742,12 +869,199 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  async toggleVaultFolderSelection(folderEntry) {
+    if (!folderEntry || this.isBusy || this._pendingVaultFolders.has(folderEntry.path)) return;
+    const fa = this.uiLanguage === "fa";
+    const files = folderEntry.files || [];
+    if (!files.length) return;
+
+    const existingItems = files.map((tf) => this.findVaultQueueItem(tf)).filter(Boolean);
+    const allSelected = existingItems.length === files.length;
+
+    if (allSelected) {
+      const idsToRemove = new Set(existingItems.map((it) => it.id));
+      this.fileQueue = this.fileQueue.filter((it) => !idsToRemove.has(it.id) || it.status === "active");
+      this.hasOnlyRestoredFile = false;
+      this.afterQueueMutated();
+      avakNotice(
+        fa ? `پوشه «${folderEntry.name}» از صف حذف شد.` : `Removed folder "${folderEntry.name}" from queue.`,
+        { duration: 2000 }
+      );
+      return;
+    }
+
+    this._pendingVaultFolders.add(folderEntry.path);
+    try {
+      const toAdd = [];
+      for (const tfile of files) {
+        if (this.findVaultQueueItem(tfile)) continue;
+        const buf = await this.app.vault.readBinary(tfile);
+        const f = new File([buf], tfile.name, {
+          type: guessMediaMimeType(tfile.name),
+          lastModified: tfile.stat?.mtime || Date.now(),
+        });
+        f._avakVaultPath = tfile.path;
+        toAdd.push(f);
+      }
+      if (toAdd.length) {
+        const replace = this.hasOnlyRestoredFile;
+        this.addFilesToQueue(toAdd, { replace });
+        avakNotice(
+          fa
+            ? `${toAdd.length} فایل از پوشه «${folderEntry.name}» به صف اضافه شد.`
+            : `Added ${toAdd.length} file(s) from "${folderEntry.name}".`,
+          { type: "success", duration: 2200 }
+        );
+      }
+    } catch (_) {
+      avakNotice(fa ? "خواندن فایل‌های پوشه از والت ناموفق بود." : "Could not read folder media from Vault.", { type: "error" });
+    } finally {
+      this._pendingVaultFolders.delete(folderEntry.path);
+      this.refreshVaultPickerList();
+    }
+  }
+
+  refreshVaultPickerList() {
+    if (!this.vaultPickerOpen || !this._vaultItemsWrap) return;
+    const fa = this.uiLanguage === "fa";
+    const itemsWrap = this._vaultItemsWrap;
+    const prevScroll = itemsWrap.scrollTop;
+    const q = (this.vaultSearchQuery || "").trim().toLowerCase();
+
+    const foldersAll = this.buildVaultFolderEntries();
+    const filteredFiles = q
+      ? this._vaultAllMedia.filter((f) => f.path.toLowerCase().includes(q))
+      : this._vaultAllMedia;
+    const filteredFolders = q
+      ? foldersAll.filter((fe) =>
+          fe.name.toLowerCase().includes(q) ||
+          fe.files.some((f) => f.path.toLowerCase().includes(q))
+        )
+      : foldersAll;
+
+    if (this._vaultCountBadge) {
+      this._vaultCountBadge.setText(String(filteredFiles.length));
+    }
+    if (this._vaultSelectedBadge) {
+      const selCount = this._vaultAllMedia.filter((f) => Boolean(this.findVaultQueueItem(f))).length;
+      if (selCount > 0) {
+        this._vaultSelectedBadge.setText(fa ? `${selCount} انتخاب‌شده` : `${selCount} selected`);
+        this._vaultSelectedBadge.show();
+      } else {
+        this._vaultSelectedBadge.hide();
+      }
+    }
+
+    if (this._vaultFilterFolderBtn) {
+      this._vaultFilterFolderBtn.setText(fa ? `پوشه‌ها (${filteredFolders.length})` : `Folders (${filteredFolders.length})`);
+    }
+    if (this._vaultFilterFileBtn) {
+      this._vaultFilterFileBtn.setText(fa ? `فایل‌ها (${filteredFiles.length})` : `Files (${filteredFiles.length})`);
+    }
+
+    itemsWrap.empty();
+    const showFolders = this.vaultFilter === "all" || this.vaultFilter === "folders";
+    const showFiles = this.vaultFilter === "all" || this.vaultFilter === "files";
+
+    let renderedAny = false;
+
+    if (showFolders && filteredFolders.length) {
+      if (this.vaultFilter === "all") {
+        itemsWrap.createDiv({
+          cls: "vt-mini-picker-section-label",
+          text: fa ? "پوشه‌ها (انتخاب کل پوشه)" : "Folders (add entire folder)",
+        });
+      }
+      for (const fe of filteredFolders.slice(0, 40)) {
+        renderedAny = true;
+        const selectedCount = fe.files.filter((tf) => Boolean(this.findVaultQueueItem(tf))).length;
+        const allSelected = selectedCount > 0 && selectedCount === fe.files.length;
+        const partial = selectedCount > 0 && selectedCount < fe.files.length;
+        const badgeText = allSelected
+          ? (fa ? `${fe.files.length} فایل ✓` : `${fe.files.length} ✓`)
+          : partial
+            ? (fa ? `${selectedCount}/${fe.files.length} فایل` : `${selectedCount}/${fe.files.length}`)
+            : (fa ? `${fe.files.length} فایل` : `${fe.files.length} files`);
+        const fEl = createMediaFileItem({
+          name: fe.name,
+          path: fe.path === "/" ? "" : fe.path,
+          sizeBytes: fe.totalSize,
+          sourceLabel: fa ? "پوشه" : "Folder",
+          sourceTone: "vault",
+          iconName: allSelected ? "folder-check" : "folder",
+          customBadge: badgeText,
+          selected: allSelected,
+          partial,
+          compact: true,
+          fa,
+          onSelect: () => this.toggleVaultFolderSelection(fe),
+        });
+        itemsWrap.appendChild(fEl);
+      }
+    }
+
+    if (showFiles && filteredFiles.length) {
+      if (this.vaultFilter === "all") {
+        itemsWrap.createDiv({
+          cls: "vt-mini-picker-section-label",
+          text: fa ? "فایل‌ها" : "Files",
+        });
+      }
+      for (const tfile of filteredFiles.slice(0, 60)) {
+        renderedAny = true;
+        const existing = this.findVaultQueueItem(tfile);
+        const itemEl = createMediaFileItem({
+          name: tfile.name,
+          path: tfile.path,
+          sizeBytes: tfile.stat?.size || 0,
+          sourceLabel: fa ? "والت" : "Vault",
+          sourceTone: "vault",
+          compact: false,
+          selected: Boolean(existing),
+          fa,
+          onSelect: async () => {
+            if (this.isBusy || this._pendingVaultPaths.has(tfile.path)) return;
+            const current = this.findVaultQueueItem(tfile);
+            if (current) {
+              this.removeQueueItem(current.id);
+              return;
+            }
+            this._pendingVaultPaths.add(tfile.path);
+            try {
+              const buf = await this.app.vault.readBinary(tfile);
+              const f = new File([buf], tfile.name, {
+                type: guessMediaMimeType(tfile.name),
+                lastModified: tfile.stat?.mtime || Date.now(),
+              });
+              f._avakVaultPath = tfile.path;
+              const replace = this.hasOnlyRestoredFile;
+              this.addFilesToQueue([f], { replace });
+            } catch (_) {
+              avakNotice(fa ? "خواندن فایل از والت ناموفق بود." : "Could not read file from Vault.", { type: "error" });
+            } finally {
+              this._pendingVaultPaths.delete(tfile.path);
+            }
+          },
+        });
+        itemsWrap.appendChild(itemEl);
+      }
+    }
+
+    if (!renderedAny) {
+      itemsWrap.createDiv({
+        cls: "vt-history-empty",
+        text: fa ? "موردی با این فیلتر پیدا نشد." : "No matching folders or files found.",
+      });
+    }
+    itemsWrap.scrollTop = prevScroll;
+  }
+
   renderVaultPicker() {
     if (!this.vaultPickerEl) return;
     const fa = this.uiLanguage === "fa";
     this.vaultPickerEl.empty();
 
-    const allMedia = (this.app?.vault?.getFiles?.() || [])
+    this._vaultAllMedia = (this.app?.vault?.getFiles?.() || [])
       .filter((f) => MEDIA_EXTENSIONS_RE.test(f.name || ""))
       .sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
 
@@ -756,25 +1070,29 @@ export class AudioFileTranscriptionModal extends Modal {
     const hIcon = headTitle.createSpan({ cls: "vt-history-head-icon" });
     setIcon(hIcon, "folder-open");
     headTitle.createSpan({
-      text: fa ? "فایل‌های صوتی و ویدیویی والت" : "Audio & video files in Vault",
+      text: fa ? "پوشه‌ها و فایل‌های صوتی والت" : "Vault media folders & files",
       cls: "vt-section-label",
     });
-    const countBadge = headTitle.createSpan({ text: String(allMedia.length), cls: "vt-media-count-badge" });
+    this._vaultCountBadge = headTitle.createSpan({
+      text: String(this._vaultAllMedia.length),
+      cls: "vt-media-count-badge",
+    });
+    this._vaultSelectedBadge = headTitle.createSpan({ cls: "vt-vault-selected-badge" });
+    this._vaultSelectedBadge.hide();
 
-    if (allMedia.length) {
-      const addQueueLabel = head.createEl("label", { cls: "vt-fm-audio-check vt-batch-vault-check" });
-      const addQueueCb = addQueueLabel.createEl("input", { type: "checkbox" });
-      this.vaultAddToQueue = this.fileQueue.length >= 1;
-      addQueueCb.checked = this.vaultAddToQueue;
-      addQueueCb.addEventListener("change", () => {
-        this.vaultAddToQueue = Boolean(addQueueCb.checked);
-      });
-      addQueueLabel.createSpan({
-        text: fa ? "افزودن به صف چندفایلی" : "Add to batch queue",
-      });
-    }
+    const doneBtn = head.createEl("button", {
+      type: "button",
+      text: fa ? "بستن" : "Done",
+      cls: "vt-mini-btn",
+    });
+    doneBtn.addEventListener("click", () => {
+      this.vaultPickerOpen = false;
+      this.vaultPickBtn?.classList.remove("is-active");
+      this.vaultPickerEl?.hide();
+    });
 
-    if (!allMedia.length) {
+    if (!this._vaultAllMedia.length) {
+      this._vaultItemsWrap = null;
       this.vaultPickerEl.createDiv({
         cls: "vt-history-empty",
         text: fa ? "هیچ فایل صوتی یا ویدیویی داخل والت پیدا نشد." : "No audio or video files found in Vault.",
@@ -788,60 +1106,35 @@ export class AudioFileTranscriptionModal extends Modal {
     const searchInput = searchWrap.createEl("input", {
       type: "search",
       cls: "vt-media-search-input",
-      attr: { placeholder: fa ? "جستجو بر اساس نام یا پوشه…" : "Search by filename or folder…" },
+      attr: { placeholder: fa ? "جستجو بر اساس نام فایل یا پوشه…" : "Search filename or folder…" },
     });
+    searchInput.value = this.vaultSearchQuery || "";
 
-    const itemsWrap = this.vaultPickerEl.createDiv({ cls: "vt-media-list" });
-    const renderItems = (query = "") => {
-      itemsWrap.empty();
-      const q = query.trim().toLowerCase();
-      const filtered = q ? allMedia.filter((f) => f.path.toLowerCase().includes(q)) : allMedia;
-      countBadge.setText(String(filtered.length));
-      if (!filtered.length) {
-        itemsWrap.createDiv({
-          cls: "vt-history-empty",
-          text: fa ? "فایلی با این عبارت پیدا نشد." : "No matching media files found.",
-        });
-        return;
-      }
-      for (const tfile of filtered.slice(0, 40)) {
-        const itemEl = createMediaFileItem({
-          name: tfile.name,
-          path: tfile.path,
-          sizeBytes: tfile.stat?.size || 0,
-          sourceLabel: fa ? "والت" : "Vault",
-          sourceTone: "vault",
-          compact: false,
-          fa,
-          onSelect: async () => {
-            try {
-              const buf = await this.app.vault.readBinary(tfile);
-              const f = new File([buf], tfile.name, {
-                type: guessMediaMimeType(tfile.name),
-                lastModified: tfile.stat?.mtime || Date.now(),
-              });
-              f._avakVaultPath = tfile.path;
-              if (this.vaultAddToQueue && this.fileQueue.length >= 1) {
-                this.addFilesToQueue([f], { replace: false });
-                avakNotice(
-                  fa ? `«${tfile.name}» به صف اضافه شد (${this.fileQueue.length} فایل)` : `Added "${tfile.name}" to queue (${this.fileQueue.length} files)`,
-                  { type: "success", duration: 1800 }
-                );
-              } else {
-                this.vaultPickerOpen = false;
-                this.vaultPickerEl.hide();
-                this.setSelectedFile(f);
-              }
-            } catch (_) {
-              avakNotice(fa ? "خواندن فایل از والت ناموفق بود." : "Could not read file from Vault.", { type: "error" });
-            }
-          },
-        });
-        itemsWrap.appendChild(itemEl);
-      }
+    const filterRow = this.vaultPickerEl.createDiv({ cls: "vt-vault-filter-row" });
+    const makeFilterBtn = (id, label) => {
+      const b = filterRow.createEl("button", {
+        type: "button",
+        text: label,
+        cls: "vt-vault-filter-chip" + (this.vaultFilter === id ? " is-active" : ""),
+      });
+      b.addEventListener("click", () => {
+        this.vaultFilter = id;
+        filterRow.querySelectorAll(".vt-vault-filter-chip").forEach((el) => el.classList.remove("is-active"));
+        b.classList.add("is-active");
+        this.refreshVaultPickerList();
+      });
+      return b;
     };
-    searchInput.addEventListener("input", () => renderItems(searchInput.value));
-    renderItems("");
+    makeFilterBtn("all", fa ? "همه" : "All");
+    this._vaultFilterFolderBtn = makeFilterBtn("folders", fa ? "پوشه‌ها" : "Folders");
+    this._vaultFilterFileBtn = makeFilterBtn("files", fa ? "فایل‌ها" : "Files");
+
+    this._vaultItemsWrap = this.vaultPickerEl.createDiv({ cls: "vt-media-list" });
+    searchInput.addEventListener("input", () => {
+      this.vaultSearchQuery = searchInput.value;
+      this.refreshVaultPickerList();
+    });
+    this.refreshVaultPickerList();
   }
 
   syncPreviewActionButtons() {
@@ -1231,6 +1524,12 @@ export class AudioFileTranscriptionModal extends Modal {
         return;
       }
       this.fileDuration = Math.max(1, Math.floor(dur));
+      if (this.fileQueue.length === 1 && this.fileQueue[0]?.file === file) {
+        this.fileQueue[0].durationSec = this.fileDuration;
+        this.fileQueue[0]._durationProbed = true;
+        this._durationCache.set(this.getQueueItemCacheKey(file), this.fileDuration);
+      }
+      this.updateSummaryAndFooterUI();
       if (this.file && this.plugin?.recordFileHistory) {
         this.plugin.recordFileHistory(this.file, { duration: this.fileDuration });
         this.refreshHistoryButtonCount();
@@ -1341,6 +1640,7 @@ export class AudioFileTranscriptionModal extends Modal {
           ? "دستگیره‌ها یا بخش رنگی را بکشید، یا روی نوار کلیک کنید · ▶ فقط بازه انتخابی را پخش می‌کند."
           : "Drag handles or the highlighted bar, or click track · ▶ previews selected range.") + largeWarning
       );
+      this.updateSummaryAndFooterUI();
     } else {
       const hasRange = Boolean(this.selectedRange);
       this.rangeClearBtn.disabled = !hasRange;
@@ -1419,29 +1719,365 @@ export class AudioFileTranscriptionModal extends Modal {
     });
   }
 
+  getQueueItemCacheKey(file) {
+    if (!file) return "";
+    return `${file._avakVaultPath || file.webkitRelativePath || file.name || ""}|${file.size || 0}|${file.lastModified || 0}`;
+  }
+
+  lookupHistoryDuration(file) {
+    const list = Array.isArray(this.plugin?.settings?.fileHistory) ? this.plugin.settings.fileHistory : [];
+    const vp = file?._avakVaultPath ? safeNormalizePath(file._avakVaultPath) : "";
+    const hit = list.find((it) =>
+      (vp && it.vaultPath && safeNormalizePath(it.vaultPath) === vp) ||
+      (it.name === file?.name && (!file?.size || !it.size || it.size === file.size))
+    );
+    return hit?.duration > 0 ? Math.floor(hit.duration) : 0;
+  }
+
+  getEstimatedRtfConfig() {
+    const engineMode = this.recognition?.settings?.engineMode || "offline";
+    const processingMode = this.recognition?.settings?.processingMode || "performance";
+    const mobile = isMobilePlatform();
+    const bench = loadLastBenchmark();
+    const benchMatches =
+      bench &&
+      Number.isFinite(bench.rtf) &&
+      bench.rtf > 0.03 &&
+      bench.rtf <= 15 &&
+      (bench.engineMode === engineMode || (!bench.engineMode && engineMode === "offline"));
+
+    if (benchMatches) {
+      return { rtf: bench.rtf, overheadSec: 0, fromBenchmark: true };
+    }
+    if (engineMode === "api") {
+      return { rtf: 0.12, overheadSec: 1.5, fromBenchmark: false };
+    }
+    if (processingMode === "performance") {
+      return { rtf: mobile ? 0.85 : 0.45, overheadSec: 2, fromBenchmark: false };
+    }
+    return { rtf: mobile ? 1.15 : 0.65, overheadSec: 2, fromBenchmark: false };
+  }
+
+  estimateDurationFallbackFromSize(file) {
+    if (!file || !(file.size > 0)) return 0;
+    const mb = file.size / 1048576;
+    const name = String(file.name || "").toLowerCase();
+    if (/\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(name)) return Math.max(2, Math.round(mb * 8));
+    if (/\.(wav|aif|aiff)$/i.test(name)) return Math.max(2, Math.round(mb * 15));
+    if (/\.flac$/i.test(name)) return Math.max(2, Math.round(mb * 12));
+    return Math.max(2, Math.round(mb * 60));
+  }
+
+  getItemDurationInfo(item) {
+    if (!item) return { durationSec: 0, isApproxDur: false };
+    if (item.durationSec > 0) return { durationSec: item.durationSec, isApproxDur: false };
+    const cached = this._durationCache.get(this.getQueueItemCacheKey(item.file));
+    if (cached > 0) {
+      item.durationSec = cached;
+      return { durationSec: cached, isApproxDur: false };
+    }
+    const approx = this.estimateDurationFallbackFromSize(item.file);
+    return { durationSec: approx, isApproxDur: true };
+  }
+
+  getItemEstimateInfo(item, useRangeIfSingle = false) {
+    const cfg = this.getEstimatedRtfConfig();
+    let { durationSec, isApproxDur } = this.getItemDurationInfo(item);
+    if (useRangeIfSingle && this.fileQueue.length === 1 && this.selectedRange) {
+      const start = Math.max(0, Number(this.selectedRange.start) || 0);
+      const end = Number.isFinite(this.selectedRange.end) && this.selectedRange.end !== Infinity
+        ? Number(this.selectedRange.end)
+        : (this.fileDuration || durationSec);
+      if (end > start) {
+        durationSec = Math.max(1, Math.round(end - start));
+        isApproxDur = false;
+      }
+    }
+    const estSec = durationSec > 0
+      ? Math.max(1, Math.round(durationSec * cfg.rtf + cfg.overheadSec))
+      : 0;
+    return { durSec: durationSec, estSec, isApproxDur, fromBenchmark: cfg.fromBenchmark, rtf: cfg.rtf };
+  }
+
+  getQueueTotals() {
+    const cfg = this.getEstimatedRtfConfig();
+    let totalDurSec = 0;
+    let totalEstSec = 0;
+    let remainingEstSec = 0;
+    let pendingCount = 0;
+    let probingCount = 0;
+    let hasApprox = false;
+
+    for (let i = 0; i < this.fileQueue.length; i++) {
+      const it = this.fileQueue[i];
+      if (!it.durationSec && !it._durationProbed) probingCount++;
+      const info = this.getItemEstimateInfo(it, i === 0 && this.fileQueue.length === 1);
+      totalDurSec += info.durSec;
+      totalEstSec += info.estSec;
+      if (info.isApproxDur) hasApprox = true;
+      if (it.status === "pending" || it.status === "active") {
+        pendingCount++;
+        remainingEstSec += info.estSec;
+      }
+    }
+
+    return {
+      count: this.fileQueue.length,
+      totalDurSec,
+      totalEstSec,
+      pendingCount,
+      remainingEstSec,
+      probingCount,
+      hasApprox,
+      fromBenchmark: cfg.fromBenchmark,
+      rtf: cfg.rtf,
+    };
+  }
+
+  probeSingleFileDuration(file) {
+    return new Promise((resolve) => {
+      if (!file || this._modalClosed) return resolve(0);
+      let url = "";
+      let el = null;
+      let done = false;
+      const finish = (sec) => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        if (el) {
+          try {
+            el.removeAttribute("src");
+            el.load();
+          } catch { /* ignored */ }
+        }
+        if (url) {
+          try { URL.revokeObjectURL(url); } catch { /* ignored */ }
+        }
+        resolve(sec > 0 ? Math.max(1, Math.floor(sec)) : 0);
+      };
+      const timer = window.setTimeout(() => finish(0), 3500);
+      try {
+        url = URL.createObjectURL(file);
+        const isVideo = file.type?.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(file.name || "");
+        el = document.createElement(isVideo ? "video" : "audio");
+        el.preload = "metadata";
+        el.addEventListener("loadedmetadata", () => finish(Number.isFinite(el.duration) ? el.duration : 0));
+        el.addEventListener("error", () => finish(0));
+        el.src = url;
+      } catch {
+        finish(0);
+      }
+    });
+  }
+
+  scheduleDurationProbing() {
+    if (this._modalClosed || this.fileQueue.length <= 1) return;
+    const maxConcurrent = 3;
+    const pump = () => {
+      if (this._modalClosed) return;
+      while (this._probeActiveCount < maxConcurrent) {
+        const nextItem = this.fileQueue.find((it) => !it.durationSec && !it._durationProbed && !it._probing);
+        if (!nextItem) break;
+        const key = this.getQueueItemCacheKey(nextItem.file);
+        if (this._durationCache.has(key)) {
+          nextItem.durationSec = this._durationCache.get(key);
+          nextItem._durationProbed = true;
+          continue;
+        }
+        nextItem._probing = true;
+        this._probeActiveCount++;
+        this.probeSingleFileDuration(nextItem.file).then((dur) => {
+          this._probeActiveCount--;
+          nextItem._probing = false;
+          nextItem._durationProbed = true;
+          if (dur > 0) {
+            nextItem.durationSec = dur;
+            this._durationCache.set(key, dur);
+          }
+          if (this._modalClosed) return;
+          const now = Date.now();
+          const anyLeft = this.fileQueue.some((it) => !it.durationSec && !it._durationProbed);
+          if (!anyLeft && this.queueSortBy === "duration" && !this.isBusy) {
+            this.sortQueueItems(false);
+          }
+          if (!anyLeft || now - this._lastProbeRenderAt > 250) {
+            this._lastProbeRenderAt = now;
+            this.updateSummaryAndFooterUI();
+            if (this.activeTab === "queue") this.renderBatchQueuePanel();
+          }
+          pump();
+        });
+      }
+    };
+    pump();
+  }
+
+  getFileSortPath(file) {
+    return String(file?._avakVaultPath || file?.webkitRelativePath || file?.name || "");
+  }
+
+  sortQueueItems(rerender = true) {
+    if (this.queueSortBy === "manual" || this.fileQueue.length < 2) {
+      if (rerender) this.renderBatchQueuePanel();
+      return;
+    }
+    const dir = this.queueSortDir === "desc" ? -1 : 1;
+    const by = this.queueSortBy;
+
+    this.fileQueue.sort((a, b) => {
+      if (by === "duration") {
+        const da = a.durationSec || 0;
+        const db = b.durationSec || 0;
+        if (da <= 0 && db <= 0) return 0;
+        if (da <= 0) return 1;
+        if (db <= 0) return -1;
+        return (da - db) * dir;
+      }
+      if (by === "size") {
+        return ((a.file?.size || 0) - (b.file?.size || 0)) * dir;
+      }
+      if (by === "date") {
+        return ((a.file?.lastModified || 0) - (b.file?.lastModified || 0)) * dir;
+      }
+      if (by === "path") {
+        return this.getFileSortPath(a.file).localeCompare(this.getFileSortPath(b.file), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }) * dir;
+      }
+      return String(a.file?.name || "").localeCompare(String(b.file?.name || ""), undefined, {
+        numeric: true,
+        sensitivity: "base",
+      }) * dir;
+    });
+
+    this.file = this.fileQueue[0]?.file || null;
+    if (rerender) {
+      this.updateSummaryAndFooterUI();
+      this.renderBatchQueuePanel();
+    }
+  }
+
+  updateSummaryAndFooterUI() {
+    const fa = this.uiLanguage === "fa";
+    const totals = this.getQueueTotals();
+
+    if (this._queueTabBadge) {
+      this._queueTabBadge.setText(String(totals.count));
+      this._queueTabBadge.classList.toggle("is-nonzero", totals.count > 0);
+    }
+
+    if (totals.count === 0) {
+      this.fileNameEl?.setText(fa ? "فایلی انتخاب نشده (یا اینجا رها کنید)" : "No file selected (or drop here)");
+      this.fileNameEl?.classList.remove("is-selected", "is-clickable");
+      this._singleEstimateEl?.hide();
+      if (this.transcribeBtn) {
+        this.transcribeBtn.disabled = true;
+        this.transcribeBtn.setText(fa ? "تبدیل به متن" : "Transcribe");
+      }
+      return;
+    }
+
+    this.fileNameEl?.classList.add("is-selected", "is-clickable");
+    const estText = totals.totalEstSec > 0 ? formatEstimateDuration(totals.totalEstSec, fa) : "";
+
+    if (totals.count === 1) {
+      const f = this.fileQueue[0].file;
+      const sizeMb = (f.size / 1048576).toFixed(1);
+      const restoredTag = this.hasOnlyRestoredFile ? (fa ? " · قبلی" : " · prev") : "";
+      const estTag = estText ? (fa ? ` · تخمین ${estText}` : ` · est ${estText}`) : "";
+      this.fileNameEl?.setText(`${f.name} · ${sizeMb} MB${restoredTag}${estTag}`);
+      if (this._singleEstimateEl) {
+        if (estText) {
+          this._singleEstimateEl.setText(fa ? `تخمین: ${estText}` : `Est: ${estText}`);
+          this._singleEstimateEl.title = totals.fromBenchmark
+            ? (fa ? `بر اساس سرعت قبلی (${totals.rtf}x)` : `Based on last benchmark (${totals.rtf}x)`)
+            : (fa ? "بر اساس میانگین تخمینی" : "Based on average speed estimate");
+          this._singleEstimateEl.show();
+        } else {
+          this._singleEstimateEl.hide();
+        }
+      }
+      if (this.transcribeBtn) {
+        this.transcribeBtn.disabled = this.isBusy;
+        this.transcribeBtn.setText(
+          estText
+            ? (fa ? `تبدیل به متن (${estText})` : `Transcribe (${estText})`)
+            : (fa ? "تبدیل به متن" : "Transcribe")
+        );
+      }
+      return;
+    }
+
+    this._singleEstimateEl?.hide();
+    const totalMb = (this.fileQueue.reduce((sum, it) => sum + (it.file?.size || 0), 0) / 1048576).toFixed(1);
+    const durTag = totals.totalDurSec > 0 ? ` · ${totals.hasApprox ? "~" : ""}${formatSecondsClock(totals.totalDurSec)}` : "";
+    const estTag = estText ? (fa ? ` · تخمین ${estText}` : ` · est ${estText}`) : "";
+    this.fileNameEl?.setText(
+      fa
+        ? `${totals.count} فایل${durTag}${estTag} (${totalMb} MB) · دیدن صف`
+        : `${totals.count} files${durTag}${estTag} (${totalMb} MB) · View queue`
+    );
+    if (this.transcribeBtn) {
+      this.transcribeBtn.disabled = this.isBusy;
+      this.transcribeBtn.setText(
+        estText
+          ? (fa ? `تبدیل ${totals.count} فایل (${estText})` : `Transcribe ${totals.count} files (${estText})`)
+          : (fa ? `تبدیل ${totals.count} فایل به متن` : `Transcribe ${totals.count} files`)
+      );
+    }
+  }
+
+  afterQueueMutated() {
+    if (!this.fileQueue.length) {
+      this.clearFileQueue();
+      return;
+    }
+    this.file = this.fileQueue[0].file;
+    if (this.fileQueue.length === 1) {
+      this.refreshFrontmatterHint();
+      this.rangeEl?.show();
+      this.loadAudioMetadata(this.file);
+    } else {
+      this.cleanupPreviewAudio();
+      this.selectedRange = null;
+      this.pendingRestoredRange = null;
+      this.rangeEl?.hide();
+      if (this.fmAudioPathHint) {
+        this.fmAudioPathHint.setText(
+          this.uiLanguage === "fa"
+            ? "برای هر فایل به‌صورت جداگانه اعمال می‌شود"
+            : "Applied per file automatically"
+        );
+      }
+      if (this.copyVaultCheckbox) this.copyVaultCheckbox.disabled = false;
+    }
+    this.updateSummaryAndFooterUI();
+    this.renderBatchQueuePanel();
+    this.refreshVaultPickerList();
+    this.scheduleDurationProbing();
+  }
+
   clearFileQueue() {
     this.cleanupPreviewAudio();
     this.fileQueue = [];
     this.file = null;
     this.selectedRange = null;
     this.pendingRestoredRange = null;
-    const fa = this.uiLanguage === "fa";
-    this.fileNameEl.setText(fa ? "فایلی انتخاب نشده (یا اینجا رها کنید)" : "No file selected (or drop here)");
-    this.fileNameEl.classList.remove("is-selected");
-    this.transcribeBtn.disabled = true;
-    this.transcribeBtn.setText(fa ? "تبدیل به متن" : "Transcribe");
-    this.addMoreBtn?.hide();
-    this.batchPanelEl?.hide();
+    this.hasOnlyRestoredFile = false;
     this.rangeEl?.hide();
     this.refreshFrontmatterHint();
+    this.updateSummaryAndFooterUI();
+    this.renderBatchQueuePanel();
+    this.refreshVaultPickerList();
   }
 
   addFilesToQueue(files, opts = {}) {
-    const fa = this.uiLanguage === "fa";
     const incoming = Array.from(files || []).filter(Boolean);
     if (opts.replace) {
       this.fileQueue = [];
     }
+    this.hasOnlyRestoredFile = Boolean(opts.restored && opts.replace);
 
     let added = 0;
     for (const f of incoming) {
@@ -1453,6 +2089,9 @@ export class AudioFileTranscriptionModal extends Modal {
           item.file.lastModified === f.lastModified
       );
       if (exists) continue;
+      const cacheKey = this.getQueueItemCacheKey(f);
+      const cachedDur = this._durationCache.get(cacheKey) || this.lookupHistoryDuration(f) || 0;
+      if (cachedDur > 0) this._durationCache.set(cacheKey, cachedDur);
       this.fileQueue.push({
         id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         file: f,
@@ -1460,6 +2099,11 @@ export class AudioFileTranscriptionModal extends Modal {
         error: "",
         savedNotePath: "",
         transcript: "",
+        wordTimings: null,
+        durationSec: cachedDur,
+        _durationProbed: cachedDur > 0,
+        _probing: false,
+        selectedForBulk: false,
       });
       added++;
       const pathInfo = resolveAudioPathInfo(this.app, f);
@@ -1478,27 +2122,20 @@ export class AudioFileTranscriptionModal extends Modal {
       return;
     }
 
-    this.addMoreBtn?.show();
+    if (this.queueSortBy !== "manual" && !this.isBusy) {
+      this.sortQueueItems(false);
+    }
 
     if (this.fileQueue.length === 1) {
       const file = this.fileQueue[0].file;
       this.file = file;
       this.selectedRange = opts.savedRange ? { ...opts.savedRange } : null;
       this.pendingRestoredRange = opts.savedRange ? { ...opts.savedRange } : null;
-      const sizeMb = (file.size / 1048576).toFixed(1);
-      const restoredTag = opts.restored ? (fa ? " · فایل قبلی" : " · previous") : "";
-      this.fileNameEl.setText(`${file.name} · ${sizeMb} MB${restoredTag}`);
-      this.fileNameEl.classList.add("is-selected");
-      this.transcribeBtn.disabled = this.isBusy;
-      this.transcribeBtn.setText(fa ? "تبدیل به متن" : "Transcribe");
-
       if (this.plugin?.rememberAudioSession) {
         this.plugin.rememberAudioSession(file, this.selectedRange, this.includeTimestamps, this.addAudioToFrontmatter, this.copyFileToVault);
       }
       this.refreshFrontmatterHint();
-      this.renderBatchQueuePanel();
-      this.batchPanelEl?.show();
-      this.rangeEl.show();
+      this.rangeEl?.show();
       this.rangeStartInput.value = this.selectedRange ? formatSecondsClock(this.selectedRange.start) : "";
       this.rangeEndInput.value = (this.selectedRange && Number.isFinite(this.selectedRange.end) && this.selectedRange.end !== Infinity)
         ? formatSecondsClock(this.selectedRange.end)
@@ -1512,41 +2149,20 @@ export class AudioFileTranscriptionModal extends Modal {
       }
 
       this.loadAudioMetadata(file);
+      this.updateSummaryAndFooterUI();
+      this.renderBatchQueuePanel();
+      this.refreshVaultPickerList();
       return;
     }
 
-    // حالت صف چندفایلی (۲ فایل یا بیشتر)
-    this.cleanupPreviewAudio();
-    this.file = this.fileQueue[0].file;
-    this.selectedRange = null;
-    this.pendingRestoredRange = null;
-    this.rangeEl?.hide();
-
-    const totalBytes = this.fileQueue.reduce((sum, item) => sum + (item.file?.size || 0), 0);
-    const totalMb = (totalBytes / 1048576).toFixed(1);
-    const count = this.fileQueue.length;
-    this.fileNameEl.setText(
-      fa
-        ? `${count} فایل در صف تبدیل · حجم کل ${totalMb} MB`
-        : `${count} files queued · Total ${totalMb} MB`
-    );
-    this.fileNameEl.classList.add("is-selected");
-    this.transcribeBtn.disabled = this.isBusy;
-    this.transcribeBtn.setText(fa ? `تبدیل ${count} فایل به متن` : `Transcribe ${count} files`);
-    if (this.fmAudioPathHint) {
-      this.fmAudioPathHint.setText(
-        fa ? "برای هر فایل به‌صورت جداگانه اعمال می‌شود" : "Applied per file automatically"
-      );
-    }
-    if (this.copyVaultCheckbox) this.copyVaultCheckbox.disabled = false;
-    this.renderBatchQueuePanel();
-    this.batchPanelEl?.show();
+    this.afterQueueMutated();
   }
 
   moveQueueItem(index, delta) {
     if (this.isBusy) return;
     const nextIdx = index + delta;
     if (nextIdx < 0 || nextIdx >= this.fileQueue.length) return;
+    this.queueSortBy = "manual";
     const [moved] = this.fileQueue.splice(index, 1);
     this.fileQueue.splice(nextIdx, 0, moved);
     this.file = this.fileQueue[0]?.file || null;
@@ -1554,54 +2170,77 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   removeQueueItem(id) {
-    if (this.isBusy) return;
+    const targetItem = this.fileQueue.find((it) => it.id === id);
+    if (!targetItem) return;
+    if (targetItem.status === "active") return;
+    this.hasOnlyRestoredFile = false;
     this.fileQueue = this.fileQueue.filter((item) => item.id !== id);
-    if (this.fileQueue.length === 0) {
-      this.clearFileQueue();
-    } else if (this.fileQueue.length === 1) {
-      this.addFilesToQueue([this.fileQueue[0].file], { replace: true });
-    } else {
-      const fa = this.uiLanguage === "fa";
-      const count = this.fileQueue.length;
-      const totalMb = (this.fileQueue.reduce((s, it) => s + (it.file?.size || 0), 0) / 1048576).toFixed(1);
-      this.file = this.fileQueue[0].file;
-      this.fileNameEl.setText(
-        fa ? `${count} فایل در صف تبدیل · حجم کل ${totalMb} MB` : `${count} files queued · Total ${totalMb} MB`
-      );
-      this.transcribeBtn.setText(fa ? `تبدیل ${count} فایل به متن` : `Transcribe ${count} files`);
-      this.renderBatchQueuePanel();
-    }
+    this.afterQueueMutated();
+  }
+
+  removeSelectedQueueItems() {
+    const before = this.fileQueue.length;
+    this.fileQueue = this.fileQueue.filter((item) => !(item.selectedForBulk && item.status !== "active"));
+    if (this.fileQueue.length === before) return;
+    this.hasOnlyRestoredFile = false;
+    this.afterQueueMutated();
   }
 
   renderBatchQueuePanel() {
     if (!this.batchPanelEl) return;
     const fa = this.uiLanguage === "fa";
+    const prevListScroll = this.batchPanelEl.querySelector?.(".vt-batch-list")?.scrollTop || 0;
     this.batchPanelEl.empty();
+
     if (this.fileQueue.length < 1) {
-      this.batchPanelEl.hide();
+      const emptyBox = this.batchPanelEl.createDiv({ cls: "vt-queue-empty" });
+      emptyBox.createDiv({
+        text: fa ? "هنوز فایلی در صف تبدیل قرار ندارد." : "No files in the transcription queue yet.",
+      });
+      const goBtn = emptyBox.createEl("button", {
+        type: "button",
+        text: fa ? "انتخاب فایل یا پوشه" : "Pick files or folder",
+        cls: "mod-cta vt-mini-btn",
+      });
+      goBtn.addEventListener("click", () => this.switchModalTab("main"));
       return;
     }
 
-    const head = this.batchPanelEl.createDiv({ cls: "vt-history-head vt-batch-head" });
-    const headTitle = head.createDiv({ cls: "vt-history-head-title" });
-    const iconSpan = headTitle.createSpan({ cls: "vt-history-head-icon" });
-    setIcon(iconSpan, "list-ordered");
-    headTitle.createSpan({
-      text: fa ? "صف تبدیل چندفایلی" : "Batch transcription queue",
-      cls: "vt-section-label",
-    });
-    headTitle.createSpan({ text: String(this.fileQueue.length), cls: "vt-media-count-badge" });
+    const totals = this.getQueueTotals();
 
-    const headBtns = head.createDiv({ cls: "vt-batch-head-actions" });
-    const clearQueueBtn = headBtns.createEl("button", {
+    const summaryCard = this.batchPanelEl.createDiv({ cls: "vt-queue-summary-card" });
+    const statsWrap = summaryCard.createDiv({ cls: "vt-queue-stats" });
+
+    const addStat = (label, val, title = "") => {
+      const s = statsWrap.createDiv({ cls: "vt-queue-stat", attr: title ? { title } : {} });
+      s.createSpan({ text: label, cls: "vt-queue-stat-label" });
+      s.createSpan({ text: val, cls: "vt-queue-stat-val", attr: { dir: "auto" } });
+    };
+
+    addStat(fa ? "تعداد" : "Files", fa ? `${totals.count} فایل` : `${totals.count}`);
+    addStat(
+      fa ? "مدت کل" : "Duration",
+      totals.totalDurSec > 0 ? `${totals.hasApprox ? "~" : ""}${formatSecondsClock(totals.totalDurSec)}` : "—"
+    );
+    const estLabel = this.isBusy ? (fa ? "تخمین باقی‌مانده" : "Remaining") : (fa ? "تخمین کل" : "Est. time");
+    const estValSec = this.isBusy ? totals.remainingEstSec : totals.totalEstSec;
+    const estTitle = totals.fromBenchmark
+      ? (fa ? `محاسبه‌شده با سرعت قبلی (${totals.rtf}x)` : `Based on last benchmark (${totals.rtf}x)`)
+      : (fa ? "تخمین اولیه بر اساس سرعت میانگین" : "Initial estimate based on average speed");
+    addStat(
+      estLabel,
+      estValSec > 0 ? formatEstimateDuration(estValSec, fa) : (totals.probingCount > 0 ? (fa ? "در حال خواندن…" : "Reading…") : "—"),
+      estTitle
+    );
+
+    const clearQueueBtn = summaryCard.createEl("button", {
       type: "button",
-      text: fa ? "پاک کردن صف" : "Clear queue",
+      text: fa ? "پاک کردن صف" : "Clear",
       cls: "vt-mini-btn",
     });
     clearQueueBtn.disabled = this.isBusy;
     clearQueueBtn.addEventListener("click", () => this.clearFileQueue());
 
-    // انتخاب نحوه ذخیره خروجی چندفایلی
     const outRow = this.batchPanelEl.createDiv({ cls: "vt-batch-output-row" });
     outRow.createSpan({
       text: fa ? "خروجی فایل‌ها:" : "Output mode:",
@@ -1611,8 +2250,8 @@ export class AudioFileTranscriptionModal extends Modal {
     const optCombined = outSelect.createEl("option", {
       value: "note-and-save",
       text: fa
-        ? "درج پشت‌سرهم در یادداشت فعلی (با عنوان هر فایل) + ذخیره مجزا"
-        : "Insert sequentially into active note (with headings) + auto-save",
+        ? "درج پشت‌سرهم در انتهای یادداشت فعلی (با عنوان هر فایل) + ذخیره مجزا"
+        : "Append sequentially to end of active note (with headings) + auto-save",
     });
     const optSeparate = outSelect.createEl("option", {
       value: "separate-only",
@@ -1631,6 +2270,72 @@ export class AudioFileTranscriptionModal extends Modal {
       }
     });
 
+    if (this.fileQueue.length > 1) {
+      const sortBar = this.batchPanelEl.createDiv({ cls: "vt-queue-toolbar" });
+      sortBar.createSpan({ text: fa ? "ترتیب:" : "Sort:", cls: "vt-batch-output-label" });
+
+      const sortSelect = sortBar.createEl("select", { cls: "vt-queue-sort-select" });
+      const sortOpts = [
+        ["manual", fa ? "دستی (ترتیب افزوده)" : "Manual"],
+        ["duration", fa ? "مدت زمان" : "Duration"],
+        ["name", fa ? "نام فایل" : "Name"],
+        ["size", fa ? "حجم فایل" : "Size"],
+        ["date", fa ? "تاریخ فایل" : "Date modified"],
+        ["path", fa ? "مسیر پوشه" : "Folder path"],
+      ];
+      for (const [val, lbl] of sortOpts) {
+        const o = sortSelect.createEl("option", { value: val, text: lbl });
+        if (val === this.queueSortBy) o.selected = true;
+      }
+      sortSelect.disabled = this.isBusy;
+      sortSelect.addEventListener("change", () => {
+        this.queueSortBy = sortSelect.value || "manual";
+        this.sortQueueItems(true);
+      });
+
+      const dirBtn = sortBar.createEl("button", {
+        type: "button",
+        cls: "vt-mini-btn vt-queue-sort-dir-btn",
+        attr: {
+          title: this.queueSortDir === "asc"
+            ? (fa ? "صعودی (کلیک برای نزولی)" : "Ascending (click for descending)")
+            : (fa ? "نزولی (کلیک برای صعودی)" : "Descending (click for ascending)"),
+        },
+      });
+      setIcon(dirBtn, this.queueSortDir === "asc" ? "arrow-up-narrow-wide" : "arrow-down-wide-narrow");
+      dirBtn.disabled = this.isBusy || this.queueSortBy === "manual";
+      dirBtn.addEventListener("click", () => {
+        this.queueSortDir = this.queueSortDir === "asc" ? "desc" : "asc";
+        this.sortQueueItems(true);
+      });
+
+      const selectable = this.fileQueue.filter((it) => it.status !== "active");
+      const selectedCount = selectable.filter((it) => it.selectedForBulk).length;
+      const bulkBar = this.batchPanelEl.createDiv({ cls: "vt-queue-bulk-bar" });
+
+      const toggleAllBtn = bulkBar.createEl("button", {
+        type: "button",
+        text: selectedCount === selectable.length && selectable.length > 0
+          ? (fa ? "لغو انتخاب همه" : "Unselect all")
+          : (fa ? "انتخاب همه" : "Select all"),
+        cls: "vt-mini-btn",
+      });
+      toggleAllBtn.addEventListener("click", () => {
+        const nextVal = !(selectedCount === selectable.length && selectable.length > 0);
+        for (const it of selectable) it.selectedForBulk = nextVal;
+        this.renderBatchQueuePanel();
+      });
+
+      if (selectedCount > 0) {
+        const bulkDelBtn = bulkBar.createEl("button", {
+          type: "button",
+          text: fa ? `حذف انتخاب‌شده‌ها (${selectedCount})` : `Remove selected (${selectedCount})`,
+          cls: "vt-mini-btn vt-queue-bulk-del",
+        });
+        bulkDelBtn.addEventListener("click", () => this.removeSelectedQueueItems());
+      }
+    }
+
     const listEl = this.batchPanelEl.createDiv({ cls: "vt-media-list is-compact vt-batch-list" });
     const statusLabels = {
       pending: fa ? "در انتظار" : "Pending",
@@ -1643,7 +2348,23 @@ export class AudioFileTranscriptionModal extends Modal {
     this.fileQueue.forEach((item, idx) => {
       const f = item.file;
       const isVideo = Boolean(f?.type?.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(f?.name || ""));
+      const isActive = item.status === "active";
+      const estInfo = this.getItemEstimateInfo(item, this.fileQueue.length === 1);
       const row = listEl.createDiv({ cls: `vt-batch-item is-${item.status}` });
+
+      if (this.fileQueue.length > 1) {
+        const cb = row.createEl("input", {
+          type: "checkbox",
+          cls: "vt-batch-checkbox",
+          attr: { "aria-label": fa ? `انتخاب ${f?.name || ""}` : `Select ${f?.name || ""}` },
+        });
+        cb.checked = Boolean(item.selectedForBulk);
+        cb.disabled = isActive;
+        cb.addEventListener("change", () => {
+          item.selectedForBulk = Boolean(cb.checked);
+          this.renderBatchQueuePanel();
+        });
+      }
 
       row.createSpan({ text: String(idx + 1), cls: "vt-batch-index", attr: { dir: "ltr" } });
 
@@ -1657,6 +2378,20 @@ export class AudioFileTranscriptionModal extends Modal {
         attr: { dir: "auto", title: f?.name || "" },
       });
       const meta = info.createDiv({ cls: "vt-batch-item-meta" });
+      if (estInfo.durSec > 0) {
+        meta.createSpan({
+          text: `${estInfo.isApproxDur ? "~" : ""}${formatSecondsClock(estInfo.durSec)}`,
+          cls: "vt-media-meta-chip",
+          attr: { dir: "ltr", title: fa ? "مدت فایل" : "Media duration" },
+        });
+      }
+      if (estInfo.estSec > 0) {
+        meta.createSpan({
+          text: fa ? `⏱ ${formatEstimateDuration(estInfo.estSec, true)}` : `⏱ ${formatEstimateDuration(estInfo.estSec, false)}`,
+          cls: "vt-batch-est-chip",
+          attr: { dir: "auto", title: fa ? "زمان تقریبی تبدیل" : "Estimated transcription time" },
+        });
+      }
       if (f?.size > 0) {
         meta.createSpan({
           text: `${(f.size / 1048576).toFixed(1)} MB`,
@@ -1672,42 +2407,52 @@ export class AudioFileTranscriptionModal extends Modal {
         meta.createSpan({ text: item.error.slice(0, 60), cls: "vt-batch-err-hint" });
       }
 
-      if (!this.isBusy) {
-        const ctrls = row.createDiv({ cls: "vt-batch-item-ctrls" });
-        if (idx > 0) {
-          const upBtn = ctrls.createEl("button", {
-            type: "button",
-            cls: "vt-batch-ctrl-btn",
-            attr: { title: fa ? "بالا بردن" : "Move up", "aria-label": fa ? "بالا بردن" : "Move up" },
-          });
-          setIcon(upBtn, "chevron-up");
-          upBtn.addEventListener("click", () => this.moveQueueItem(idx, -1));
-        }
-        if (idx < this.fileQueue.length - 1) {
-          const downBtn = ctrls.createEl("button", {
-            type: "button",
-            cls: "vt-batch-ctrl-btn",
-            attr: { title: fa ? "پایین آوردن" : "Move down", "aria-label": fa ? "پایین آوردن" : "Move down" },
-          });
-          setIcon(downBtn, "chevron-down");
-          downBtn.addEventListener("click", () => this.moveQueueItem(idx, 1));
-        }
+      const ctrls = row.createDiv({ cls: "vt-batch-item-ctrls" });
+      if (!this.isBusy && idx > 0) {
+        const upBtn = ctrls.createEl("button", {
+          type: "button",
+          cls: "vt-batch-ctrl-btn",
+          attr: { title: fa ? "بالا بردن" : "Move up", "aria-label": fa ? "بالا بردن" : "Move up" },
+        });
+        setIcon(upBtn, "chevron-up");
+        upBtn.addEventListener("click", () => this.moveQueueItem(idx, -1));
+      }
+      if (!this.isBusy && idx < this.fileQueue.length - 1) {
+        const downBtn = ctrls.createEl("button", {
+          type: "button",
+          cls: "vt-batch-ctrl-btn",
+          attr: { title: fa ? "پایین آوردن" : "Move down", "aria-label": fa ? "پایین آوردن" : "Move down" },
+        });
+        setIcon(downBtn, "chevron-down");
+        downBtn.addEventListener("click", () => this.moveQueueItem(idx, 1));
+      }
+      if (!isActive) {
         const rmBtn = ctrls.createEl("button", {
           type: "button",
           cls: "vt-batch-ctrl-btn is-del",
-          attr: { title: fa ? "حذف از صف" : "Remove", "aria-label": fa ? "حذف از صف" : "Remove" },
+          attr: { title: fa ? "حذف از صف" : "Remove from queue", "aria-label": fa ? "حذف از صف" : "Remove from queue" },
         });
-        setIcon(rmBtn, "x");
+        setIcon(rmBtn, "trash-2");
         rmBtn.addEventListener("click", () => this.removeQueueItem(item.id));
       }
     });
+
+    listEl.scrollTop = prevListScroll;
   }
 
   async transferTextToNote() {
     const fa = this.uiLanguage === "fa";
     const value = this.transcriptInput.value.replace(/\\n/g, "\n").trim();
     if (!value) return;
-    if (!insertAtCapturedTarget(this.target, value, this.uiLanguage, this.app)) {
+    const appendTarget = this.target ? { ...this.target, appendToEnd: true } : null;
+    let inserted = appendTarget
+      ? insertAtCapturedTarget(appendTarget, value, this.uiLanguage, this.app, { appendToEnd: true, newBlock: true })
+      : false;
+    if (!inserted && appendTarget?.filePath && this.plugin) {
+      const res = await insertIntoPinnedTarget(this.app, appendTarget, value, { appendToEnd: true, newBlock: true });
+      inserted = Boolean(res?.inserted);
+    }
+    if (!inserted) {
       try {
         await navigator.clipboard.writeText(value);
         avakNotice(fa ? "یادداشت فعالی باز نبود؛ متن کپی شد." : "No active note; transcript copied.");
@@ -1741,8 +2486,29 @@ export class AudioFileTranscriptionModal extends Modal {
           this.plugin?.settings?.frontmatterAudioKey || "audio"
         );
       }
-      if (this.lastWordTimings?.length && this.plugin?.saveWordTimingsForNote) {
+      if (this.fileQueue.length <= 1 && this.lastWordTimings?.length && this.plugin?.saveWordTimingsForNote) {
         await this.plugin.saveWordTimingsForNote(targetPath, this.lastWordTimings, { merge: Boolean(this.selectedRange) });
+      }
+      if (this.fileQueue.length > 1 && this.plugin?.bindSectionAudioToNote) {
+        for (const qItem of this.fileQueue) {
+          const qf = qItem?.file;
+          if (!qf) continue;
+          const qBase = String(qf.name || "").replace(/\.[^.]+$/, "");
+          const qInfo = resolveAudioPathInfo(this.app, qf);
+          const qSid = this.plugin.registerSessionMedia?.(qf) || "";
+          this.plugin.bindSectionAudioToNote(targetPath, qBase, {
+            vaultPath: qInfo.vaultPath,
+            localPath: qInfo.localPath,
+            sessionId: qSid,
+            title: qf.name || qBase,
+          });
+          if (qItem.wordTimings?.length && this.plugin?.saveWordTimingsForNote) {
+            await this.plugin.saveWordTimingsForNote(targetPath, qItem.wordTimings, {
+              sectionKey: qBase,
+              merge: false,
+            });
+          }
+        }
       }
     }
     avakNotice(fa ? "متن به یادداشت منتقل شد." : "Transferred to note.");
@@ -1858,7 +2624,6 @@ export class AudioFileTranscriptionModal extends Modal {
     this.batchCancelled = false;
     this.transcribeBtn.disabled = true;
     this.chooseBtn.disabled = true;
-    if (this.addMoreBtn) this.addMoreBtn.disabled = true;
     if (this.langSelect) this.langSelect.disabled = true;
     if (this.pauseBtn) {
       this.pauseBtn.disabled = false;
@@ -1880,7 +2645,9 @@ export class AudioFileTranscriptionModal extends Modal {
       it.error = "";
       it.savedNotePath = "";
       it.transcript = "";
+      it.wordTimings = null;
     }
+    if (this.activeTab !== "queue") this.switchModalTab("queue");
     this.renderBatchQueuePanel();
 
     let succeeded = 0;
@@ -1888,20 +2655,20 @@ export class AudioFileTranscriptionModal extends Modal {
     const completedSections = [];
 
     try {
-      for (let idx = 0; idx < total; idx++) {
-        if (this.batchCancelled) {
-          for (let j = idx; j < total; j++) this.fileQueue[j].status = "cancelled";
-          break;
-        }
-        const item = this.fileQueue[idx];
+      let processedIdx = 0;
+      while (!this.batchCancelled) {
+        const nextIdx = this.fileQueue.findIndex((it) => it.status === "pending");
+        if (nextIdx === -1) break;
+        const item = this.fileQueue[nextIdx];
+        const totalNow = processedIdx + this.fileQueue.filter((it) => it.status === "pending").length;
         const f = item.file;
-        const baseName = String(f?.name || `audio-${idx + 1}`).replace(/\.[^.]+$/, "");
+        const baseName = String(f?.name || `audio-${processedIdx + 1}`).replace(/\.[^.]+$/, "");
         item.status = "active";
         this.renderBatchQueuePanel();
         if (this.statusEl) {
-          this.statusEl.setText(fa ? `فایل ${idx + 1} از ${total}: ${f.name}` : `File ${idx + 1}/${total}: ${f.name}`);
+          this.statusEl.setText(fa ? `فایل ${processedIdx + 1} از ${totalNow}: ${f.name}` : `File ${processedIdx + 1}/${totalNow}: ${f.name}`);
         }
-        this.progressLabelEl.setText(fa ? `[${idx + 1}/${total}] آماده‌سازی ${f.name}…` : `[${idx + 1}/${total}] Preparing ${f.name}…`);
+        this.progressLabelEl.setText(fa ? `[${processedIdx + 1}/${totalNow}] آماده‌سازی ${f.name}…` : `[${processedIdx + 1}/${totalNow}] Preparing ${f.name}…`);
 
         try {
           let fileText = "";
@@ -1911,7 +2678,7 @@ export class AudioFileTranscriptionModal extends Modal {
             copyFileToVault: this.copyFileToVault,
             targetNotePath: "",
             onStatus: (status) => {
-              if (this.statusEl) this.statusEl.setText(`[${idx + 1}/${total}] ${status}`);
+              if (this.statusEl) this.statusEl.setText(`[${processedIdx + 1}/${totalNow}] ${status}`);
             },
             onDownloadProgress: (progress) => {
               if (!progress) return;
@@ -1921,11 +2688,12 @@ export class AudioFileTranscriptionModal extends Modal {
             },
             onFileProgress: (progress) => {
               this.progressFillEl.removeClass("is-indeterminate");
-              const overallPct = Math.min(100, Math.round(((idx + (progress.percent || 0) / 100) / total) * 100));
+              const curTotal = Math.max(1, processedIdx + this.fileQueue.filter((it) => it.status === "pending" || it.status === "active").length);
+              const overallPct = Math.min(100, Math.round(((processedIdx + (progress.percent || 0) / 100) / curTotal) * 100));
               this.progressLabelEl.setText(
                 fa
-                  ? `[${idx + 1}/${total}] ${f.name} · ${progress.percent}٪ (کل ${overallPct}٪)`
-                  : `[${idx + 1}/${total}] ${f.name} · ${progress.percent}% (overall ${overallPct}%)`
+                  ? `[${processedIdx + 1}/${curTotal}] ${f.name} · ${progress.percent}٪ (کل ${overallPct}٪)`
+                  : `[${processedIdx + 1}/${curTotal}] ${f.name} · ${progress.percent}% (overall ${overallPct}%)`
               );
               this.progressFillEl.setCssStyles({ width: `${overallPct}%` });
             },
@@ -1940,15 +2708,17 @@ export class AudioFileTranscriptionModal extends Modal {
               if (info?.isCancelled) this.batchCancelled = true;
               item.error = msg || "";
             },
-            onComplete: (text, savedNotePath) => {
+            onComplete: (text, savedNotePath, wordTimings) => {
               fileText = String(text || "").trim();
               item.transcript = fileText;
               item.savedNotePath = savedNotePath || "";
+              item.wordTimings = Array.isArray(wordTimings) ? wordTimings : null;
             },
           });
 
           item.status = "done";
           succeeded++;
+          processedIdx++;
           if (fileText) {
             completedSections.push(`### ${baseName}\n\n${fileText}`);
             this.transcriptInput.value = completedSections.join("\n\n");
@@ -1960,10 +2730,13 @@ export class AudioFileTranscriptionModal extends Modal {
           if (msg === "cancelled" || this.batchCancelled) {
             this.batchCancelled = true;
             item.status = "cancelled";
-            for (let j = idx + 1; j < total; j++) this.fileQueue[j].status = "cancelled";
+            for (const rem of this.fileQueue) {
+              if (rem.status === "pending") rem.status = "cancelled";
+            }
             break;
           }
           failed++;
+          processedIdx++;
           item.status = "error";
           item.error = msg;
           this.renderBatchQueuePanel();
@@ -1974,19 +2747,26 @@ export class AudioFileTranscriptionModal extends Modal {
         }
       }
 
+      if (this.batchCancelled) {
+        for (const rem of this.fileQueue) {
+          if (rem.status === "pending") rem.status = "cancelled";
+        }
+      }
+
+      this.updateSummaryAndFooterUI();
       this.renderBatchQueuePanel();
       this.syncPreviewActionButtons();
+      const totalDone = succeeded + failed;
       const summaryText = this.batchCancelled
-        ? (fa ? `متوقف شد (${succeeded} از ${total} فایل تکمیل شد)` : `Stopped (${succeeded}/${total} completed)`)
+        ? (fa ? `متوقف شد (${succeeded} از ${totalDone} فایل تکمیل شد)` : `Stopped (${succeeded}/${totalDone} completed)`)
         : (fa
-            ? `تکمیل شد: ${succeeded} از ${total} فایل${failed ? ` (${failed} خطا)` : ""}`
-            : `Complete: ${succeeded}/${total} files${failed ? ` (${failed} failed)` : ""}`);
+            ? `تکمیل شد: ${succeeded} از ${totalDone} فایل${failed ? ` (${failed} خطا)` : ""}`
+            : `Complete: ${succeeded}/${totalDone} files${failed ? ` (${failed} failed)` : ""}`);
       if (this.statusEl) this.statusEl.setText(summaryText);
       avakNotice(summaryText, { type: failed ? "warning" : "success" });
     } finally {
       this.isBusy = false;
       if (this.chooseBtn) this.chooseBtn.disabled = false;
-      if (this.addMoreBtn) this.addMoreBtn.disabled = false;
       if (this.langSelect) this.langSelect.disabled = false;
       if (this.transcribeBtn) this.transcribeBtn.disabled = this.fileQueue.length === 0;
       if (this.pauseBtn) {
@@ -2149,7 +2929,7 @@ export class AudioFileTranscriptionModal extends Modal {
       this.syncPreviewActionButtons();
       this.statusEl.setText(hasText ? (fa ? "تکمیل شد" : "Complete") : (fa ? "متنی یافت نشد" : "No speech detected"));
       if (hasText && this.options.autoInsertToNote) {
-        const inserted = insertAtCapturedTarget(this.target, finalValue, this.uiLanguage, this.app);
+        const inserted = insertAtCapturedTarget(this.target, finalValue, this.uiLanguage, this.app, { appendToEnd: true, newBlock: true });
         if (inserted) {
           const notes = [fa ? "متن مستقیم به یادداشت منتقل شد" : "Transcript inserted into note"];
           if (completedSavedPath) {
@@ -2196,6 +2976,7 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   onClose() {
+    this._modalClosed = true;
     if (this.mobileKbWatcher) {
       this.mobileKbWatcher.dispose();
       this.mobileKbWatcher = null;
