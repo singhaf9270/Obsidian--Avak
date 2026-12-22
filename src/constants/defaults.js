@@ -161,6 +161,7 @@ export const DEFAULT_SETTINGS = {
   uiLanguage: "fa",
   directInsertMode: true,
   fileDirectInsertMode: true,
+  showTranscribeInContextMenu: true,
   batchOutputMode: "note-and-save",
   micButtonPosition: "cursor",
   workEverywhere: true,
