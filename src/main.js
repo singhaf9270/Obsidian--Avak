@@ -37,9 +37,11 @@ import { AvakSettingTab } from "./ui/settings/settings-tab.js";
 import { isNotePathAllowedByFolderFilter, safeNormalizePath } from "./utils/folder-filter.js";
 import {
   guessMediaMimeType,
+  isVaultMediaFile,
   loadDesktopFileBuffer,
   makeVisuallyHiddenFileInput,
   readAudioPathFromNoteFrontmatter,
+  readVaultMediaFile,
   resolveAudioPathInfo,
 } from "./utils/media.js";
 import { avakNotice } from "./utils/notice.js";
@@ -504,36 +506,48 @@ export default class AvakPlugin extends Plugin {
       })
     );
 
-    // Note three-dot menu (file-menu): open review player & attach/change audio link in frontmatter
+    // File menu: Markdown note actions (untouched) + audio/video context-menu transcription
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file) => {
-        if (!file || file.extension !== "md") return;
-        if (!this.isPathAllowed(file.path)) return;
-        const fa = this.settings.uiLanguage === "fa";
-        menu.addItem((item) => {
-          item
-            .setTitle(fa ? "Avak: باز کردن پخش‌کننده مرور صوتی" : "Avak: Open audio review player")
-            .setIcon("headphones")
-            .onClick(() => this.openAudioReviewPlayer({ notePath: file.path }));
-        });
-        menu.addItem((item) => {
-          item
-            .setTitle(fa ? "Avak: اتصال / تغییر فایل صوتی (فرانت‌متر)" : "Avak: Attach / change audio file (frontmatter)")
-            .setIcon("link")
-            .onClick(() => this.openAudioReviewPlayer({ notePath: file.path, openChooser: true }));
-        });
-        menu.addItem((item) => {
-          item
-            .setTitle(fa ? "Avak: همگام‌سازی مجدد تایم‌سینک با متن فعلی" : "Avak: Re-sync timings to edited text")
-            .setIcon("refresh-cw")
-            .onClick(() => this.resyncTimingsForNote(file.path));
-        });
-        menu.addItem((item) => {
-          item
-            .setTitle(fa ? "Avak: استخراج فایل تایم‌سینک (SRT)" : "Avak: Export time-sync file (SRT)")
-            .setIcon("file-down")
-            .onClick(() => this.exportSyncFileForNote(file.path, "srt"));
-        });
+        if (!file) return;
+        if (file.extension === "md") {
+          if (!this.isPathAllowed(file.path)) return;
+          const fa = this.settings.uiLanguage === "fa";
+          menu.addItem((item) => {
+            item
+              .setTitle(fa ? "Avak: باز کردن پخش‌کننده مرور صوتی" : "Avak: Open audio review player")
+              .setIcon("headphones")
+              .onClick(() => this.openAudioReviewPlayer({ notePath: file.path }));
+          });
+          menu.addItem((item) => {
+            item
+              .setTitle(fa ? "Avak: اتصال / تغییر فایل صوتی (فرانت‌متر)" : "Avak: Attach / change audio file (frontmatter)")
+              .setIcon("link")
+              .onClick(() => this.openAudioReviewPlayer({ notePath: file.path, openChooser: true }));
+          });
+          menu.addItem((item) => {
+            item
+              .setTitle(fa ? "Avak: همگام‌سازی مجدد تایم‌سینک با متن فعلی" : "Avak: Re-sync timings to edited text")
+              .setIcon("refresh-cw")
+              .onClick(() => this.resyncTimingsForNote(file.path));
+          });
+          menu.addItem((item) => {
+            item
+              .setTitle(fa ? "Avak: استخراج فایل تایم‌سینک (SRT)" : "Avak: Export time-sync file (SRT)")
+              .setIcon("file-down")
+              .onClick(() => this.exportSyncFileForNote(file.path, "srt"));
+          });
+          return;
+        }
+        if (this.settings?.showTranscribeInContextMenu !== false && isVaultMediaFile(file)) {
+          const uiText = getUiText(this.settings.uiLanguage);
+          menu.addItem((item) => {
+            item
+              .setTitle(uiText.transcribeWithAvak)
+              .setIcon("file-audio")
+              .onClick(() => this.openVaultFileInTranscriber(file));
+          });
+        }
       })
     );
 
@@ -1216,16 +1230,13 @@ export default class AvakPlugin extends Plugin {
       if (matches.length === 1) vaultTFile = matches[0];
       else if (matches.length > 1 && entry.size) vaultTFile = matches.find((f) => f.stat?.size === entry.size) || matches[0];
     }
-    if (vaultTFile && typeof this.app.vault.readBinary === "function") {
+    if (vaultTFile) {
       try {
-        const buf = await this.app.vault.readBinary(vaultTFile);
-        const f = new File([buf], vaultTFile.name, {
-          type: guessMediaMimeType(vaultTFile.name),
-          lastModified: vaultTFile.stat?.mtime || Date.now(),
-        });
-        f._avakVaultPath = vaultTFile.path;
-        if (entry.id) this.historyFileMap.set(entry.id, f);
-        return f;
+        const f = await readVaultMediaFile(this.app, vaultTFile);
+        if (f) {
+          if (entry.id) this.historyFileMap.set(entry.id, f);
+          return f;
+        }
       } catch (_) {}
     }
     // 3) Desktop local OS path via Node fs
@@ -2093,6 +2104,21 @@ export default class AvakPlugin extends Plugin {
     }
     if ((options.autoStart ?? directMode) && (target.editor || target.domEl)) {
       this.inlineRecorder.startRecording();
+    }
+  }
+
+  async openVaultFileInTranscriber(tfile, options = {}) {
+    if (!tfile) return;
+    const uiText = getUiText(this.settings.uiLanguage);
+    try {
+      const mediaFile = await readVaultMediaFile(this.app, tfile);
+      if (!mediaFile) {
+        avakNotice(uiText.vaultMediaReadError, { type: "error" });
+        return;
+      }
+      await this.openFileTranscriber({ ...options, preselectedFile: mediaFile });
+    } catch (_) {
+      avakNotice(uiText.vaultMediaReadError, { type: "error" });
     }
   }
 
