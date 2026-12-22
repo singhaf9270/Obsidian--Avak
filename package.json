@@ -1,0 +1,28 @@
+{
+  "name": "obsidian-avak",
+  "version": "1.1.4",
+  "description": "Offline & API speech-to-text plugin for Obsidian powered by TinyASR",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "version": "node version-bump.mjs && git add manifest.json versions.json"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "speech-to-text",
+    "transcription",
+    "tinyasr",
+    "persian",
+    "offline",
+    "whisper"
+  ],
+  "author": "saeedghobadi",
+  "license": "MIT",
+  "devDependencies": {
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.24.0",
+    "obsidian": "latest"
+  }
+}

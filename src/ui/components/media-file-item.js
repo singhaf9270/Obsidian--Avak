@@ -1,0 +1,117 @@
+import { setIcon } from "obsidian";
+import { formatSecondsClock } from "../../utils/time.js";
+
+export function createMediaFileItem({
+  name = "audio",
+  path = "",
+  sizeBytes = 0,
+  durationSec = 0,
+  sourceLabel = "",
+  sourceTone = "",
+  compact = false,
+  fa = true,
+  onSelect = null,
+  onDelete = null,
+} = {}) {
+  const cleanName = String(name || path || "audio").trim();
+  const dotIdx = cleanName.lastIndexOf(".");
+  const ext = dotIdx > 0 && dotIdx < cleanName.length - 1
+    ? cleanName.slice(dotIdx + 1).toUpperCase().slice(0, 5)
+    : "";
+  const isVideo = /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(cleanName);
+
+  const folderOnly = (() => {
+    if (!path || !path.includes("/")) return "";
+    const parts = path.split("/");
+    parts.pop();
+    return parts.join("/");
+  })();
+
+  const item = document.createElement("div");
+  item.className = "vt-media-item" + (compact ? " is-compact" : "");
+  item.setAttribute("role", "button");
+  item.setAttribute("tabindex", "0");
+  item.title = path || cleanName;
+
+  const iconBox = document.createElement("span");
+  iconBox.className = "vt-media-item-icon" + (isVideo ? " is-video" : "");
+  setIcon(iconBox, isVideo ? "file-video" : "file-audio");
+
+  const body = document.createElement("div");
+  body.className = "vt-media-item-body";
+
+  const titleRow = document.createElement("div");
+  titleRow.className = "vt-media-item-title-row";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "vt-media-item-name";
+  nameEl.setAttribute("dir", "auto");
+  nameEl.textContent = cleanName;
+  titleRow.appendChild(nameEl);
+
+  if (ext) {
+    const extEl = document.createElement("span");
+    extEl.className = "vt-media-ext-pill" + (isVideo ? " is-video" : "");
+    extEl.setAttribute("dir", "ltr");
+    extEl.textContent = ext;
+    titleRow.appendChild(extEl);
+  }
+
+  body.appendChild(titleRow);
+
+  const metaParts = [];
+  if (durationSec > 0) metaParts.push({ text: formatSecondsClock(durationSec), ltr: true });
+  if (sizeBytes > 0) metaParts.push({ text: `${(sizeBytes / 1048576).toFixed(1)} MB`, ltr: true });
+  if (sourceLabel) metaParts.push({ text: sourceLabel, badge: true, tone: sourceTone });
+  if (folderOnly) metaParts.push({ text: folderOnly, path: true, ltr: true });
+
+  if (metaParts.length) {
+    const metaRow = document.createElement("div");
+    metaRow.className = "vt-media-item-meta";
+    for (const part of metaParts) {
+      const span = document.createElement("span");
+      if (part.badge) {
+        span.className = "vt-media-source-badge" + (part.tone ? ` is-${part.tone}` : "");
+      } else if (part.path) {
+        span.className = "vt-media-meta-path";
+      } else {
+        span.className = "vt-media-meta-chip";
+      }
+      if (part.ltr) span.setAttribute("dir", "ltr");
+      span.textContent = part.text;
+      metaRow.appendChild(span);
+    }
+    body.appendChild(metaRow);
+  }
+
+  item.append(iconBox, body);
+
+  if (typeof onDelete === "function") {
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "vt-media-item-del";
+    delBtn.title = fa ? "حذف از تاریخچه" : "Remove from history";
+    delBtn.setAttribute("aria-label", delBtn.title);
+    setIcon(delBtn, "x");
+    delBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onDelete(e);
+    });
+    item.appendChild(delBtn);
+  }
+
+  const triggerSelect = (e) => {
+    if (e.target?.closest?.(".vt-media-item-del")) return;
+    onSelect?.(e);
+  };
+  item.addEventListener("click", triggerSelect);
+  item.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      triggerSelect(e);
+    }
+  });
+
+  return item;
+}

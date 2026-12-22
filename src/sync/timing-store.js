@@ -1,0 +1,287 @@
+import { normalizePath } from "obsidian";
+import { parseAnySyncFileContent, tuplesToSrt, tuplesToSyncJson } from "./subtitle-formats.js";
+import { AVAK_SYNC_MAX_NOTES, AVAK_SYNC_TIMINGS_LS_KEY } from "./word-timings.js";
+import { ensureFolderExists, safeNormalizePath } from "../utils/folder-filter.js";
+import { parseFrontmatterAudioValue } from "../utils/media.js";
+
+export class AvakWordTimingStore {
+  constructor(app, plugin) {
+    this.app = app;
+    this.plugin = plugin;
+    this.loaded = false;
+    this.loadingPromise = null;
+    this.data = {};
+    this.saveTimer = null;
+  }
+
+  getStorageFilePath() {
+    const dir = this.plugin?.manifest?.dir;
+    if (!dir) return "";
+    return normalizePath(`${dir}/avak-sync-timings.json`);
+  }
+
+  async ensureLoaded() {
+    if (this.loaded) return;
+    if (this.loadingPromise) return this.loadingPromise;
+    this.loadingPromise = (async () => {
+      try {
+        const path = this.getStorageFilePath();
+        if (path && this.app?.vault?.adapter) {
+          const exists = await this.app.vault.adapter.exists(path);
+          if (exists) {
+            const raw = await this.app.vault.adapter.read(path);
+            const parsed = JSON.parse(raw || "{}");
+            if (parsed && typeof parsed === "object") {
+              this.data = parsed;
+              this.loaded = true;
+              return;
+            }
+          }
+        }
+      } catch (_) {}
+      try {
+        if (typeof localStorage !== "undefined") {
+          const raw = localStorage.getItem(AVAK_SYNC_TIMINGS_LS_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+              this.data = parsed;
+            }
+          }
+        }
+      } catch (_) {}
+      this.loaded = true;
+    })().finally(() => {
+      this.loadingPromise = null;
+    });
+    return this.loadingPromise;
+  }
+
+  schedulePersist() {
+    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      this.persistNow().catch(() => {});
+    }, 350);
+  }
+
+  async persistNow() {
+    this.pruneOldEntries();
+    const serialized = JSON.stringify(this.data);
+    try {
+      const path = this.getStorageFilePath();
+      if (path && this.app?.vault?.adapter) {
+        await this.app.vault.adapter.write(path, serialized);
+        return;
+      }
+    } catch (_) {}
+    try {
+      if (typeof localStorage !== "undefined" && serialized.length < 3500000) {
+        localStorage.setItem(AVAK_SYNC_TIMINGS_LS_KEY, serialized);
+      }
+    } catch (_) {}
+  }
+
+  pruneOldEntries() {
+    const keys = Object.keys(this.data);
+    if (keys.length <= AVAK_SYNC_MAX_NOTES) return;
+    keys.sort((a, b) => (this.data[b]?.t || 0) - (this.data[a]?.t || 0));
+    for (let i = AVAK_SYNC_MAX_NOTES; i < keys.length; i++) {
+      delete this.data[keys[i]];
+    }
+  }
+
+  getExternalSyncPath(notePath, format = "") {
+    const cleanNote = safeNormalizePath(notePath || "");
+    if (!cleanNote) return "";
+    const parts = cleanNote.split("/");
+    const fileName = parts.pop() || "note.md";
+    const baseName = fileName.replace(/\.md$/i, "") || "note";
+    const noteDir = parts.join("/");
+    const fmt = (format || this.plugin?.settings?.syncFileFormat || "srt").toLowerCase() === "json" ? "json" : "srt";
+    const ext = fmt === "json" ? ".avak-sync.json" : ".srt";
+    const customFolder = safeNormalizePath(this.plugin?.settings?.syncSaveFolder ?? "Avak/Sync");
+    const targetFolder = customFolder || noteDir;
+    return targetFolder ? normalizePath(`${targetFolder}/${baseName}${ext}`) : normalizePath(`${baseName}${ext}`);
+  }
+
+  findExistingExternalSyncFile(notePath) {
+    const cleanNote = safeNormalizePath(notePath || "");
+    if (!cleanNote || !this.app?.vault) return null;
+
+    // 1) Explicit frontmatter `sync` property if user linked one
+    try {
+      const tfile = this.app.vault.getAbstractFileByPath(cleanNote);
+      const fm = tfile ? this.app.metadataCache?.getFileCache?.(tfile)?.frontmatter : null;
+      if (fm && fm.sync) {
+        const rawSync = parseFrontmatterAudioValue(fm.sync);
+        if (rawSync) {
+          const linked = this.app.metadataCache?.getFirstLinkpathDest?.(rawSync, cleanNote);
+          if (linked) return linked;
+          const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(rawSync));
+          if (direct && !Array.isArray(direct.children)) return direct;
+        }
+      }
+    } catch (_) {}
+
+    // 2) Check configured sync folder & beside the note (.srt, .vtt, .avak-sync.json)
+    const parts = cleanNote.split("/");
+    const fileName = parts.pop() || "note.md";
+    const baseName = fileName.replace(/\.md$/i, "");
+    const noteDir = parts.join("/");
+    const customFolder = safeNormalizePath(this.plugin?.settings?.syncSaveFolder ?? "Avak/Sync");
+    const folders = Array.from(new Set([customFolder, noteDir].filter((x) => x !== undefined)));
+    const exts = [".srt", ".vtt", ".avak-sync.json"];
+
+    for (const folder of folders) {
+      for (const ext of exts) {
+        const candidate = folder ? normalizePath(`${folder}/${baseName}${ext}`) : normalizePath(`${baseName}${ext}`);
+        const f = this.app.vault.getAbstractFileByPath(candidate);
+        if (f && !Array.isArray(f.children)) return f;
+      }
+    }
+    return null;
+  }
+
+  async writeExternalSyncFile(notePath, tuples, format = "") {
+    if (!notePath || !Array.isArray(tuples) || !tuples.length || !this.app?.vault) return "";
+    const fmt = (format || this.plugin?.settings?.syncFileFormat || "srt").toLowerCase() === "json" ? "json" : "srt";
+    const targetPath = this.getExternalSyncPath(notePath, fmt);
+    if (!targetPath) return "";
+    const content = fmt === "json" ? tuplesToSyncJson(tuples, { notePath }) : tuplesToSrt(tuples);
+    if (!content) return "";
+
+    const folderParts = targetPath.split("/");
+    folderParts.pop();
+    const folder = folderParts.join("/");
+    if (folder) {
+      await ensureFolderExists(this.app.vault, folder);
+    }
+
+    const existing = this.app.vault.getAbstractFileByPath(targetPath);
+    if (existing && typeof this.app.vault.modify === "function") {
+      await this.app.vault.modify(existing, content);
+    } else if (typeof this.app.vault.create === "function") {
+      try {
+        await this.app.vault.create(targetPath, content);
+      } catch (_) {
+        await this.app.vault.adapter.write(targetPath, content);
+      }
+    } else {
+      await this.app.vault.adapter.write(targetPath, content);
+    }
+    return targetPath;
+  }
+
+  async saveForNote(notePath, tuples, options = {}) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    if (!cleanPath || !Array.isArray(tuples) || !tuples.length) return;
+    await this.ensureLoaded();
+
+    const sanitized = tuples
+      .filter((t) => Array.isArray(t) && t.length >= 3 && String(t[0] || "").trim())
+      .map((t) => [
+        String(t[0]).trim(),
+        Math.max(0, Math.round(Number(t[1]) || 0)),
+        Math.max(0, Math.round(Number(t[2]) || 0)),
+        Math.max(0, Math.round(Number(t[3]) || 0)),
+      ]);
+    if (!sanitized.length) return;
+
+    const existing = this.data[cleanPath]?.w;
+    let merged = sanitized;
+
+    if (options.merge && Array.isArray(existing) && existing.length) {
+      const newMin = sanitized[0][1];
+      const newMax = sanitized[sanitized.length - 1][2];
+      const kept = existing.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
+      if (kept.length) {
+        const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
+        const shiftedNew = sanitized.map(([w, s, e, sid]) => [w, s, e, sid + maxOldSent]);
+        merged = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
+      }
+    }
+
+    this.data[cleanPath] = {
+      t: Date.now(),
+      w: merged,
+    };
+    this.schedulePersist();
+
+    // Auto-write separate external sync file if enabled in settings, or update existing one on resync
+    try {
+      const existingExt = this.findExistingExternalSyncFile(cleanPath);
+      if (options.writeExternal || this.plugin?.settings?.autoSaveSeparateSyncFile || (existingExt && options.updateExistingExternal !== false)) {
+        const extFmt = existingExt
+          ? (existingExt.name.toLowerCase().endsWith(".json") ? "json" : "srt")
+          : (this.plugin?.settings?.syncFileFormat || "srt");
+        await this.writeExternalSyncFile(cleanPath, merged, extFmt);
+      }
+    } catch (_) {}
+  }
+
+  async getForNote(notePath) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    if (!cleanPath) return null;
+    await this.ensureLoaded();
+    const entry = this.data[cleanPath];
+
+    // If a separate external sync file exists (.srt / .vtt / .avak-sync.json) and is newer or internal cache is missing, load it!
+    try {
+      const extFile = this.findExistingExternalSyncFile(cleanPath);
+      if (extFile && typeof this.app?.vault?.read === "function") {
+        const extMtime = extFile.stat?.mtime || 0;
+        const cachedAt = entry?.t || 0;
+        if (!entry?.w?.length || extMtime > cachedAt + 1200) {
+          const raw = await this.app.vault.read(extFile);
+          const parsed = parseAnySyncFileContent(raw, extFile.name);
+          if (parsed.length) {
+            this.data[cleanPath] = { t: Math.max(Date.now(), extMtime), w: parsed };
+            this.schedulePersist();
+            return parsed;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return Array.isArray(entry?.w) && entry.w.length ? entry.w : null;
+  }
+
+  async shiftForNote(notePath, deltaSec) {
+    const cleanPath = safeNormalizePath(notePath || "");
+    const deltaCs = Math.round((Number(deltaSec) || 0) * 100);
+    if (!cleanPath || !deltaCs) return;
+    await this.ensureLoaded();
+    const entry = this.data[cleanPath];
+    if (!entry || !Array.isArray(entry.w) || !entry.w.length) return;
+    entry.w = entry.w.map(([w, s, e, sid]) => {
+      const ns = Math.max(0, s + deltaCs);
+      const ne = Math.max(ns + 5, e + deltaCs);
+      return [w, ns, ne, sid];
+    });
+    entry.t = Date.now();
+    this.schedulePersist();
+  }
+
+  async renameNote(oldPath, newPath) {
+    const oldClean = safeNormalizePath(oldPath || "");
+    const newClean = safeNormalizePath(newPath || "");
+    if (!oldClean || !newClean || oldClean === newClean) return;
+    await this.ensureLoaded();
+    if (this.data[oldClean]) {
+      this.data[newClean] = this.data[oldClean];
+      delete this.data[oldClean];
+      this.schedulePersist();
+    }
+  }
+
+  async deleteNote(notePath) {
+    const clean = safeNormalizePath(notePath || "");
+    if (!clean) return;
+    await this.ensureLoaded();
+    if (this.data[clean]) {
+      delete this.data[clean];
+      this.schedulePersist();
+    }
+  }
+}
