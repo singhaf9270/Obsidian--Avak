@@ -2343,13 +2343,13 @@ export default class AvakPlugin extends Plugin {
         onDownloadProgress: (progress) => {
           if (!progress) return;
           fill.classList.remove("is-indeterminate");
-          fill.style.width = `${progress.percent}%`;
+          fill.setCssStyles({ width: `${progress.percent}%` });
           const label = fa ? "دریافت مدل" : "Downloading";
           statusEl.textContent = `${label} (${progress.percent}%)`;
         },
         onFileProgress: (progress) => {
           fill.classList.remove("is-indeterminate");
-          fill.style.width = `${progress.percent}%`;
+          fill.setCssStyles({ width: `${progress.percent}%` });
           if (this.recognition.isFilePaused) return;
           const curClock = formatSecondsClock(progress.currentPositionSec ?? progress.processedSeconds);
           const endClock = formatSecondsClock(progress.rangeEndSec ?? progress.totalSeconds);
@@ -2613,13 +2613,13 @@ export default class AvakPlugin extends Plugin {
             onDownloadProgress: (progress) => {
               if (!progress) return;
               fill.classList.remove("is-indeterminate");
-              fill.style.width = `${progress.percent}%`;
+              fill.setCssStyles({ width: `${progress.percent}%` });
               statusEl.textContent = `${fa ? "دریافت مدل" : "Downloading"} (${progress.percent}%)`;
             },
             onFileProgress: (progress) => {
               fill.classList.remove("is-indeterminate");
               const overallPct = Math.min(100, Math.round(((idx + (progress.percent || 0) / 100) / total) * 100));
-              fill.style.width = `${overallPct}%`;
+              fill.setCssStyles({ width: `${overallPct}%` });
               if (this.recognition.isFilePaused) return;
               statusEl.textContent = fa
                 ? `[${idx + 1}/${total}] ${file.name} · ${progress.percent}٪ (کل ${overallPct}٪)`
