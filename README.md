@@ -311,5 +311,5 @@ npm run dev
 ## Support & License
 
 - **Tutorials & Updates:** [Telegram (@obsidiantut)](https://t.me/obsidiantut) · [YouTube (@obsidiantut)](https://youtube.com/@obsidiantut) · [Bale (@obsidiantut)](https://ble.ir/obsidiantut)
-- **Support Development:** [Reymit](https://reymit.ir/singhaf9270)
+- **Support Development:** [Reymit](https://ble.ir/obsidiandonate/)
 - **License:** **GPL-3.0-or-later**. Powered by [TinyASR](https://github.com/dkaraush/tinyasr).
