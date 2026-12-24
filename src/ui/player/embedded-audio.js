@@ -1027,58 +1027,6 @@ export class AvakEmbeddedAudioManager {
     return cues;
   }
 
-  async generateOfflineSubtitlesForVideo(tfile, language = "fa", range = null, durationSec = 0, onStatus = null) {
-    const rec = this.plugin?.recognition;
-    if (!rec || !tfile) return [];
-
-    const lang = language || this.plugin?.settings?.language || "fa";
-    const cacheKey = `${tfile.path}::${lang}`;
-    const buf = await this.app.vault.readBinary(tfile);
-    const fObj = new File([buf], tfile.name, {
-      type: guessMediaMimeType(tfile.name),
-    });
-    fObj._avakVaultPath = tfile.path;
-
-    // اجبار به استفاده از موتور داخلی TinyASR (آفلاین و بدون API)
-    const prevEngineMode = this.plugin.settings.engineMode;
-    this.plugin.settings.engineMode = "offline";
-    let cues = [];
-    try {
-      await rec.transcribeFile(fObj, lang, range, {
-        skipAutoSave: true,
-        includeTimestamps: false,
-        addAudioToFrontmatter: false,
-        preloadedBuffer: buf,
-        onStatus: (st) => onStatus?.(st),
-        onFileProgress: (p) => onStatus?.(`${p.percent}%`),
-        onComplete: (text, _savedPath, wordTimings) => {
-          const spanDur = range && Number.isFinite(range.end) ? Math.max(1, range.end - (range.start || 0)) : durationSec;
-          cues = this.buildSubtitleCuesFromTimings(wordTimings, text, spanDur);
-          if (range && Number.isFinite(range.start) && (!Array.isArray(wordTimings) || !wordTimings.length)) {
-            for (const c of cues) {
-              c.start += range.start;
-              c.end += range.start;
-            }
-          }
-        },
-      });
-    } finally {
-      this.plugin.settings.engineMode = prevEngineMode;
-    }
-
-    if (range && Number.isFinite(range.start) && Number.isFinite(range.end)) {
-      const ranges = this.subtitleRangesCache.get(cacheKey) || [];
-      ranges.push({ start: range.start, end: range.end });
-      this.subtitleRangesCache.set(cacheKey, ranges);
-    }
-
-    if (cues.length) {
-      const existing = this.subtitleCuesCache.get(cacheKey) || [];
-      const merged = [...existing, ...cues].sort((a, b) => a.start - b.start);
-      this.subtitleCuesCache.set(cacheKey, merged);
-    }
-    return cues;
-  }
 
   dispose() {
     this.disable();
