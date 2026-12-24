@@ -1,6 +1,8 @@
 # Avak Plugin — Changelog
 ## [1.1.10] - 2026-12-24
 
+- Generate video subtitles in 12-second slices around the current playback position instead of requesting a 90-second section.
+- Trigger the next subtitle slice from video time updates and follow the current playhead when recognition falls behind, rather than continuing through the entire movie from the beginning.
 - Fix video source resolution so embedded vault videos are recognized consistently by the subtitle generator.
 - Show a readable per-video subtitle language selector on the custom video player, including when a source cannot be resolved.
 - Queue subtitle generation for the newly selected language when the language is changed during an active transcription.
