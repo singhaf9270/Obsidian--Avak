@@ -4812,17 +4812,21 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
 }
 
 .vt-sub-lang-select {
-  height: 26px;
-  min-height: 26px;
-  padding: 0 4px;
+  flex: 0 1 138px;
+  width: clamp(78px, 16vw, 138px);
+  max-width: 138px;
+  min-width: 76px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 5px;
   margin: 0;
   border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--background-secondary);
-  color: var(--text-muted);
-  font-family: var(--font-monospace);
-  font-size: 10.5px;
-  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: 11px;
+  font-weight: var(--font-medium);
   cursor: pointer;
   outline: none;
 }
