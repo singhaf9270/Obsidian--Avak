@@ -15,6 +15,7 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
     this.rmsCount = 0;
     this.directPort = null;
     this.sendToMain = true;
+    this.captureEnabled = true;
     this.port.onmessage = (ev) => {
       const d = ev.data;
       if (!d) return;
@@ -23,6 +24,8 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
         this.sendToMain = Boolean(d.sendToMain);
       } else if (d.type === "setSendToMain") {
         this.sendToMain = Boolean(d.sendToMain);
+      } else if (d.type === "setCaptureEnabled") {
+        this.captureEnabled = Boolean(d.enabled);
       } else if (d.type === "clearDirectPort") {
         if (this.directPort) {
           try { this.directPort.close(); } catch { /* ignored */ }
@@ -51,6 +54,7 @@ class PcmDownsampleProcessor extends AudioWorkletProcessor {
 
     const channel = input[0];
     const len = channel.length;
+    if (!this.captureEnabled) return true;
     const ratio = sampleRate / this.targetRate;
 
     if (this.sendToMain) {

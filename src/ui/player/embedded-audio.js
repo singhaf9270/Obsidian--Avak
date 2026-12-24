@@ -91,6 +91,7 @@ export class AvakEmbeddedAudioManager {
     try {
       document.body?.classList?.remove("avak-custom-audio-enabled");
     } catch { /* ignored */ }
+    this.plugin?.recognition?.stopMediaLiveSubtitles?.().catch(() => {});
     this.restoreAll();
   }
 
@@ -600,193 +601,131 @@ export class AvakEmbeddedAudioManager {
     volCtrl.applySavedToMedia(mediaEl);
     rightZone.appendChild(volCtrl.el);
 
-    let maybeFetchSubtitleWindow = null;
-    if (isVideo) {
-      // Process only a short slice around the current playback position.
-      // The next slice is requested as playback approaches the uncovered area.
-      const WINDOW_SEC = 12;
-      const PREFETCH_AHEAD_SEC = 3;
-      let isGeneratingWindow = false;
-      let subSessionEnabled = false;
-
-      const subLangSelect = document.createElement("select");
-      subLangSelect.className = "vt-sub-lang-select";
-      subLangSelect.title = fa ? "زبان زیرنویس این فیلم" : "Subtitle language for this video";
-      subLangSelect.setAttribute("aria-label", subLangSelect.title);
-      subLangSelect.dir = fa ? "rtl" : "ltr";
-      for (const code of LANGUAGE_OPTIONS) {
-        const opt = document.createElement("option");
-        const label = LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
-        opt.value = code;
-        opt.textContent = fa ? label : (label + " (" + code.toUpperCase() + ")");
-        opt.title = label;
-        if (code === selectedSubLang) opt.selected = true;
-        subLangSelect.appendChild(opt);
+    let liveSubTimer = null;
+    let liveTextBuffer = "";
+    let liveSubStarting = false;
+    let subSessionEnabled = false;
+    let liveSubGeneration = 0;
+    const clearLiveSubTimer = () => {
+      if (liveSubTimer !== null) {
+        window.clearTimeout(liveSubTimer);
+        liveSubTimer = null;
       }
-      subLangSelect.value = selectedSubLang;
-      if (!tfile) {
-        subLangSelect.title = fa
-          ? "انتخاب زبان؛ برای تولید زیرنویس، فایل ویدیو باید داخل والت باشد."
-          : "Choose a language. Offline subtitles require the video file to be inside the vault.";
+    };
+    const clearLiveSubtitle = () => {
+      clearLiveSubTimer();
+      liveTextBuffer = "";
+      if (subCueEl) {
+        subCueEl.textContent = "";
+        subCueEl.classList.remove("is-visible");
       }
-      subLangSelect.addEventListener("mousedown", (e) => e.stopPropagation());
-      subLangSelect.addEventListener("click", (e) => e.stopPropagation());
-
-      const ccBtn = document.createElement("button");
-      ccBtn.type = "button";
-      ccBtn.className = "vt-ghost-step-btn vt-sub-cc-btn" + (subLocalEnabled && activeCues.length ? " is-active" : "");
-      ccBtn.textContent = "CC";
-      ccBtn.title = fa ? "زیرنویس آفلاین هوشمند (TinyASR)" : "Smart Offline Subtitles (TinyASR)";
-
-      const isTimeCovered = (sec, lang) => {
-        const ranges = this.subtitleRangesCache.get(getCueCacheKey(lang)) || [];
-        return ranges.some((r) => sec >= r.start && sec <= r.end);
-      };
-
-      const runWindowGeneration = async (startSec, silent = false) => {
-        if (isGeneratingWindow || !subSessionEnabled || !tfile) return;
-        const lang = selectedSubLang;
-        const durSec = Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : 0;
-        const winStart = Math.max(0, Math.floor(startSec));
-        if (durSec > 0 && winStart >= durSec - 0.5) return;
-        if (isTimeCovered(winStart + 1, lang)) return;
-
-        const winEnd = durSec > 0 ? Math.min(durSec, winStart + WINDOW_SEC) : winStart + WINDOW_SEC;
-        isGeneratingWindow = true;
-        ccBtn.classList.add("is-loading");
-        if (!activeCues.length) ccBtn.textContent = "…";
-
-        try {
-          const newCues = await this.generateOfflineSubtitlesForVideo(
-            tfile,
-            lang,
-            { start: winStart, end: winEnd },
-            durSec,
-            (st) => {
-              ccBtn.title = st;
-              if (!activeCues.length && typeof st === "string" && st.endsWith("%")) {
-                ccBtn.textContent = st;
-              }
-            }
-          );
-          if (lang !== selectedSubLang) return;
-          activeCues = this.subtitleCuesCache.get(getCueCacheKey(lang)) || [];
-          if (activeCues.length) {
-            subLocalEnabled = true;
-            ccBtn.classList.add("is-active");
-            subOverlay?.classList.remove("is-hidden");
-            this.applySubtitleSettings();
-            syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
-            if (!silent) {
-              const langLabel = LANGUAGE_LABELS[lang]?.[fa ? 0 : 1] || lang;
-              avakNotice(
-                fa ? `زیرنویس (${langLabel}) از این بخش آماده شد؛ ادامه فیلم خودکار پردازش می‌شود.` : `Subtitles (${langLabel}) ready; remaining sections will load automatically.`,
-                { type: "success", duration: 3500 }
-              );
-            }
-          } else if (!silent && !newCues.length) {
-            avakNotice(fa ? "در این بخش گفتاری تشخیص داده نشد." : "No speech detected in this section.", { type: "warning" });
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err || "");
-          if (!silent && msg !== "cancelled") {
-            avakNotice(
-              fa ? `تولید زیرنویس ناموفق بود: ${msg.slice(0, 80)}` : `Failed to generate subtitles: ${msg.slice(0, 80)}`,
-              { type: "error" }
-            );
-          }
-        } finally {
-          isGeneratingWindow = false;
+    };
+    const stopLiveSubtitles = async () => {
+      liveSubGeneration++;
+      liveSubStarting = false;
+      clearLiveSubtitle();
+      await this.plugin?.recognition?.stopMediaLiveSubtitles?.().catch(() => {});
+    };
+    const showLiveSubtitle = (rawText) => {
+      const text = String(rawText || "").trim();
+      if (!text || !subCueEl || !subLocalEnabled || !subSessionEnabled) return;
+      const words = text.split(/\s+/).filter(Boolean).slice(-14);
+      liveTextBuffer = words.join(" ");
+      const isRtl = /[\u0590-\u08FF]/.test(liveTextBuffer);
+      subCueEl.textContent = liveTextBuffer;
+      subCueEl.setAttribute("dir", isRtl ? "rtl" : "ltr");
+      subCueEl.classList.add("is-visible");
+      clearLiveSubTimer();
+      liveSubTimer = window.setTimeout(() => {
+        liveTextBuffer = "";
+        subCueEl?.classList.remove("is-visible");
+        if (subCueEl) subCueEl.textContent = "";
+        liveSubTimer = null;
+      }, 4000);
+    };
+    const startLiveSubtitles = async () => {
+      if (liveSubStarting || !subSessionEnabled) return;
+      liveSubStarting = true;
+      activeCues = [];
+      const generation = ++liveSubGeneration;
+      ccBtn.classList.add("is-loading");
+      try {
+        await this.plugin?.recognition?.startMediaLiveSubtitles?.(mediaEl, selectedSubLang, {
+          onSubtitleText: (text) => {
+            if (generation !== liveSubGeneration || !subSessionEnabled) return;
+            showLiveSubtitle(text);
+          },
+          onError: (error) => {
+            if (generation !== liveSubGeneration) return;
+            avakNotice(fa ? `خطای زیرنویس زنده: ${String(error?.message || error).slice(0, 100)}` : `Live subtitle error: ${String(error?.message || error).slice(0, 100)}`, { type: "error" });
+          },
+        });
+      } catch (error) {
+        subSessionEnabled = false;
+        subLocalEnabled = false;
+        ccBtn.classList.remove("is-active");
+        subOverlay?.classList.add("is-hidden");
+        avakNotice(fa ? `شروع زیرنویس ناموفق بود: ${String(error?.message || error).slice(0, 100)}` : `Could not start subtitles: ${String(error?.message || error).slice(0, 100)}`, { type: "error" });
+      } finally {
+        if (generation === liveSubGeneration) {
+          liveSubStarting = false;
           ccBtn.classList.remove("is-loading");
-          ccBtn.textContent = "CC";
-          if (subSessionEnabled && selectedSubLang !== lang && tfile) {
-            const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
-            window.setTimeout(() => runWindowGeneration(current, false), 0);
-          } else if (subSessionEnabled && subLocalEnabled && !mediaEl.paused && !mediaEl.ended) {
-            // Keep following the playhead. If recognition took longer than playback,
-            // jump forward to the current position instead of transcribing old footage.
-            const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
-            window.setTimeout(() => maybeFetchSubtitleWindow?.(current), 120);
-          }
         }
-      };
+      }
+    };
 
-      maybeFetchSubtitleWindow = (curSec) => {
-        if (!subSessionEnabled || !subLocalEnabled || isGeneratingWindow) return;
-        const lang = selectedSubLang;
-        if (!isTimeCovered(curSec, lang)) {
-          runWindowGeneration(curSec, true);
-        } else if (!isTimeCovered(curSec + PREFETCH_AHEAD_SEC, lang)) {
-          const ranges = this.subtitleRangesCache.get(getCueCacheKey(lang)) || [];
-          const curRange = ranges.find((r) => curSec >= r.start && curSec <= r.end);
-          const nextStart = curRange ? Math.max(0, curRange.end - 1) : curSec + PREFETCH_AHEAD_SEC;
-          runWindowGeneration(nextStart, true);
-        }
-      };
-
-      subLangSelect.addEventListener("change", async (e) => {
-        e.stopPropagation();
-        selectedSubLang = subLangSelect.value || getDefaultSubLang();
-        activeCues = [];
-        syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
-        if (!tfile) {
-          avakNotice(
-            fa ? "برای تولید زیرنویس آفلاین، ویدیو باید به‌صورت فایل داخل والت باشد." : "Offline subtitles require a video file stored inside the vault.",
-            { type: "warning" }
-          );
-          return;
-        }
-        const cached = this.subtitleCuesCache.get(getCueCacheKey(selectedSubLang));
-        subSessionEnabled = true;
-        subLocalEnabled = true;
-        if (cached?.length) {
-          activeCues = cached;
-          ccBtn.classList.add("is-active");
-          subOverlay?.classList.remove("is-hidden");
-          syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
-        } else {
-          ccBtn.classList.remove("is-active");
-          await runWindowGeneration(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0, false);
-        }
-      });
-
-      ccBtn.addEventListener("click", async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-
-        if (!tfile) {
-          avakNotice(
-            fa ? "فایل ویدیو در والت پیدا نشد؛ برای زیرنویس آفلاین آن را داخل والت قرار دهید." : "Video file not found in the vault. Move it into the vault to generate offline subtitles.",
-            { type: "warning" }
-          );
-          return;
-        }
-
-        if (subSessionEnabled) {
-          subSessionEnabled = false;
-          subLocalEnabled = false;
-          ccBtn.classList.remove("is-active");
-          subOverlay?.classList.add("is-hidden");
-          syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
-          return;
-        }
-
-        subSessionEnabled = true;
-        subLocalEnabled = true;
-        ccBtn.classList.add("is-active");
-        subOverlay?.classList.remove("is-hidden");
-        const cur = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
-        if (isTimeCovered(cur, selectedSubLang)) {
-          activeCues = this.subtitleCuesCache.get(getCueCacheKey(selectedSubLang)) || [];
-          syncSubtitle(cur);
-        } else {
-          await runWindowGeneration(cur, false);
-        }
-      });
-
-      rightZone.append(subLangSelect, ccBtn);
+    const subLangSelect = document.createElement("select");
+    subLangSelect.className = "vt-sub-lang-select";
+    subLangSelect.title = fa ? "زبان زیرنویس این فیلم" : "Subtitle language for this video";
+    subLangSelect.setAttribute("aria-label", subLangSelect.title);
+    subLangSelect.dir = fa ? "rtl" : "ltr";
+    for (const code of LANGUAGE_OPTIONS) {
+      const opt = document.createElement("option");
+      const label = LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
+      opt.value = code;
+      opt.textContent = fa ? label : (label + " (" + code.toUpperCase() + ")");
+      opt.title = label;
+      if (code === selectedSubLang) opt.selected = true;
+      subLangSelect.appendChild(opt);
     }
+    subLangSelect.value = selectedSubLang;
+    subLangSelect.addEventListener("mousedown", (e) => e.stopPropagation());
+    subLangSelect.addEventListener("click", (e) => e.stopPropagation());
 
+    const ccBtn = document.createElement("button");
+    ccBtn.type = "button";
+    ccBtn.className = "vt-ghost-step-btn vt-sub-cc-btn";
+    ccBtn.textContent = "CC";
+    ccBtn.title = fa ? "زیرنویس زنده آفلاین (TinyASR)" : "Live offline subtitles (TinyASR)";
+
+    subLangSelect.addEventListener("change", async (e) => {
+      e.stopPropagation();
+      selectedSubLang = subLangSelect.value || getDefaultSubLang();
+      activeCues = [];
+      clearLiveSubtitle();
+      if (subSessionEnabled) {
+        ccBtn.classList.add("is-loading");
+        try {
+          await this.plugin?.recognition?.resetMediaLiveSubtitlesStream?.(selectedSubLang);
+        } catch (error) {
+          avakNotice(fa ? `تغییر زبان ناموفق بود: ${String(error?.message || error).slice(0, 90)}` : `Could not change subtitle language: ${String(error?.message || error).slice(0, 90)}`, { type: "error" });
+        } finally {
+          ccBtn.classList.remove("is-loading");
+        }
+      }
+    });
+
+    ccBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      subSessionEnabled = !subSessionEnabled;
+      subLocalEnabled = subSessionEnabled;
+      ccBtn.classList.toggle("is-active", subSessionEnabled);
+      subOverlay?.classList.toggle("is-hidden", !subSessionEnabled);
+      if (subSessionEnabled) await startLiveSubtitles();
+      else await stopLiveSubtitles();
+    });
+    rightZone.append(subLangSelect, ccBtn);
     let fsBtn = null;
     if (isVideo) {
       fsBtn = document.createElement("button");
@@ -808,7 +747,12 @@ export class AvakEmbeddedAudioManager {
     const syncSubtitle = (curSec) => {
       if (!subCueEl || !subOverlay) return;
       const globalOn = this.plugin?.settings?.videoSubtitlesEnabled !== false;
-      if (!globalOn || !subLocalEnabled || !activeCues.length) {
+      if (liveTextBuffer && globalOn && subLocalEnabled && subSessionEnabled) {
+        subCueEl.textContent = liveTextBuffer;
+        subCueEl.classList.add("is-visible");
+        return;
+      }
+      if (!globalOn || !subLocalEnabled || !subSessionEnabled || !activeCues.length) {
         subCueEl.textContent = "";
         subCueEl.classList.remove("is-visible");
         return;
@@ -835,7 +779,7 @@ export class AvakEmbeddedAudioManager {
       seekbarCtrl.updateProgress(cur, dur);
       if (isVideo) {
         syncSubtitle(cur);
-        if (typeof maybeFetchSubtitleWindow === "function") maybeFetchSubtitleWindow(cur);
+
       }
     };
 
@@ -858,12 +802,15 @@ export class AvakEmbeddedAudioManager {
       syncPlayState();
       syncProgress();
     };
+    const onLivePause = () => this.plugin?.recognition?.pauseMediaLiveSubtitles?.();
+    const onLivePlay = () => this.plugin?.recognition?.resumeMediaLiveSubtitles?.();
+    const onLiveSeeked = () => {
+      clearLiveSubtitle();
+      if (subSessionEnabled) this.plugin?.recognition?.resetMediaLiveSubtitlesStream?.(selectedSubLang).catch(() => {});
+    };
     const onTime = () => {
       syncProgress();
-      if (isVideo && maybeFetchSubtitleWindow) {
-        const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
-        maybeFetchSubtitleWindow(current);
-      }
+
     };
     const onVolumeChange = () => volCtrl.sync();
     let fsIdleTimer = null;
@@ -906,6 +853,11 @@ export class AvakEmbeddedAudioManager {
     mediaEl.addEventListener("progress", onTime);
     mediaEl.addEventListener("play", onPlay);
     mediaEl.addEventListener("pause", onPauseOrEnd);
+    if (isVideo) {
+      mediaEl.addEventListener("seeked", onLiveSeeked);
+      mediaEl.addEventListener("pause", onLivePause);
+      mediaEl.addEventListener("play", onLivePlay);
+    }
     mediaEl.addEventListener("ended", onPauseOrEnd);
     mediaEl.addEventListener("volumechange", onVolumeChange);
     if (isVideo) {
@@ -930,6 +882,13 @@ export class AvakEmbeddedAudioManager {
       mediaEl.removeEventListener("play", onPlay);
       mediaEl.removeEventListener("pause", onPauseOrEnd);
       mediaEl.removeEventListener("ended", onPauseOrEnd);
+      if (isVideo) {
+        mediaEl.removeEventListener("seeked", onLiveSeeked);
+        mediaEl.removeEventListener("pause", onLivePause);
+        mediaEl.removeEventListener("play", onLivePlay);
+        clearLiveSubTimer();
+        stopLiveSubtitles();
+      }
       mediaEl.removeEventListener("volumechange", onVolumeChange);
       volCtrl.dispose();
       if (isVideo) {
@@ -971,7 +930,6 @@ export class AvakEmbeddedAudioManager {
 
     const bgRgba = hexToRgba(bgHex, opacity);
     document.querySelectorAll(".vt-video-sub-overlay").forEach((el) => {
-      el.classList.toggle("is-hidden", !enabled);
       el.style.setProperty("--vt-sub-size", `${fontSize}px`);
       el.style.setProperty("--vt-sub-color", color);
       el.style.setProperty("--vt-sub-bg", bgRgba);
@@ -1071,58 +1029,6 @@ export class AvakEmbeddedAudioManager {
     return cues;
   }
 
-  async generateOfflineSubtitlesForVideo(tfile, language = "fa", range = null, durationSec = 0, onStatus = null) {
-    const rec = this.plugin?.recognition;
-    if (!rec || !tfile) return [];
-
-    const lang = language || this.plugin?.settings?.language || "fa";
-    const cacheKey = `${tfile.path}::${lang}`;
-    const buf = await this.app.vault.readBinary(tfile);
-    const fObj = new File([buf], tfile.name, {
-      type: guessMediaMimeType(tfile.name),
-    });
-    fObj._avakVaultPath = tfile.path;
-
-    // اجبار به استفاده از موتور داخلی TinyASR (آفلاین و بدون API)
-    const prevEngineMode = this.plugin.settings.engineMode;
-    this.plugin.settings.engineMode = "offline";
-    let cues = [];
-    try {
-      await rec.transcribeFile(fObj, lang, range, {
-        skipAutoSave: true,
-        includeTimestamps: false,
-        addAudioToFrontmatter: false,
-        preloadedBuffer: buf,
-        onStatus: (st) => onStatus?.(st),
-        onFileProgress: (p) => onStatus?.(`${p.percent}%`),
-        onComplete: (text, _savedPath, wordTimings) => {
-          const spanDur = range && Number.isFinite(range.end) ? Math.max(1, range.end - (range.start || 0)) : durationSec;
-          cues = this.buildSubtitleCuesFromTimings(wordTimings, text, spanDur);
-          if (range && Number.isFinite(range.start) && (!Array.isArray(wordTimings) || !wordTimings.length)) {
-            for (const c of cues) {
-              c.start += range.start;
-              c.end += range.start;
-            }
-          }
-        },
-      });
-    } finally {
-      this.plugin.settings.engineMode = prevEngineMode;
-    }
-
-    if (range && Number.isFinite(range.start) && Number.isFinite(range.end)) {
-      const ranges = this.subtitleRangesCache.get(cacheKey) || [];
-      ranges.push({ start: range.start, end: range.end });
-      this.subtitleRangesCache.set(cacheKey, ranges);
-    }
-
-    if (cues.length) {
-      const existing = this.subtitleCuesCache.get(cacheKey) || [];
-      const merged = [...existing, ...cues].sort((a, b) => a.start - b.start);
-      this.subtitleCuesCache.set(cacheKey, merged);
-    }
-    return cues;
-  }
 
   dispose() {
     this.disable();

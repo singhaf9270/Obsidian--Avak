@@ -1,0 +1,24 @@
+name: Validate live video subtitles
+on:
+  push:
+    branches:
+      - live-video-subtitles
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - name: Check changed JavaScript syntax
+        run: |
+          node --check src/audio/media-element-capture.js
+          node --check src/audio/pcm-worklet.js
+          node --check src/engine/recognition-manager.js
+          node --check src/ui/player/embedded-audio.js
+      - run: npm run build
