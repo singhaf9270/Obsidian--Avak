@@ -1,4 +1,15 @@
 # Avak Plugin — Changelog
+## [1.1.9] - 2026-12-24
+
+### ✨ New Features
+
+- **Target Note Picker in File Transcriber (Open or Closed Notes):** Added a "Target note" selector with quick vault-wide fuzzy search inside the audio/video transcription modal; transcripts and audio frontmatter paths are appended directly to the chosen note even if it is currently closed.
+- **Offline Video Subtitles (TinyASR):** Added a `CC` button to Avak's custom embedded video player to generate fully offline subtitles using the built-in TinyASR engine (no internet or API required), with automatic RTL detection for Persian text and time-synced display/auto-hide for each cue.
+- **True Fullscreen Video with Subtitles:** Unified the video element, subtitle overlay, and playback controls inside a single container (`.vt-video-stage`) so subtitles remain visible and properly positioned when resizing or entering fullscreen mode.
+
+### ⚙️ Settings & UI Improvements
+
+- **Video Subtitle Customization:** Added a dedicated subtitle settings section in the Audio & Review tab, including enable/disable toggle, font size, text color, background color and opacity, bottom offset, and time offset (delay/advance in seconds) with instant live updates on open players.
 
 ## [1.1.7] - 2026-12-22
 
