@@ -372,3 +372,50 @@ export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app =
   target.to = clampedCursor;
   return true;
 }
+
+export function createTargetFromNoteFile(app, tfile) {
+  if (!tfile) {
+    return {
+      type: "none",
+      domEl: null,
+      editor: null,
+      from: null,
+      to: null,
+      filePath: null,
+      fileName: null,
+      appendToEnd: true,
+    };
+  }
+
+  const leaves = app?.workspace?.getLeavesOfType?.("markdown") || [];
+  const matchingLeaf = leaves.find(
+    (leaf) => leaf?.view?.file?.path === tfile.path && leaf?.view?.editor
+  );
+
+  if (matchingLeaf) {
+    const editor = matchingLeaf.view.editor;
+    const from = clampEditorPos(editor, editor.getCursor("from"));
+    const to = clampEditorPos(editor, editor.getCursor("to"));
+    return {
+      type: "editor",
+      domEl: null,
+      editor,
+      from,
+      to,
+      filePath: tfile.path,
+      fileName: tfile.basename,
+      appendToEnd: true,
+    };
+  }
+
+  return {
+    type: "file",
+    domEl: null,
+    editor: null,
+    from: null,
+    to: null,
+    filePath: tfile.path,
+    fileName: tfile.basename,
+    appendToEnd: true,
+  };
+}

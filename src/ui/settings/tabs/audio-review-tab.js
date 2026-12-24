@@ -279,4 +279,98 @@ export function renderAudioReviewTab(panel, t, fa) {
       await this.plugin.saveSettings();
     });
   });
+
+  panel.createEl("h3", {
+    cls: "vt-settings-section-title",
+    text: fa ? "زیرنویس روی فیلم (TinyASR آفلاین)" : "Video Subtitles (Offline TinyASR)",
+  });
+
+  const applySubStyle = () => {
+    this.plugin.embeddedAudioManager?.applySubtitleSettings?.();
+  };
+
+  new Setting(panel)
+    .setName(fa ? "فعال‌سازی زیرنویس روی فیلم" : "Enable video subtitles")
+    .setDesc(fa ? "نمایش لایه زیرنویس روی پخش‌کننده اختصاصی ویدیو." : "Show subtitle overlay on Avak's custom video player.")
+    .addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.videoSubtitlesEnabled !== false).onChange(async (val) => {
+        this.plugin.settings.videoSubtitlesEnabled = val;
+        await this.plugin.saveSettings();
+        applySubStyle();
+      })
+    );
+
+  new Setting(panel)
+    .setName(fa ? "اندازه فونت زیرنویس (پیکسل)" : "Subtitle font size (px)")
+    .addSlider((slider) =>
+      slider
+        .setLimits(12, 36, 1)
+        .setValue(this.plugin.settings.videoSubtitleFontSize ?? 18)
+        .setDynamicTooltip()
+        .onChange(async (val) => {
+          this.plugin.settings.videoSubtitleFontSize = val;
+          await this.plugin.saveSettings();
+          applySubStyle();
+        })
+    );
+
+  new Setting(panel)
+    .setName(fa ? "رنگ متن زیرنویس" : "Subtitle text color")
+    .addColorPicker((cp) =>
+      cp.setValue(this.plugin.settings.videoSubtitleColor || "#ffffff").onChange(async (val) => {
+        this.plugin.settings.videoSubtitleColor = val;
+        await this.plugin.saveSettings();
+        applySubStyle();
+      })
+    );
+
+  new Setting(panel)
+    .setName(fa ? "رنگ و شفافیت پس‌زمینه زیرنویس" : "Subtitle background color & opacity")
+    .addColorPicker((cp) =>
+      cp.setValue(this.plugin.settings.videoSubtitleBgColor || "#000000").onChange(async (val) => {
+        this.plugin.settings.videoSubtitleBgColor = val;
+        await this.plugin.saveSettings();
+        applySubStyle();
+      })
+    )
+    .addSlider((slider) =>
+      slider
+        .setLimits(0, 1, 0.05)
+        .setValue(this.plugin.settings.videoSubtitleBgOpacity ?? 0.65)
+        .setDynamicTooltip()
+        .onChange(async (val) => {
+          this.plugin.settings.videoSubtitleBgOpacity = val;
+          await this.plugin.saveSettings();
+          applySubStyle();
+        })
+    );
+
+  new Setting(panel)
+    .setName(fa ? "فاصله زیرنویس از پایین تصویر (پیکسل)" : "Subtitle bottom offset (px)")
+    .addSlider((slider) =>
+      slider
+        .setLimits(4, 100, 2)
+        .setValue(this.plugin.settings.videoSubtitleBottomOffset ?? 16)
+        .setDynamicTooltip()
+        .onChange(async (val) => {
+          this.plugin.settings.videoSubtitleBottomOffset = val;
+          await this.plugin.saveSettings();
+          applySubStyle();
+        })
+    );
+
+  new Setting(panel)
+    .setName(fa ? "تأخیر / جلو انداختن زیرنویس (ثانیه)" : "Subtitle time offset (seconds)")
+    .setDesc(fa ? "عدد منفی زیرنویس را جلو می‌اندازد و عدد مثبت با تأخیر نشان می‌دهد (مثلاً -0.5 یا +1.2)." : "Negative shows earlier, positive delays (e.g. -0.5 or +1.2).")
+    .addText((text) => {
+      text.inputEl.type = "number";
+      text.inputEl.step = "0.1";
+      text.inputEl.setAttribute("dir", "ltr");
+      text.setValue(String(this.plugin.settings.videoSubtitleOffsetSec ?? 0)).onChange(async (val) => {
+        const num = parseFloat(val);
+        this.plugin.settings.videoSubtitleOffsetSec = Number.isFinite(num) ? num : 0;
+        await this.plugin.saveSettings();
+        applySubStyle();
+      });
+    });
 }

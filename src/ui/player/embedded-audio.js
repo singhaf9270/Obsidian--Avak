@@ -13,7 +13,8 @@ export class AvakEmbeddedAudioManager {
     this.observer = null;
     this.scanRaf = null;
     this.pendingRoots = new Set();
-    this.instances = new Map(); // embedEl -> { mediaEl, isVideo, playerEl, cleanup }
+    this.instances = new Map(); // embedEl -> { mediaEl, isVideo, playerEl, syncSubtitle, cleanup }
+    this.subtitleCuesCache = new Map(); // vaultPath -> [{ start, end, text }]
   }
 
   get fa() {
@@ -146,6 +147,13 @@ export class AvakEmbeddedAudioManager {
     this.instances.clear();
     // Sweep any orphaned or cloned players from hot-reloads or cached DOM
     try {
+      document.querySelectorAll(".vt-video-stage").forEach((stageEl) => {
+        try {
+          const vid = stageEl.querySelector("video");
+          if (vid && stageEl.parentNode) stageEl.parentNode.insertBefore(vid, stageEl);
+          stageEl.remove();
+        } catch { /* ignored */ }
+      });
       document.querySelectorAll(".vt-embed-player").forEach((el) => {
         try { el.remove(); } catch { /* ignored */ }
       });
@@ -307,11 +315,30 @@ export class AvakEmbeddedAudioManager {
     embedEl.classList.add("vt-embed-enhanced", isVideo ? "is-video" : "is-audio");
     embedEl.dataset.avakAudioEnhanced = "1";
 
+    let videoStage = null;
+    let subOverlay = null;
+    let subCueEl = null;
+    let activeCues = (isVideo && tfile?.path && this.subtitleCuesCache.get(tfile.path)) || [];
+    let subLocalEnabled = this.plugin?.settings?.videoSubtitlesEnabled !== false;
+
     if (isVideo) {
       mediaEl.classList.add("vt-embed-video-el");
       mediaEl.controls = false;
       mediaEl.removeAttribute("controls");
       mediaEl.setAttribute("playsinline", "");
+
+      videoStage = document.createElement("div");
+      videoStage.className = "vt-video-stage";
+      mediaEl.parentNode?.insertBefore(videoStage, mediaEl);
+      videoStage.appendChild(mediaEl);
+
+      subOverlay = document.createElement("div");
+      subOverlay.className = "vt-video-sub-overlay";
+      subCueEl = document.createElement("div");
+      subCueEl.className = "vt-video-sub-cue";
+      subCueEl.setAttribute("dir", "auto");
+      subOverlay.appendChild(subCueEl);
+      videoStage.appendChild(subOverlay);
     } else {
       mediaEl.classList.add("vt-embed-native-hidden");
     }
@@ -557,6 +584,49 @@ export class AvakEmbeddedAudioManager {
     volCtrl.applySavedToMedia(mediaEl);
     rightZone.appendChild(volCtrl.el);
 
+    if (isVideo && tfile) {
+      const ccBtn = document.createElement("button");
+      ccBtn.type = "button";
+      ccBtn.className = "vt-ghost-step-btn vt-sub-cc-btn" + (subLocalEnabled && activeCues.length ? " is-active" : "");
+      ccBtn.textContent = "CC";
+      ccBtn.title = fa ? "زیرنویس آفلاین (TinyASR)" : "Offline Subtitles (TinyASR)";
+      ccBtn.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (activeCues.length) {
+          subLocalEnabled = !subLocalEnabled;
+          ccBtn.classList.toggle("is-active", subLocalEnabled);
+          subOverlay?.classList.toggle("is-hidden", !subLocalEnabled);
+          syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+          return;
+        }
+
+        ccBtn.disabled = true;
+        ccBtn.textContent = "…";
+        try {
+          activeCues = await this.generateOfflineSubtitlesForVideo(tfile, (st) => {
+            ccBtn.title = st;
+          });
+          if (activeCues.length) {
+            subLocalEnabled = true;
+            ccBtn.classList.add("is-active");
+            subOverlay?.classList.remove("is-hidden");
+            syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+            avakNotice(fa ? "زیرنویس آفلاین آماده شد." : "Offline subtitles ready.", { type: "success" });
+          } else {
+            avakNotice(fa ? "گفتاری در فیلم تشخیص داده نشد." : "No speech detected in video.", { type: "warning" });
+          }
+        } catch (_) {
+          avakNotice(fa ? "تولید زیرنویس ناموفق بود." : "Failed to generate subtitles.", { type: "error" });
+        } finally {
+          ccBtn.disabled = false;
+          ccBtn.textContent = "CC";
+        }
+      });
+      rightZone.appendChild(ccBtn);
+    }
+
     let fsBtn = null;
     if (isVideo) {
       fsBtn = document.createElement("button");
@@ -575,10 +645,35 @@ export class AvakEmbeddedAudioManager {
     controlsRow.append(leftZone, centerZone, rightZone);
     player.append(seekbarCtrl.el, controlsRow);
 
+    const syncSubtitle = (curSec) => {
+      if (!subCueEl || !subOverlay) return;
+      const globalOn = this.plugin?.settings?.videoSubtitlesEnabled !== false;
+      if (!globalOn || !subLocalEnabled || !activeCues.length) {
+        subCueEl.textContent = "";
+        subCueEl.classList.remove("is-visible");
+        return;
+      }
+      const offset = Number(this.plugin?.settings?.videoSubtitleOffsetSec) || 0;
+      const t = curSec - offset;
+      const hit = activeCues.find((c) => t >= c.start && t <= c.end);
+      if (hit) {
+        if (subCueEl.textContent !== hit.text) {
+          subCueEl.textContent = hit.text;
+          const isRtl = /[\u0600-\u06FF]/.test(hit.text);
+          subCueEl.setAttribute("dir", isRtl ? "rtl" : "ltr");
+        }
+        subCueEl.classList.add("is-visible");
+      } else {
+        subCueEl.textContent = "";
+        subCueEl.classList.remove("is-visible");
+      }
+    };
+
     const syncProgress = () => {
       const cur = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
       const dur = Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : 0;
       seekbarCtrl.updateProgress(cur, dur);
+      if (isVideo) syncSubtitle(cur);
     };
 
     const syncPlayState = () => {
@@ -623,6 +718,7 @@ export class AvakEmbeddedAudioManager {
     }
 
     embedEl.appendChild(player);
+    if (isVideo) this.applySubtitleSettings();
     syncProgress();
     syncPlayState();
 
@@ -642,10 +738,129 @@ export class AvakEmbeddedAudioManager {
         mediaEl.removeEventListener("dblclick", onVideoDblClick);
         document.removeEventListener("fullscreenchange", onFsChange);
         document.removeEventListener("webkitfullscreenchange", onFsChange);
+        if (videoStage && videoStage.parentNode) {
+          videoStage.parentNode.insertBefore(mediaEl, videoStage);
+          videoStage.remove();
+        }
       }
     };
 
-    this.instances.set(embedEl, { mediaEl, isVideo, playerEl: player, cleanup });
+    this.instances.set(embedEl, { mediaEl, isVideo, playerEl: player, syncSubtitle, cleanup });
+  }
+
+  applySubtitleSettings() {
+    const s = this.plugin?.settings || {};
+    const enabled = s.videoSubtitlesEnabled !== false;
+    const fontSize = Math.max(12, Math.min(36, Number(s.videoSubtitleFontSize) || 18));
+    const color = s.videoSubtitleColor || "#ffffff";
+    const bgHex = s.videoSubtitleBgColor || "#000000";
+    const opacity = Math.max(0, Math.min(1, Number(s.videoSubtitleBgOpacity ?? 0.65)));
+    const bottom = Math.max(4, Math.min(120, Number(s.videoSubtitleBottomOffset ?? 16)));
+
+    const hexToRgba = (hex, a) => {
+      const m = String(hex).replace("#", "").match(/^([0-9a-f]{6})$/i);
+      if (!m) return `rgba(0, 0, 0, ${a})`;
+      const n = parseInt(m[1], 16);
+      return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+    };
+
+    const bgRgba = hexToRgba(bgHex, opacity);
+    document.querySelectorAll(".vt-video-sub-overlay").forEach((el) => {
+      el.classList.toggle("is-hidden", !enabled);
+      el.style.setProperty("--vt-sub-size", `${fontSize}px`);
+      el.style.setProperty("--vt-sub-color", color);
+      el.style.setProperty("--vt-sub-bg", bgRgba);
+      el.style.setProperty("--vt-sub-bottom", `${bottom}px`);
+    });
+
+    for (const inst of this.instances.values()) {
+      if (inst?.isVideo && typeof inst.syncSubtitle === "function" && inst.mediaEl) {
+        inst.syncSubtitle(Number.isFinite(inst.mediaEl.currentTime) ? inst.mediaEl.currentTime : 0);
+      }
+    }
+  }
+
+  buildSubtitleCuesFromTimings(tuples = []) {
+    if (!Array.isArray(tuples) || !tuples.length) return [];
+    const cues = [];
+    let curWords = [];
+    let curStart = 0;
+    let curEnd = 0;
+    let curSent = null;
+
+    const flush = () => {
+      if (!curWords.length) return;
+      const text = curWords.join(" ").replace(/\s+([.,!?;:،؛؟])/g, "$1").trim();
+      if (text) {
+        cues.push({
+          start: curStart,
+          end: Math.max(curStart + 0.4, curEnd),
+          text,
+        });
+      }
+      curWords = [];
+      curSent = null;
+    };
+
+    for (const t of tuples) {
+      const word = String(t[0] || "").trim();
+      if (!word) continue;
+      const s = (Number(t[1]) || 0) / 100;
+      const e = (Number(t[2]) || 0) / 100;
+      const sid = t[3] ?? 0;
+
+      const gapTooLarge = curWords.length > 0 && s - curEnd > 1.2;
+      const sentChanged = curSent !== null && sid !== curSent;
+      const tooLong = curWords.length >= 10;
+
+      if (curWords.length > 0 && (sentChanged || gapTooLarge || tooLong)) {
+        flush();
+      }
+      if (!curWords.length) {
+        curStart = s;
+        curSent = sid;
+      }
+      curWords.push(word);
+      curEnd = Math.max(curEnd, e);
+    }
+    flush();
+    return cues;
+  }
+
+  async generateOfflineSubtitlesForVideo(tfile, onStatus) {
+    const rec = this.plugin?.recognition;
+    if (!rec || !tfile) return [];
+
+    const buf = await this.app.vault.readBinary(tfile);
+    const fObj = new File([buf], tfile.name, {
+      type: guessMediaMimeType(tfile.name),
+    });
+    fObj._avakVaultPath = tfile.path;
+
+    // اجبار به استفاده از موتور داخلی TinyASR (آفلاین و بدون API)
+    const prevEngineMode = this.plugin.settings.engineMode;
+    this.plugin.settings.engineMode = "offline";
+    let cues = [];
+    try {
+      await rec.transcribeFile(fObj, this.plugin.settings.language || "fa", null, {
+        skipAutoSave: true,
+        includeTimestamps: false,
+        addAudioToFrontmatter: false,
+        preloadedBuffer: buf,
+        onStatus: (st) => onStatus?.(st),
+        onFileProgress: (p) => onStatus?.(`${p.percent}%`),
+        onComplete: (_text, _savedPath, wordTimings) => {
+          cues = this.buildSubtitleCuesFromTimings(wordTimings);
+        },
+      });
+    } finally {
+      this.plugin.settings.engineMode = prevEngineMode;
+    }
+
+    if (cues.length) {
+      this.subtitleCuesCache.set(tfile.path, cues);
+    }
+    return cues;
   }
 
   dispose() {

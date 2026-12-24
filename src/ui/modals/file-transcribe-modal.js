@@ -1,9 +1,9 @@
-import { Menu, Modal, setIcon } from "obsidian";
+import { FuzzySuggestModal, Menu, Modal, setIcon } from "obsidian";
 import { MEDIA_EXTENSIONS_RE } from "../../constants/app.js";
 import { getUiText } from "../../constants/i18n.js";
 import { LANGUAGE_LABELS, LANGUAGE_OPTIONS, TINYASR_ASSETS } from "../../constants/languages.js";
 import { hasAvakTimestamps, shiftAvakTimestamps, stripAvakTimestamps } from "../../core/timestamps.js";
-import { insertAtCapturedTarget, insertIntoPinnedTarget } from "../../editor/target-manager.js";
+import { createTargetFromNoteFile, insertAtCapturedTarget, insertIntoPinnedTarget } from "../../editor/target-manager.js";
 import { getActiveApiProfile } from "../../engine/api-client.js";
 import { createMediaFileItem } from "../components/media-file-item.js";
 import { safeNormalizePath } from "../../utils/folder-filter.js";
@@ -20,6 +20,40 @@ import { avakNotice } from "../../utils/notice.js";
 import { clearFileCheckpoint, loadFileCheckpoint, loadLastBenchmark } from "../../utils/perf.js";
 import { attachMobileKeyboardWatcher, isMobilePlatform } from "../../utils/platform.js";
 import { formatEstimateDuration, formatSecondsClock, parseTimeTokenToSeconds } from "../../utils/time.js";
+
+class NoteTargetSuggestModal extends FuzzySuggestModal {
+  constructor(app, uiLanguage, onSelect) {
+    super(app);
+    this.uiLanguage = uiLanguage;
+    this.onSelect = onSelect;
+    const fa = uiLanguage === "fa";
+    this.setPlaceholder(
+      fa ? "نام یادداشت مقصد را جستجو کنید…" : "Search target note…"
+    );
+  }
+
+  getItems() {
+    return (this.app?.vault?.getMarkdownFiles?.() || [])
+      .slice()
+      .sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
+  }
+
+  getItemText(file) {
+    return file.path;
+  }
+
+  renderSuggestion(match, el) {
+    const file = match.item;
+    el.createDiv({ text: file.basename, cls: "vt-note-suggest-title" });
+    if (file.parent?.path && file.parent.path !== "/") {
+      el.createDiv({ text: file.parent.path, cls: "vt-note-suggest-path" });
+    }
+  }
+
+  onChooseItem(file) {
+    this.onSelect?.(file);
+  }
+}
 
 export class AudioFileTranscriptionModal extends Modal {
   constructor(app, recognition, target, language, uiLanguage = "fa", options = {}) {
@@ -421,6 +455,31 @@ export class AudioFileTranscriptionModal extends Modal {
 
     this.rangeInfoEl = this.rangeEl.createDiv({ cls: "vt-range-info" });
 
+    // --- انتخاب یادداشت مقصد (باز یا بسته) ---
+    const targetRow = bodyScroll.createDiv({ cls: "vt-target-note-row" });
+    const targetInfo = targetRow.createDiv({ cls: "vt-target-note-info" });
+    const targetIcon = targetInfo.createSpan({ cls: "vt-target-note-icon" });
+    setIcon(targetIcon, "file-text");
+    targetInfo.createSpan({
+      text: fa ? "یادداشت مقصد:" : "Target note:",
+      cls: "vt-target-note-label",
+    });
+    this.targetNoteNameEl = targetInfo.createSpan({ cls: "vt-target-note-name" });
+
+    this.chooseTargetBtn = targetRow.createEl("button", {
+      type: "button",
+      text: fa ? "انتخاب یادداشت" : "Choose note",
+      cls: "vt-mini-btn",
+    });
+    this.chooseTargetBtn.addEventListener("click", () => {
+      if (this.isBusy) return;
+      new NoteTargetSuggestModal(this.app, this.uiLanguage, (tfile) => {
+        this.target = createTargetFromNoteFile(this.app, tfile);
+        this.updateTargetNoteDisplay();
+      }).open();
+    });
+    this.updateTargetNoteDisplay();
+
     const statusRow = bodyScroll.createDiv({ cls: "vt-status-row" });
     this.statusEl = statusRow.createDiv({ cls: "vt-status-pill", text: fa ? "آماده" : "Ready" });
     this.tsToggleBtn = statusRow.createEl("button", {
@@ -652,6 +711,28 @@ export class AudioFileTranscriptionModal extends Modal {
           }
         }
       });
+    }
+  }
+
+  updateTargetNoteDisplay() {
+    if (!this.targetNoteNameEl) return;
+    const fa = this.uiLanguage === "fa";
+    if (this.target?.filePath) {
+      const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
+      const isOpen = leaves.some(
+        (leaf) => leaf?.view?.file?.path === this.target.filePath
+      );
+      const stateTag = isOpen ? "" : (fa ? " (بسته)" : " (closed)");
+      const displayName = this.target.fileName || this.target.filePath;
+      this.targetNoteNameEl.setText(`${displayName}${stateTag}`);
+      this.targetNoteNameEl.title = this.target.filePath;
+      this.targetNoteNameEl.classList.remove("is-empty");
+    } else {
+      this.targetNoteNameEl.setText(
+        fa ? "انتخاب نشده" : "None selected"
+      );
+      this.targetNoteNameEl.title = "";
+      this.targetNoteNameEl.classList.add("is-empty");
     }
   }
 
@@ -2445,12 +2526,12 @@ export class AudioFileTranscriptionModal extends Modal {
     const value = this.transcriptInput.value.replace(/\\n/g, "\n").trim();
     if (!value) return;
     const appendTarget = this.target ? { ...this.target, appendToEnd: true } : null;
-    let inserted = appendTarget
-      ? insertAtCapturedTarget(appendTarget, value, this.uiLanguage, this.app, { appendToEnd: true, newBlock: true })
-      : false;
-    if (!inserted && appendTarget?.filePath && this.plugin) {
+    let inserted = false;
+    if (appendTarget?.filePath) {
       const res = await insertIntoPinnedTarget(this.app, appendTarget, value, { appendToEnd: true, newBlock: true });
       inserted = Boolean(res?.inserted);
+    } else if (appendTarget) {
+      inserted = insertAtCapturedTarget(appendTarget, value, this.uiLanguage, this.app, { appendToEnd: true, newBlock: true });
     }
     if (!inserted) {
       try {
@@ -2929,7 +3010,13 @@ export class AudioFileTranscriptionModal extends Modal {
       this.syncPreviewActionButtons();
       this.statusEl.setText(hasText ? (fa ? "تکمیل شد" : "Complete") : (fa ? "متنی یافت نشد" : "No speech detected"));
       if (hasText && this.options.autoInsertToNote) {
-        const inserted = insertAtCapturedTarget(this.target, finalValue, this.uiLanguage, this.app, { appendToEnd: true, newBlock: true });
+        let inserted = false;
+        if (this.target?.filePath) {
+          const res = await insertIntoPinnedTarget(this.app, this.target, finalValue, { appendToEnd: true, newBlock: true });
+          inserted = Boolean(res?.inserted);
+        } else {
+          inserted = insertAtCapturedTarget(this.target, finalValue, this.uiLanguage, this.app, { appendToEnd: true, newBlock: true });
+        }
         if (inserted) {
           const notes = [fa ? "متن مستقیم به یادداشت منتقل شد" : "Transcript inserted into note"];
           if (completedSavedPath) {

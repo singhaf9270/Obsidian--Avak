@@ -4708,3 +4708,117 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
   font-weight: var(--font-medium);
   white-space: nowrap;
 }
+
+/* === Avak Update: Target Note Picker (Open or Closed Notes) === */
+.vt-target-note-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-top: 6px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.vt-target-note-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vt-target-note-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.vt-target-note-label {
+  font-size: 0.85em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.vt-target-note-name {
+  font-size: 0.88em;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vt-target-note-name.is-empty {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.vt-note-suggest-path {
+  font-size: 0.8em;
+  color: var(--text-muted);
+}
+
+/* === Avak Update: Video Stage & Subtitle Overlay (True Fullscreen Safe) === */
+.vt-video-stage {
+  position: relative;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  overflow: hidden;
+}
+
+.vt-video-sub-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--vt-sub-bottom, 16px);
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  padding-inline: 5%;
+  pointer-events: none;
+  transition: bottom 0.15s ease;
+}
+
+.vt-video-sub-overlay.is-hidden {
+  display: none !important;
+}
+
+.vt-video-sub-cue {
+  display: none;
+  max-width: min(92%, 780px);
+  padding: 5px 14px;
+  border-radius: 8px;
+  background: var(--vt-sub-bg, rgba(0, 0, 0, 0.65));
+  color: var(--vt-sub-color, #ffffff);
+  font-size: var(--vt-sub-size, 18px);
+  line-height: 1.65;
+  text-align: center;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.vt-video-sub-cue.is-visible {
+  display: inline-block;
+}
+
+.vt-sub-cc-btn.is-active {
+  color: var(--interactive-accent);
+  background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+  font-weight: var(--font-semibold);
+}
+
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-video-stage,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-video-stage {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+}

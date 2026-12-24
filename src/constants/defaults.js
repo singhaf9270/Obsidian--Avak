@@ -207,4 +207,11 @@ export const DEFAULT_SETTINGS = {
   frontmatterAudioKey: "audio",
   fileHistory: [],
   noteAudioBindings: {},
+  videoSubtitlesEnabled: true,
+  videoSubtitleFontSize: 18,
+  videoSubtitleColor: "#ffffff",
+  videoSubtitleBgColor: "#000000",
+  videoSubtitleBgOpacity: 0.65,
+  videoSubtitleBottomOffset: 16,
+  videoSubtitleOffsetSec: 0,
 };
