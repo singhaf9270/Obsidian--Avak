@@ -611,6 +611,7 @@ export class AvakEmbeddedAudioManager {
       subLangSelect.className = "vt-sub-lang-select";
       subLangSelect.title = fa ? "زبان زیرنویس این فیلم" : "Subtitle language for this video";
       subLangSelect.setAttribute("aria-label", subLangSelect.title);
+      subLangSelect.dir = fa ? "rtl" : "ltr";
       for (const code of LANGUAGE_OPTIONS) {
         const opt = document.createElement("option");
         const label = LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
@@ -1043,6 +1044,15 @@ export class AvakEmbeddedAudioManager {
             text,
           });
         }
+      }
+    }
+    // TinyASR word groups can be very close together. Clamp overlapping cues so
+    // the previous sentence cannot mask the next one on the video overlay.
+    cues.sort((a, b) => a.start - b.start);
+    for (let i = 0; i < cues.length - 1; i++) {
+      const nextStart = Number(cues[i + 1]?.start);
+      if (Number.isFinite(nextStart) && cues[i].end > nextStart) {
+        cues[i].end = Math.max(cues[i].start + 0.12, nextStart - 0.04);
       }
     }
     return cues;
