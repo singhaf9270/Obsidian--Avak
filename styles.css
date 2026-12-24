@@ -4778,7 +4778,8 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
   left: 0;
   right: 0;
   bottom: var(--vt-sub-bottom, 16px);
-  z-index: 10;
+  z-index: 2147483647;
+  transform: translateZ(0);
   display: flex;
   justify-content: center;
   padding-inline: 5%;
@@ -4807,7 +4808,27 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
 }
 
 .vt-video-sub-cue.is-visible {
-  display: inline-block;
+  display: inline-block !important;
+}
+
+.vt-sub-lang-select {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 4px;
+  margin: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-family: var(--font-monospace);
+  font-size: 10.5px;
+  font-weight: var(--font-semibold);
+  cursor: pointer;
+  outline: none;
+}
+.vt-sub-lang-select:hover:not(:disabled) {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
 }
 
 .vt-sub-cc-btn.is-active {
@@ -4816,9 +4837,83 @@ body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webki
   font-weight: var(--font-semibold);
 }
 
+/* تمام‌صفحه واقعی: پوشش ۱۰۰٪ صفحه + محو خودکار کنترلر */
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen {
+  position: relative !important;
+  display: block !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #000 !important;
+  overflow: hidden !important;
+}
+
 body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-video-stage,
 body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-video-stage {
-  flex: 1 1 auto;
-  width: 100%;
-  height: 100%;
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+}
+
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen video.vt-embed-video-el,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen video.vt-embed-video-el {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  object-fit: contain !important;
+}
+
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-embed-player,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-embed-player {
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  z-index: 2147483647 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.55) 70%, transparent 100%) !important;
+  color: #fff !important;
+  padding: 18px 20px 14px !important;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-embed-player .vt-ghost-icon-btn,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-embed-player .vt-ghost-step-btn,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-embed-player .vt-seek-times,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen .vt-embed-player .vt-seek-mid-title,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-embed-player .vt-ghost-icon-btn,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-embed-player .vt-ghost-step-btn,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-embed-player .vt-seek-times,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen .vt-embed-player .vt-seek-mid-title {
+  color: rgba(255, 255, 255, 0.9) !important;
+}
+
+/* مخفی شدن خودکار کنترلر و نشانگر ماوس در حالت تمام‌صفحه هنگام پخش */
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video.is-fs-idle:fullscreen,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video.is-fs-idle:-webkit-full-screen {
+  cursor: none !important;
+}
+
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video.is-fs-idle:fullscreen .vt-embed-player,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video.is-fs-idle:-webkit-full-screen .vt-embed-player {
+  opacity: 0 !important;
+  transform: translateY(14px) !important;
+  pointer-events: none !important;
+}
+
+/* جابجایی هوشمند زیرنویس به بالای کنترلر وقتی کنترلر در تمام‌صفحه دیده می‌شود */
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:fullscreen:not(.is-fs-idle) .vt-video-sub-overlay,
+body.avak-custom-audio-enabled .internal-embed.vt-embed-enhanced.is-video:-webkit-full-screen:not(.is-fs-idle) .vt-video-sub-overlay {
+  bottom: calc(var(--vt-sub-bottom, 16px) + 92px) !important;
 }

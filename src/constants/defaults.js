@@ -208,6 +208,7 @@ export const DEFAULT_SETTINGS = {
   fileHistory: [],
   noteAudioBindings: {},
   videoSubtitlesEnabled: true,
+  videoSubtitleLanguage: "auto",
   videoSubtitleFontSize: 18,
   videoSubtitleColor: "#ffffff",
   videoSubtitleBgColor: "#000000",

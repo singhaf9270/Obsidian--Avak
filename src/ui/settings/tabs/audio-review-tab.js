@@ -1,5 +1,6 @@
 import { Setting } from "obsidian";
 import { AVAK_HIGHLIGHT_COLORS } from "../../../constants/app.js";
+import { LANGUAGE_LABELS, LANGUAGE_OPTIONS } from "../../../constants/languages.js";
 import { applyAvakHighlightColorToDom } from "../../../sync/playback-highlighter.js";
 
 export function renderAudioReviewTab(panel, t, fa) {
@@ -299,6 +300,22 @@ export function renderAudioReviewTab(panel, t, fa) {
         applySubStyle();
       })
     );
+
+  new Setting(panel)
+    .setName(fa ? "زبان پیش‌فرض زیرنویس فیلم" : "Default video subtitle language")
+    .setDesc(fa ? "می‌توانید روی خود پخش‌کننده ویدیو هم زبان زیرنویس هر فیلم را جداگانه انتخاب کنید." : "You can also switch subtitle language per video directly on the player bar.")
+    .addDropdown((dropdown) => {
+      dropdown.addOption("auto", fa ? "هم‌زبان با تنظیم اصلی آواک" : "Same as Avak main language");
+      for (const code of LANGUAGE_OPTIONS) {
+        dropdown.addOption(code, LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code);
+      }
+      dropdown
+        .setValue(this.plugin.settings.videoSubtitleLanguage || "auto")
+        .onChange(async (val) => {
+          this.plugin.settings.videoSubtitleLanguage = val || "auto";
+          await this.plugin.saveSettings();
+        });
+    });
 
   new Setting(panel)
     .setName(fa ? "اندازه فونت زیرنویس (پیکسل)" : "Subtitle font size (px)")
