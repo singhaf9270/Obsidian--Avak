@@ -213,31 +213,39 @@ export class AvakEmbeddedAudioManager {
   }
 
   resolveEmbeddedFile(embedEl, mediaEl, sourcePath) {
-    const rawAttr = String(embedEl?.getAttribute?.("src") || embedEl?.getAttribute?.("alt") || "").trim();
-    const linkTarget = rawAttr.split("#")[0].split("|")[0].trim();
-    let tfile = null;
+    const candidates = [
+      embedEl?.getAttribute?.("src"),
+      embedEl?.getAttribute?.("alt"),
+      mediaEl?.getAttribute?.("src"),
+      mediaEl?.querySelector?.("source[src]")?.getAttribute?.("src"),
+      mediaEl?.currentSrc,
+      mediaEl?.src,
+    ].map((value) => String(value || "").trim()).filter(Boolean);
 
-    if (linkTarget && this.app?.metadataCache?.getFirstLinkpathDest) {
-      try {
-        tfile = this.app.metadataCache.getFirstLinkpathDest(linkTarget, sourcePath || "");
-      } catch { /* ignored */ }
-    }
-    if (!tfile && linkTarget && this.app?.vault?.getAbstractFileByPath) {
-      try {
-        const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(linkTarget));
-        if (direct && !Array.isArray(direct.children)) tfile = direct;
-      } catch { /* ignored */ }
+    let tfile = null;
+    let linkTarget = "";
+    for (const raw of candidates) {
+      const candidate = raw.split("#")[0].split("|")[0].trim();
+      if (!candidate) continue;
+      linkTarget = candidate;
+      if (this.app?.metadataCache?.getFirstLinkpathDest) {
+        try { tfile = this.app.metadataCache.getFirstLinkpathDest(candidate, sourcePath || ""); } catch { /* ignored */ }
+      }
+      if (!tfile && this.app?.vault?.getAbstractFileByPath) {
+        try {
+          const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(candidate));
+          if (direct && !Array.isArray(direct.children)) tfile = direct;
+        } catch { /* ignored */ }
+      }
+      if (tfile) break;
     }
 
     let displayName = tfile?.name || "";
     if (!displayName && linkTarget) {
-      displayName = linkTarget.split(/[\\/]/).pop() || linkTarget;
-    }
-    if (!displayName && mediaEl?.src) {
       try {
-        const cleanUrl = decodeURIComponent(mediaEl.src.split("?")[0]);
-        displayName = cleanUrl.split(/[\\/]/).pop() || "";
-      } catch { /* ignored */ }
+        const clean = decodeURIComponent(linkTarget.split("?")[0]);
+        displayName = clean.split(/[\\/]/).pop() || clean;
+      } catch { displayName = linkTarget.split(/[\\/]/).pop() || linkTarget; }
     }
     return { tfile, displayName: displayName || (this.fa ? "فایل رسانه‌ای" : "Media") };
   }
@@ -593,7 +601,7 @@ export class AvakEmbeddedAudioManager {
     rightZone.appendChild(volCtrl.el);
 
     let maybeFetchSubtitleWindow = null;
-    if (isVideo && tfile) {
+    if (isVideo) {
       const WINDOW_SEC = 90; // هر بار فقط ۹۰ ثانیه از موقعیت فعلی فیلم پردازش می‌شود
       const PREFETCH_AHEAD_SEC = 25;
       let isGeneratingWindow = false;
@@ -605,11 +613,18 @@ export class AvakEmbeddedAudioManager {
       subLangSelect.setAttribute("aria-label", subLangSelect.title);
       for (const code of LANGUAGE_OPTIONS) {
         const opt = document.createElement("option");
+        const label = LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
         opt.value = code;
-        opt.textContent = code.toUpperCase();
-        opt.title = LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code;
+        opt.textContent = fa ? label : (label + " (" + code.toUpperCase() + ")");
+        opt.title = label;
         if (code === selectedSubLang) opt.selected = true;
         subLangSelect.appendChild(opt);
+      }
+      subLangSelect.value = selectedSubLang;
+      if (!tfile) {
+        subLangSelect.title = fa
+          ? "انتخاب زبان؛ برای تولید زیرنویس، فایل ویدیو باید داخل والت باشد."
+          : "Choose a language. Offline subtitles require the video file to be inside the vault.";
       }
       subLangSelect.addEventListener("mousedown", (e) => e.stopPropagation());
       subLangSelect.addEventListener("click", (e) => e.stopPropagation());
@@ -626,7 +641,7 @@ export class AvakEmbeddedAudioManager {
       };
 
       const runWindowGeneration = async (startSec, silent = false) => {
-        if (isGeneratingWindow || !subSessionEnabled) return;
+        if (isGeneratingWindow || !subSessionEnabled || !tfile) return;
         const lang = selectedSubLang;
         const durSec = Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : 0;
         const winStart = Math.max(0, Math.floor(startSec));
@@ -681,6 +696,10 @@ export class AvakEmbeddedAudioManager {
           isGeneratingWindow = false;
           ccBtn.classList.remove("is-loading");
           ccBtn.textContent = "CC";
+          if (subSessionEnabled && selectedSubLang !== lang && tfile) {
+            const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
+            window.setTimeout(() => runWindowGeneration(current, false), 0);
+          }
         }
       };
 
@@ -700,19 +719,25 @@ export class AvakEmbeddedAudioManager {
       subLangSelect.addEventListener("change", async (e) => {
         e.stopPropagation();
         selectedSubLang = subLangSelect.value || getDefaultSubLang();
+        activeCues = [];
+        syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+        if (!tfile) {
+          avakNotice(
+            fa ? "برای تولید زیرنویس آفلاین، ویدیو باید به‌صورت فایل داخل والت باشد." : "Offline subtitles require a video file stored inside the vault.",
+            { type: "warning" }
+          );
+          return;
+        }
         const cached = this.subtitleCuesCache.get(getCueCacheKey(selectedSubLang));
-        if (cached && cached.length) {
+        subSessionEnabled = true;
+        subLocalEnabled = true;
+        if (cached?.length) {
           activeCues = cached;
-          subLocalEnabled = true;
-          subSessionEnabled = true;
           ccBtn.classList.add("is-active");
           subOverlay?.classList.remove("is-hidden");
           syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
         } else {
-          activeCues = [];
-          subSessionEnabled = true;
-          subLocalEnabled = true;
-          syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+          ccBtn.classList.remove("is-active");
           await runWindowGeneration(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0, false);
         }
       });
@@ -720,6 +745,14 @@ export class AvakEmbeddedAudioManager {
       ccBtn.addEventListener("click", async (e) => {
         e.preventDefault();
         e.stopPropagation();
+
+        if (!tfile) {
+          avakNotice(
+            fa ? "فایل ویدیو در والت پیدا نشد؛ برای زیرنویس آفلاین آن را داخل والت قرار دهید." : "Video file not found in the vault. Move it into the vault to generate offline subtitles.",
+            { type: "warning" }
+          );
+          return;
+        }
 
         if (subSessionEnabled) {
           subSessionEnabled = false;
