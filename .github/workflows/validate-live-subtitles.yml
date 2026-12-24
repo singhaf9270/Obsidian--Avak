@@ -15,4 +15,10 @@ jobs:
         with:
           node-version: 20
       - run: npm install --no-audit --no-fund
+      - name: Check changed JavaScript syntax
+        run: |
+          node --check src/audio/media-element-capture.js
+          node --check src/audio/pcm-worklet.js
+          node --check src/engine/recognition-manager.js
+          node --check src/ui/player/embedded-audio.js
       - run: npm run build
