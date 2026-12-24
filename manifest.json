@@ -1,11 +1,11 @@
 {
-\t"id": "voice-type",
-\t"name": "Avak",
-\t"version": "1.1.10",
-\t"minAppVersion": "1.13.0",
-\t"description": "Offline & API speech-to-text plugin with live dictation, single & batch audio/video transcription, audio-synced timestamps, custom embedded media player, voice commands, and direct Markdown note saving.",
-\t"author": "saeedghobadi",
-\t"authorUrl": "https://github.com/singhaf9270",
-\t"fundingUrl": "https://reymit.ir/singhaf9270",
-\t"isDesktopOnly": false
-}\n
+	"id": "voice-type",
+	"name": "Avak",
+	"version": "1.1.10",
+	"minAppVersion": "1.13.0",
+	"description": "Offline & API speech-to-text plugin with live dictation, single & batch audio/video transcription, audio-synced timestamps, custom embedded media player, voice commands, and direct Markdown note saving.",
+	"author": "saeedghobadi",
+	"authorUrl": "https://github.com/singhaf9270",
+	"fundingUrl": "https://reymit.ir/singhaf9270",
+	"isDesktopOnly": false
+}
