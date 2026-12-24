@@ -1,3 +1,13 @@
+# Changelog
+
+## 1.1.10
+
+- Fix video source resolution so embedded vault videos are recognized consistently by the subtitle generator.
+- Show a readable per-video subtitle language selector on the custom video player, including when a source cannot be resolved.
+- Queue subtitle generation for the newly selected language when the language is changed during an active transcription.
+- Improve subtitle selector sizing and contrast.
+- Align release metadata and validate tag, manifest, package, and minimum Obsidian version before publishing.
+
 # Avak Plugin — Changelog
 ## [1.1.9] - 2026-12-24
 
