@@ -602,8 +602,10 @@ export class AvakEmbeddedAudioManager {
 
     let maybeFetchSubtitleWindow = null;
     if (isVideo) {
-      const WINDOW_SEC = 90; // هر بار فقط ۹۰ ثانیه از موقعیت فعلی فیلم پردازش می‌شود
-      const PREFETCH_AHEAD_SEC = 25;
+      // Process only a short slice around the current playback position.
+      // The next slice is requested as playback approaches the uncovered area.
+      const WINDOW_SEC = 12;
+      const PREFETCH_AHEAD_SEC = 3;
       let isGeneratingWindow = false;
       let subSessionEnabled = false;
 
@@ -700,6 +702,11 @@ export class AvakEmbeddedAudioManager {
           if (subSessionEnabled && selectedSubLang !== lang && tfile) {
             const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
             window.setTimeout(() => runWindowGeneration(current, false), 0);
+          } else if (subSessionEnabled && subLocalEnabled && !mediaEl.paused && !mediaEl.ended) {
+            // Keep following the playhead. If recognition took longer than playback,
+            // jump forward to the current position instead of transcribing old footage.
+            const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
+            window.setTimeout(() => maybeFetchSubtitleWindow?.(current), 120);
           }
         }
       };
@@ -851,7 +858,13 @@ export class AvakEmbeddedAudioManager {
       syncPlayState();
       syncProgress();
     };
-    const onTime = () => syncProgress();
+    const onTime = () => {
+      syncProgress();
+      if (isVideo && maybeFetchSubtitleWindow) {
+        const current = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
+        maybeFetchSubtitleWindow(current);
+      }
+    };
     const onVolumeChange = () => volCtrl.sync();
     let fsIdleTimer = null;
     const clearFsIdle = () => {
