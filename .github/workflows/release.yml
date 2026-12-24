@@ -26,6 +26,24 @@ jobs:
         with:
           node-version: 20
 
+      - name: Validate release version
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+            const tag = process.env.RELEASE_TAG.replace(/^v/, "");
+            const errors = [];
+            if (manifest.version !== tag) errors.push("Tag " + tag + " does not match manifest.json (" + manifest.version + ").");
+            if (pkg.version !== manifest.version) errors.push("package.json (" + pkg.version + ") does not match manifest.json (" + manifest.version + ").");
+            if (versions[manifest.version] !== manifest.minAppVersion) errors.push("versions.json is missing the matching minimum app version for " + manifest.version + ".");
+            if (errors.length) { console.error(errors.join("\\n")); process.exit(1); }
+            console.log("Release metadata is consistent for Avak " + manifest.version);
+          '
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
