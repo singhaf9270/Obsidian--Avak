@@ -35,6 +35,7 @@ export class RecognitionManager {
     this.audio = new AudioCapture();
     this.mediaCapture = new MediaElementCapture();
     this.mediaSubState = null;
+    this._mediaStopPromise = null;
     this.editorIntegration = new EditorIntegration();
     this.domIntegration = new DOMInputIntegration();
     this.timerId = null;
@@ -165,19 +166,27 @@ export class RecognitionManager {
   }
 
   async stopMediaLiveSubtitles() {
+    if (this._mediaStopPromise) return this._mediaStopPromise;
     const state = this.mediaSubState;
-    await this.mediaCapture.stop();
-    this.engine.detachDirectAudioPort?.();
-    if (state?.channel) {
-      try { state.channel.port1.close(); } catch { /* ignored */ }
-      try { state.channel.port2.close(); } catch { /* ignored */ }
+    this._mediaStopPromise = (async () => {
+      await this.mediaCapture.stop();
+      this.engine.detachDirectAudioPort?.();
+      if (state?.channel) {
+        try { state.channel.port1.close(); } catch { /* ignored */ }
+        try { state.channel.port2.close(); } catch { /* ignored */ }
+      }
+      if (state?.unsubscribe) state.unsubscribe();
+      this.mediaSubState = null;
+      if (this.engine.state === "listening") {
+        try { await this.engine.stopStream(2500); } catch { await this.engine.forceReset(); }
+      }
+      this.scheduleIdleDispose();
+    })();
+    try {
+      await this._mediaStopPromise;
+    } finally {
+      this._mediaStopPromise = null;
     }
-    if (state?.unsubscribe) state.unsubscribe();
-    this.mediaSubState = null;
-    if (this.engine.state === "listening") {
-      try { await this.engine.stopStream(2500); } catch { await this.engine.forceReset(); }
-    }
-    this.scheduleIdleDispose();
   }
 
   get idleDisposeMs() {
