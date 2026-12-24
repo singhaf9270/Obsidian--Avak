@@ -646,6 +646,7 @@ export class AvakEmbeddedAudioManager {
     const startLiveSubtitles = async () => {
       if (liveSubStarting || !subSessionEnabled) return;
       liveSubStarting = true;
+      activeCues = [];
       const generation = ++liveSubGeneration;
       ccBtn.classList.add("is-loading");
       try {
@@ -700,6 +701,7 @@ export class AvakEmbeddedAudioManager {
     subLangSelect.addEventListener("change", async (e) => {
       e.stopPropagation();
       selectedSubLang = subLangSelect.value || getDefaultSubLang();
+      activeCues = [];
       clearLiveSubtitle();
       if (subSessionEnabled) {
         ccBtn.classList.add("is-loading");
@@ -750,7 +752,7 @@ export class AvakEmbeddedAudioManager {
         subCueEl.classList.add("is-visible");
         return;
       }
-      if (!globalOn || !subLocalEnabled || !activeCues.length) {
+      if (!globalOn || !subLocalEnabled || !subSessionEnabled || !activeCues.length) {
         subCueEl.textContent = "";
         subCueEl.classList.remove("is-visible");
         return;
