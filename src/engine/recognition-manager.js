@@ -1,5 +1,6 @@
 import { normalizePath } from "obsidian";
 import { AudioCapture } from "../audio/audio-capture.js";
+import { MediaElementCapture } from "../audio/media-element-capture.js";
 import { encodeWavFromChunks } from "../audio/wav-encoder.js";
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { getUiText } from "../constants/i18n.js";
@@ -32,6 +33,8 @@ export class RecognitionManager {
     this.engine = engine;
     this.modelManager = modelManager;
     this.audio = new AudioCapture();
+    this.mediaCapture = new MediaElementCapture();
+    this.mediaSubState = null;
     this.editorIntegration = new EditorIntegration();
     this.domIntegration = new DOMInputIntegration();
     this.timerId = null;
@@ -81,6 +84,100 @@ export class RecognitionManager {
     this.apiLiveLastVoiceMs = 0;
     this.apiLiveFlushQueue = Promise.resolve();
     this.plugin = null;
+  }
+
+
+  async startMediaLiveSubtitles(mediaEl, language, callbacks = {}) {
+    if (!mediaEl) throw new Error("Video element is required for live subtitles.");
+    if (this.mediaSubState) await this.stopMediaLiveSubtitles();
+    if (this.isRecording || this.transcribeAbort) {
+      throw new Error("Stop the current recording or file transcription before starting video subtitles.");
+    }
+    this.clearIdleDispose();
+    await this.ensureEngineReady(language, callbacks);
+    if (this.engine.state === "listening") {
+      throw new Error("TinyASR is already processing another live session.");
+    }
+    const state = { mediaEl, language, callbacks, channel: null, unsubscribe: null };
+    this.mediaSubState = state;
+    try {
+      await this.engine.startStream(language);
+      state.unsubscribe = this.engine.onResult((event) => {
+        if (this.mediaSubState !== state) return;
+        if (event?.type === "partial" || event?.type === "commit") {
+          callbacks.onSubtitleText?.(String(event.text || ""), event.type, event);
+        } else if (event?.type === "error") {
+          callbacks.onError?.(new Error(event.errorMessage || "TinyASR subtitle recognition failed."));
+        }
+      });
+      if (typeof MessageChannel !== "undefined" && this.engine.attachDirectAudioPort) {
+        const channel = new MessageChannel();
+        state.channel = channel;
+        if (!this.engine.attachDirectAudioPort(channel.port1)) {
+          channel.port1.close();
+          channel.port2.close();
+          state.channel = null;
+          throw new Error("Could not connect the TinyASR audio stream.");
+        }
+        await this.mediaCapture.start(mediaEl, { directPort: channel.port2 });
+      } else {
+        await this.mediaCapture.start(mediaEl, {
+          onPcmChunk: (pcm) => this.engine.pushAudioChunk(pcm),
+        });
+      }
+      if (mediaEl.paused) this.mediaCapture.pause();
+      callbacks.onReady?.();
+      return true;
+    } catch (error) {
+      await this.stopMediaLiveSubtitles();
+      throw error;
+    }
+  }
+
+  async resetMediaLiveSubtitlesStream(newLanguage = null) {
+    const state = this.mediaSubState;
+    if (!state) return false;
+    const mediaEl = state.mediaEl;
+    const callbacks = state.callbacks;
+    const language = newLanguage || state.language;
+    await this.mediaCapture.stop();
+    this.engine.detachDirectAudioPort?.();
+    if (state.channel) {
+      try { state.channel.port1.close(); } catch { /* ignored */ }
+      try { state.channel.port2.close(); } catch { /* ignored */ }
+      state.channel = null;
+    }
+    if (state.unsubscribe) {
+      state.unsubscribe();
+      state.unsubscribe = null;
+    }
+    if (this.engine.state === "listening") await this.engine.stopStream(2500);
+    this.mediaSubState = null;
+    return this.startMediaLiveSubtitles(mediaEl, language, callbacks);
+  }
+
+  pauseMediaLiveSubtitles() {
+    this.mediaCapture.pause();
+  }
+
+  resumeMediaLiveSubtitles() {
+    this.mediaCapture.resume();
+  }
+
+  async stopMediaLiveSubtitles() {
+    const state = this.mediaSubState;
+    await this.mediaCapture.stop();
+    this.engine.detachDirectAudioPort?.();
+    if (state?.channel) {
+      try { state.channel.port1.close(); } catch { /* ignored */ }
+      try { state.channel.port2.close(); } catch { /* ignored */ }
+    }
+    if (state?.unsubscribe) state.unsubscribe();
+    this.mediaSubState = null;
+    if (this.engine.state === "listening") {
+      try { await this.engine.stopStream(2500); } catch { await this.engine.forceReset(); }
+    }
+    this.scheduleIdleDispose();
   }
 
   get idleDisposeMs() {
