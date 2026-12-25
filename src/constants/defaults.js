@@ -165,7 +165,7 @@ export const DEFAULT_SETTINGS = {
   batchOutputMode: "note-and-save",
   micButtonPosition: "cursor",
   workEverywhere: true,
-  autoShowMicOnFocus: true,
+  autoShowMicOnFocus: false,
   autoUnloadOnIdleMobile: false,
   processingMode: "performance",
   idleUnloadMinutes: 2,
