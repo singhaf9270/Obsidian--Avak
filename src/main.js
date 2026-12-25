@@ -2367,6 +2367,15 @@ export default class AvakPlugin extends Plugin {
       const ok = await this.confirmStopActiveTask("file");
       if (!ok) return;
     }
+
+    // File transcription is a separate workflow: never leave the floating live mic
+    // visible over the file-conversion modal or its progress UI.
+    if (this.inlineRecorder && !this.inlineRecorder.isListening && !this.inlineRecorder.isBusy) {
+      this.inlineRecorder.close();
+      this.inlineRecorder = null;
+      this.updateMobileToolbarRecordingVisual(false);
+    }
+
     const target = captureEditorTarget(this.app, {
       workEverywhere: false,
       fallbackDomEl: null,
