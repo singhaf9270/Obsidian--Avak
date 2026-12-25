@@ -147,6 +147,9 @@ export function renderAudioReviewTab(panel, t, fa) {
           })
       );
 
+
+  }
+
     new Setting(panel)
       .setName(fa ? "پوشه اطلاعات تایم‌سینک" : "Time-sync data folder")
       .setDesc(fa
@@ -174,7 +177,6 @@ export function renderAudioReviewTab(panel, t, fa) {
           const opened = await this.plugin.timingStore?.openDataFolder?.();
           if (!opened) new Notice(fa ? "پوشه ساخته شد؛ فایل‌اکسپلورر در دسترس نیست." : "Folder created; file explorer is unavailable.");
         }));
-  }
 
   new Setting(panel)
     .setName(fa ? "خواندن پیش‌فرض فایل صوتی از فرانت‌متر در پخش‌کننده" : "Read audio file path from frontmatter by default in player")
