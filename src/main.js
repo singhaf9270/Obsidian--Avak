@@ -2931,6 +2931,13 @@ export default class AvakPlugin extends Plugin {
       this.settings.directInsertMode = !saved.confirmBeforeInsert;
     }
     let needsSave = false;
+    // One-time migration: keep the floating mic hidden until the user explicitly
+    // starts dictation from the ribbon. The setting can still be re-enabled manually.
+    if (!saved.migratedAutoShowMicDefault) {
+      this.settings.autoShowMicOnFocus = false;
+      this.settings.migratedAutoShowMicDefault = true;
+      needsSave = true;
+    }
     if (!saved.migratedAvakFolder) {
       if (!saved.transcriptSaveFolder || saved.transcriptSaveFolder === "Voice Transcripts") {
         this.settings.transcriptSaveFolder = "Avak";
