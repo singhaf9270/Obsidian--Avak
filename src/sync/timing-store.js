@@ -1,6 +1,6 @@
 import { normalizePath } from "obsidian";
 import { parseAnySyncFileContent, tuplesToSrt, tuplesToSyncJson } from "./subtitle-formats.js";
-import { AVAK_SYNC_MAX_NOTES, AVAK_SYNC_TIMINGS_LS_KEY } from "./word-timings.js";
+import { AVAK_SYNC_TIMINGS_LS_KEY } from "./word-timings.js";
 import { ensureFolderExists, safeNormalizePath } from "../utils/folder-filter.js";
 import { MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import { parseFrontmatterAudioValue } from "../utils/media.js";
@@ -27,46 +27,93 @@ export class AvakWordTimingStore {
     this.saveTimer = null;
   }
 
-  getStorageFilePath() {
+  getLegacyStorageFilePath() {
     const dir = this.plugin?.manifest?.dir;
-    if (!dir) return "";
-    return normalizePath(`${dir}/avak-sync-timings.json`);
+    return dir ? normalizePath(`${dir}/avak-sync-timings.json`) : "";
+  }
+
+  getDataFolderPath() {
+    return safeNormalizePath(this.plugin?.settings?.syncDataFolder || "Avak/Sync Data") || "Avak/Sync Data";
+  }
+
+  getNoteDataFilePath(notePath) {
+    const clean = safeNormalizePath(notePath || "");
+    if (!clean) return "";
+    return normalizePath(`${this.getDataFolderPath()}/${encodeURIComponent(clean)}.json`);
+  }
+
+  async readLegacyData() {
+    let legacy = {};
+    const legacyPath = this.getLegacyStorageFilePath();
+    try {
+      if (legacyPath && await this.app.vault.adapter.exists(legacyPath)) {
+        const parsed = JSON.parse(await this.app.vault.adapter.read(legacyPath) || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) legacy = parsed;
+      }
+    } catch { /* Keep the original file if it cannot be read safely. */ }
+    try {
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(AVAK_SYNC_TIMINGS_LS_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          legacy = { ...parsed, ...legacy };
+        }
+      }
+    } catch { /* ignored */ }
+    return legacy;
   }
 
   async ensureLoaded() {
     if (this.loaded) return;
     if (this.loadingPromise) return this.loadingPromise;
     this.loadingPromise = (async () => {
+      const adapter = this.app?.vault?.adapter;
+      if (!adapter) { this.loaded = true; return; }
+      const folder = this.getDataFolderPath();
       try {
-        const path = this.getStorageFilePath();
-        if (path && this.app?.vault?.adapter) {
-          const exists = await this.app.vault.adapter.exists(path);
-          if (exists) {
-            const raw = await this.app.vault.adapter.read(path);
-            const parsed = JSON.parse(raw || "{}");
-            if (parsed && typeof parsed === "object") {
-              this.data = parsed;
-              this.loaded = true;
-              return;
-            }
+        if (await adapter.exists(folder)) {
+          const listing = await adapter.list(folder);
+          for (const filePath of listing?.files || []) {
+            if (!filePath.toLowerCase().endsWith(".json")) continue;
+            try {
+              const parsed = JSON.parse(await adapter.read(filePath));
+              const notePath = safeNormalizePath(parsed?.notePath || decodeURIComponent(filePath.slice(folder.length + 1, -5)));
+              if (notePath && parsed && typeof parsed === "object") {
+                const { notePath: _ignored, ...entry } = parsed;
+                this.data[notePath] = entry;
+              }
+            } catch { /* Ignore one damaged file without blocking other notes. */ }
           }
         }
-      } catch { /* ignored */ }
-      try {
-        if (typeof localStorage !== "undefined") {
-          const raw = localStorage.getItem(AVAK_SYNC_TIMINGS_LS_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === "object") {
-              this.data = parsed;
-            }
+      } catch { /* Folder may not exist yet. */ }
+
+      const legacy = await this.readLegacyData();
+      let migrated = false;
+      for (const [notePath, entry] of Object.entries(legacy)) {
+        const clean = safeNormalizePath(notePath);
+        if (!clean || !entry || typeof entry !== "object") continue;
+        if (!this.data[clean]) this.data[clean] = entry;
+        migrated = true;
+      }
+
+      if (migrated) {
+        try {
+          await ensureFolderExists(this.app.vault, folder);
+          for (const [notePath, entry] of Object.entries(this.data)) {
+            const target = this.getNoteDataFilePath(notePath);
+            await adapter.write(target, JSON.stringify({ notePath, ...entry }));
+            const check = JSON.parse(await adapter.read(target));
+            if (check?.notePath !== notePath) throw new Error("Sync data migration verification failed");
           }
+          const legacyPath = this.getLegacyStorageFilePath();
+          if (legacyPath && await adapter.exists(legacyPath)) await adapter.remove(legacyPath);
+          try { localStorage?.removeItem?.(AVAK_SYNC_TIMINGS_LS_KEY); } catch { /* ignored */ }
+        } catch {
+          // Keep legacy sources intact whenever migration cannot be verified.
         }
-      } catch { /* ignored */ }
+      }
       this.loaded = true;
-    })().finally(() => {
-      this.loadingPromise = null;
-    });
+    })().finally(() => { this.loadingPromise = null; });
     return this.loadingPromise;
   }
 
@@ -79,29 +126,29 @@ export class AvakWordTimingStore {
   }
 
   async persistNow() {
-    this.pruneOldEntries();
-    const serialized = JSON.stringify(this.data);
-    try {
-      const path = this.getStorageFilePath();
-      if (path && this.app?.vault?.adapter) {
-        await this.app.vault.adapter.write(path, serialized);
-        return;
-      }
-    } catch { /* ignored */ }
-    try {
-      if (typeof localStorage !== "undefined" && serialized.length < 3500000) {
-        localStorage.setItem(AVAK_SYNC_TIMINGS_LS_KEY, serialized);
-      }
-    } catch { /* ignored */ }
+    const adapter = this.app?.vault?.adapter;
+    if (!adapter) return;
+    const folder = this.getDataFolderPath();
+    await ensureFolderExists(this.app.vault, folder);
+    for (const [notePath, entry] of Object.entries(this.data)) {
+      const target = this.getNoteDataFilePath(notePath);
+      if (!target) continue;
+      await adapter.write(target, JSON.stringify({ notePath, ...entry }));
+    }
   }
 
-  pruneOldEntries() {
-    const keys = Object.keys(this.data);
-    if (keys.length <= AVAK_SYNC_MAX_NOTES) return;
-    keys.sort((a, b) => (this.data[b]?.t || 0) - (this.data[a]?.t || 0));
-    for (let i = AVAK_SYNC_MAX_NOTES; i < keys.length; i++) {
-      delete this.data[keys[i]];
+  async openDataFolder() {
+    const folderPath = this.getDataFolderPath();
+    await ensureFolderExists(this.app.vault, folderPath);
+    const folder = this.app.vault.getAbstractFileByPath(folderPath);
+    const leaves = this.app.workspace?.getLeavesOfType?.("file-explorer") || [];
+    const leaf = leaves[0];
+    if (leaf && folder) {
+      leaf.view?.revealInFolder?.(folder);
+      this.app.workspace.revealLeaf(leaf);
+      return true;
     }
+    return false;
   }
 
   getExternalSyncPath(notePath, format = "") {
@@ -328,6 +375,10 @@ export class AvakWordTimingStore {
     if (this.data[oldClean]) {
       this.data[newClean] = this.data[oldClean];
       delete this.data[oldClean];
+      try {
+        const oldFile = this.getNoteDataFilePath(oldClean);
+        if (oldFile && await this.app.vault.adapter.exists(oldFile)) await this.app.vault.adapter.remove(oldFile);
+      } catch { /* The new record is still persisted below. */ }
       this.schedulePersist();
     }
   }
@@ -338,6 +389,10 @@ export class AvakWordTimingStore {
     await this.ensureLoaded();
     if (this.data[clean]) {
       delete this.data[clean];
+      try {
+        const file = this.getNoteDataFilePath(clean);
+        if (file && await this.app.vault.adapter.exists(file)) await this.app.vault.adapter.remove(file);
+      } catch { /* Keep deletion in memory; next save can reconcile. */ }
       this.schedulePersist();
     }
   }
