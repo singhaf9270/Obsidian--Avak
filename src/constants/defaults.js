@@ -180,6 +180,7 @@ export const DEFAULT_SETTINGS = {
   autoSaveSeparateSyncFile: false,
   syncFileFormat: "srt",
   syncSaveFolder: "Avak/Sync",
+  syncDataFolder: "Avak/Sync Data",
   calendarType: "jalali",
   usePersianNumbers: false,
   hijriBasis: "iran",
