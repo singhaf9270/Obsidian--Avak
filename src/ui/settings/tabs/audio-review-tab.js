@@ -148,19 +148,29 @@ export function renderAudioReviewTab(panel, t, fa) {
       );
 
     new Setting(panel)
-      .setName(fa ? "پوشه فایل‌های تایم‌سینک" : "Time-sync files folder")
+      .setName(fa ? "پوشه اطلاعات تایم‌سینک" : "Time-sync data folder")
       .setDesc(fa
-        ? "مسیر داخل والت (پیش‌فرض: Avak/Sync). اگر خالی بگذارید، فایل تایم‌سینک دقیقاً کنار خود یادداشت ذخیره می‌شود."
-        : "Vault folder path (default: Avak/Sync). Leave empty to save right beside each note.")
+        ? "برای هر یادداشت یک فایل JSON مستقل در این پوشه ذخیره می‌شود. این اطلاعات زمان‌بندی کلمه‌ها و بخش‌های صوتی را نگه می‌دارند تا بین دستگاه‌ها همگام شوند. این پوشه را حذف یا جابه‌جا نکنید؛ حذف آن اطلاعات تایم‌سینک را از بین می‌برد."
+        : "A separate JSON file is stored here for every note. These files contain word and section timing data for syncing across devices. Do not delete or move this folder; doing so removes your timing data.")
       .addText((text) => {
         text.inputEl.setAttribute("dir", "ltr");
-        text.setPlaceholder("Avak/Sync")
-          .setValue(this.plugin.settings.syncSaveFolder ?? "Avak/Sync")
+        text.setPlaceholder("Avak/Sync Data")
+          .setValue(this.plugin.settings.syncDataFolder || "Avak/Sync Data")
           .onChange(async (val) => {
-            this.plugin.settings.syncSaveFolder = String(val ?? "").trim();
+            this.plugin.settings.syncDataFolder = String(val || "Avak/Sync Data").trim() || "Avak/Sync Data";
             await this.plugin.saveSettings();
           });
-      });
+      })
+      .addButton((button) => button
+        .setButtonText(fa ? "باز کردن پوشه" : "Open folder")
+        .setTooltip(fa ? "نمایش پوشه اطلاعات تایم‌سینک در فایل‌اکسپلورر" : "Reveal the time-sync data folder")
+        .onClick(async () => {
+          const opened = await this.plugin.timingStore?.openDataFolder?.();
+          if (!opened) {
+            const { Notice } = await import("obsidian");
+            new Notice(fa ? "نمایشگر فایل در دسترس نیست؛ پوشه در والت ساخته شد." : "File explorer is unavailable; the folder was created in the vault.");
+          }
+        }));
   }
 
   new Setting(panel)
