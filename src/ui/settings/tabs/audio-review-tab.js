@@ -1,4 +1,4 @@
-import { Setting } from "obsidian";
+import { Notice, Setting } from "obsidian";
 import { AVAK_HIGHLIGHT_COLORS } from "../../../constants/app.js";
 import { LANGUAGE_LABELS, LANGUAGE_OPTIONS } from "../../../constants/languages.js";
 import { applyAvakHighlightColorToDom } from "../../../sync/playback-highlighter.js";
@@ -155,21 +155,24 @@ export function renderAudioReviewTab(panel, t, fa) {
       .addText((text) => {
         text.inputEl.setAttribute("dir", "ltr");
         text.setPlaceholder("Avak/Sync Data")
-          .setValue(this.plugin.settings.syncDataFolder || "Avak/Sync Data")
-          .onChange(async (val) => {
-            this.plugin.settings.syncDataFolder = String(val || "Avak/Sync Data").trim() || "Avak/Sync Data";
-            await this.plugin.saveSettings();
-          });
+          .setValue(this.plugin.settings.syncDataFolder || "Avak/Sync Data");
+        text.inputEl.addEventListener("change", async () => {
+          const next = text.getValue().trim() || "Avak/Sync Data";
+          try {
+            await this.plugin.timingStore?.changeDataFolder?.(next);
+            new Notice(fa ? "پوشه اطلاعات تایم‌سینک به‌روزرسانی شد." : "Time-sync data folder updated.");
+          } catch (error) {
+            new Notice(fa ? "انتقال اطلاعات انجام نشد؛ مسیر قبلی حفظ شد." : "Could not move sync data; the previous folder was kept.");
+            console.error("[Avak] Sync data folder migration failed", error);
+          }
+        });
       })
       .addButton((button) => button
         .setButtonText(fa ? "باز کردن پوشه" : "Open folder")
         .setTooltip(fa ? "نمایش پوشه اطلاعات تایم‌سینک در فایل‌اکسپلورر" : "Reveal the time-sync data folder")
         .onClick(async () => {
           const opened = await this.plugin.timingStore?.openDataFolder?.();
-          if (!opened) {
-            const { Notice } = await import("obsidian");
-            new Notice(fa ? "نمایشگر فایل در دسترس نیست؛ پوشه در والت ساخته شد." : "File explorer is unavailable; the folder was created in the vault.");
-          }
+          if (!opened) new Notice(fa ? "پوشه ساخته شد؛ فایل‌اکسپلورر در دسترس نیست." : "Folder created; file explorer is unavailable.");
         }));
   }
 
