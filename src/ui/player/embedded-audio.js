@@ -161,7 +161,8 @@ export class AvakEmbeddedAudioManager {
         try { el.remove(); } catch { /* ignored */ }
       });
       document.querySelectorAll(".internal-embed.vt-embed-enhanced").forEach((embedEl) => {
-        embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing");
+        embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing", "vt-video-kb-host");
+      embedEl.removeAttribute("tabindex");
         try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
       });
       document.querySelectorAll("audio.vt-embed-native-hidden").forEach((a) => {
@@ -192,7 +193,8 @@ export class AvakEmbeddedAudioManager {
       this.instances.delete(embedEl);
     }
     if (embedEl) {
-      embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing");
+      embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing", "vt-video-kb-host");
+      embedEl.removeAttribute("tabindex");
       try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
     }
   }
@@ -231,6 +233,9 @@ export class AvakEmbeddedAudioManager {
       linkTarget = candidate;
       if (this.app?.metadataCache?.getFirstLinkpathDest) {
         try { tfile = this.app.metadataCache.getFirstLinkpathDest(candidate, sourcePath || ""); } catch { /* ignored */ }
+      }
+      if (!tfile && this.app?.metadataCache?.getFirstLinkpathDest && /%[0-9a-f]{2}/i.test(candidate)) {
+        try { tfile = this.app.metadataCache.getFirstLinkpathDest(decodeURIComponent(candidate), sourcePath || ""); } catch { /* ignored */ }
       }
       if (!tfile && this.app?.vault?.getAbstractFileByPath) {
         try {
@@ -338,7 +343,35 @@ export class AvakEmbeddedAudioManager {
     let activeCues = (isVideo && tfile?.path && this.subtitleCuesCache.get(getCueCacheKey(selectedSubLang))) || [];
     let subLocalEnabled = this.plugin?.settings?.videoSubtitlesEnabled !== false;
 
+    let osdEl = null;
+    let osdTimer = null;
+    const showOsd = (label) => {
+      if (!osdEl || !label) return;
+      osdEl.textContent = label;
+      osdEl.classList.add("is-visible");
+      if (osdTimer !== null) window.clearTimeout(osdTimer);
+      osdTimer = window.setTimeout(() => {
+        osdEl?.classList.remove("is-visible");
+        osdTimer = null;
+      }, 720);
+    };
+
+    const focusPlayerHost = () => {
+      if (!isVideo) return;
+      try {
+        if (document.activeElement !== embedEl) {
+          embedEl.focus({ preventScroll: true });
+        }
+      } catch {
+        try { embedEl.focus(); } catch { /* ignored */ }
+      }
+    };
+
     if (isVideo) {
+      embedEl.classList.add("vt-video-kb-host");
+      embedEl.setAttribute("tabindex", "0");
+      embedEl.setAttribute("aria-label", displayName || (fa ? "پخش‌کننده ویدیو" : "Video player"));
+
       mediaEl.classList.add("vt-embed-video-el");
       mediaEl.controls = false;
       mediaEl.removeAttribute("controls");
@@ -349,8 +382,13 @@ export class AvakEmbeddedAudioManager {
       mediaEl.parentNode?.insertBefore(videoStage, mediaEl);
       videoStage.appendChild(mediaEl);
 
+      osdEl = document.createElement("div");
+      osdEl.className = "vt-video-osd";
+      osdEl.setAttribute("dir", "auto");
+      videoStage.appendChild(osdEl);
+
       subOverlay = document.createElement("div");
-      subOverlay.className = "vt-video-sub-overlay";
+      subOverlay.className = "vt-video-sub-overlay is-hidden";
       subCueEl = document.createElement("div");
       subCueEl.className = "vt-video-sub-cue";
       subCueEl.setAttribute("dir", "auto");
@@ -369,8 +407,10 @@ export class AvakEmbeddedAudioManager {
       e.stopPropagation();
     };
     player.addEventListener("mousedown", (e) => {
-      if (!e.target?.closest?.(".vt-seek-hit") && e.target?.tagName !== "INPUT") {
+      const tag = e.target?.tagName;
+      if (!e.target?.closest?.(".vt-seek-hit") && tag !== "INPUT" && tag !== "SELECT") {
         e.preventDefault();
+        focusPlayerHost();
       }
       e.stopPropagation();
     });
@@ -407,16 +447,19 @@ export class AvakEmbeddedAudioManager {
     const onVideoClick = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      focusPlayerHost();
       togglePlay();
     };
     const onVideoDblClick = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      focusPlayerHost();
       toggleFullscreen();
     };
     const onVideoMouseDown = (e) => {
       e.preventDefault();
       e.stopPropagation();
+      focusPlayerHost();
     };
     if (isVideo) {
       mediaEl.addEventListener("mousedown", onVideoMouseDown);
@@ -431,6 +474,26 @@ export class AvakEmbeddedAudioManager {
       showEdgeTimes: true,
       centerLabel: displayName,
     });
+    let subBufBarEl = null;
+    let subBufBadgeEl = null;
+    if (isVideo) {
+      const seekTrack = seekbarCtrl.el.querySelector(".vt-seek-track");
+      if (seekTrack) {
+        subBufBarEl = document.createElement("div");
+        subBufBarEl.className = "vt-seek-sub-buffer";
+        seekTrack.appendChild(subBufBarEl);
+      }
+      const durSpan = seekbarCtrl.el.querySelector(".vt-seek-time-dur");
+      if (durSpan && durSpan.parentNode) {
+        const durWrap = document.createElement("span");
+        durWrap.className = "vt-seek-time-dur-wrap";
+        subBufBadgeEl = document.createElement("span");
+        subBufBadgeEl.className = "vt-sub-buf-badge is-hidden";
+        subBufBadgeEl.setAttribute("dir", "ltr");
+        durSpan.parentNode.insertBefore(durWrap, durSpan);
+        durWrap.append(subBufBadgeEl, durSpan);
+      }
+    }
 
     // --- Row 2: Clean 3-Zone Balanced Control Bar (Left: Stamp/Review/Transcribe · Center: -5s Play +5s · Right: Speed/Mute/FS) ---
     const controlsRow = document.createElement("div");
@@ -540,7 +603,7 @@ export class AvakEmbeddedAudioManager {
     backBtn.type = "button";
     backBtn.className = "vt-ghost-step-btn";
     backBtn.textContent = "-5s";
-    backBtn.title = fa ? "۵ ثانیه به عقب" : "Back 5 seconds";
+    backBtn.title = fa ? "۵ ثانیه به عقب (← / J)" : "Back 5 seconds (← / J)";
     backBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -550,7 +613,7 @@ export class AvakEmbeddedAudioManager {
     const playBtn = document.createElement("button");
     playBtn.type = "button";
     playBtn.className = "vt-embed-play-btn";
-    playBtn.title = fa ? "پخش / توقف" : "Play / Pause";
+    playBtn.title = fa ? "پخش / توقف (Space / K)" : "Play / Pause (Space / K)";
     setIcon(playBtn, mediaEl.paused ? "play" : "pause");
     playBtn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -562,7 +625,7 @@ export class AvakEmbeddedAudioManager {
     fwdBtn.type = "button";
     fwdBtn.className = "vt-ghost-step-btn";
     fwdBtn.textContent = "+5s";
-    fwdBtn.title = fa ? "۵ ثانیه به جلو" : "Forward 5 seconds";
+    fwdBtn.title = fa ? "۵ ثانیه به جلو (→ / L)" : "Forward 5 seconds (→ / L)";
     fwdBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -576,20 +639,28 @@ export class AvakEmbeddedAudioManager {
     const rightZone = document.createElement("div");
     rightZone.className = "vt-player-zone is-right";
 
-    const rates = [1, 1.25, 1.5, 2, 0.75];
-    let rateIdx = Math.max(0, rates.indexOf(mediaEl.playbackRate));
-    const speedBtn = document.createElement("button");
-    speedBtn.type = "button";
-    speedBtn.className = "vt-ghost-step-btn";
-    speedBtn.textContent = `${rates[rateIdx]}×`;
-    speedBtn.title = fa ? "تغییر سرعت پخش" : "Playback speed";
-    speedBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      rateIdx = (rateIdx + 1) % rates.length;
+    const rates = [0.75, 1, 1.25, 1.5, 2];
+    const findRateIdx = (r) => {
+      const idx = rates.indexOf(r);
+      return idx >= 0 ? idx : 1;
+    };
+    let rateIdx = findRateIdx(mediaEl.playbackRate);
+    const applyRateIdx = (idx, notifyOsd = false) => {
+      rateIdx = Math.max(0, Math.min(rates.length - 1, idx));
       const rate = rates[rateIdx];
       speedBtn.textContent = `${rate}×`;
       mediaEl.playbackRate = rate;
+      if (notifyOsd) showOsd(`${rate}×`);
+    };
+    const speedBtn = document.createElement("button");
+    speedBtn.type = "button";
+    speedBtn.className = "vt-ghost-step-btn vt-speed-btn";
+    speedBtn.textContent = `${rates[rateIdx]}×`;
+    speedBtn.title = fa ? "سرعت پخش ([ / ])" : "Playback speed ([ / ])";
+    speedBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      applyRateIdx((rateIdx + 1) % rates.length, false);
     });
     rightZone.appendChild(speedBtn);
 
@@ -601,141 +672,346 @@ export class AvakEmbeddedAudioManager {
     volCtrl.applySavedToMedia(mediaEl);
     rightZone.appendChild(volCtrl.el);
 
-    let liveSubTimer = null;
-    let liveTextBuffer = "";
+    let liveSeekTimer = null;
     let liveSubStarting = false;
     let subSessionEnabled = false;
     let liveSubGeneration = 0;
-    const clearLiveSubTimer = () => {
-      if (liveSubTimer !== null) {
-        window.clearTimeout(liveSubTimer);
-        liveSubTimer = null;
-      }
-    };
-    const clearLiveSubtitle = () => {
-      clearLiveSubTimer();
-      liveTextBuffer = "";
-      if (subCueEl) {
-        subCueEl.textContent = "";
-        subCueEl.classList.remove("is-visible");
-      }
-    };
-    const stopLiveSubtitles = async () => {
-      liveSubGeneration++;
-      liveSubStarting = false;
-      clearLiveSubtitle();
-      await this.plugin?.recognition?.stopMediaLiveSubtitles?.().catch(() => {});
-    };
-    const showLiveSubtitle = (rawText) => {
-      const text = String(rawText || "").trim();
-      if (!text || !subCueEl || !subLocalEnabled || !subSessionEnabled) return;
-      const words = text.split(/\s+/).filter(Boolean).slice(-14);
-      liveTextBuffer = words.join(" ");
-      const isRtl = /[\u0590-\u08FF]/.test(liveTextBuffer);
-      subCueEl.textContent = liveTextBuffer;
-      subCueEl.setAttribute("dir", isRtl ? "rtl" : "ltr");
-      subCueEl.classList.add("is-visible");
-      clearLiveSubTimer();
-      liveSubTimer = window.setTimeout(() => {
-        liveTextBuffer = "";
-        subCueEl?.classList.remove("is-visible");
-        if (subCueEl) subCueEl.textContent = "";
-        liveSubTimer = null;
-      }, 4000);
-    };
-    const startLiveSubtitles = async () => {
-      if (liveSubStarting || !subSessionEnabled) return;
-      liveSubStarting = true;
-      activeCues = [];
-      const generation = ++liveSubGeneration;
-      ccBtn.classList.add("is-loading");
-      try {
-        await this.plugin?.recognition?.startMediaLiveSubtitles?.(mediaEl, selectedSubLang, {
-          onSubtitleText: (text) => {
-            if (generation !== liveSubGeneration || !subSessionEnabled) return;
-            showLiveSubtitle(text);
-          },
-          onError: (error) => {
-            if (generation !== liveSubGeneration) return;
-            avakNotice(fa ? `خطای زیرنویس زنده: ${String(error?.message || error).slice(0, 100)}` : `Live subtitle error: ${String(error?.message || error).slice(0, 100)}`, { type: "error" });
-          },
-        });
-      } catch (error) {
-        subSessionEnabled = false;
-        subLocalEnabled = false;
-        ccBtn.classList.remove("is-active");
-        subOverlay?.classList.add("is-hidden");
-        avakNotice(fa ? `شروع زیرنویس ناموفق بود: ${String(error?.message || error).slice(0, 100)}` : `Could not start subtitles: ${String(error?.message || error).slice(0, 100)}`, { type: "error" });
-      } finally {
-        if (generation === liveSubGeneration) {
-          liveSubStarting = false;
-          ccBtn.classList.remove("is-loading");
+    let bufferedCues = [];
+    let subBufferState = null;
+    let activeCueId = null;
+    let activeCueWordEls = [];
+    let activeWordIdx = -1;
+    let subRafId = null;
+    let subLastRafAt = 0;
+    let volSaveTimer = null;
+    let clearLiveSeekTimer = () => {};
+    let clearLiveSubtitle = () => {};
+    let stopLiveSubtitles = async () => {};
+    let toggleCc = async () => {};
+    let startSubHighlightRaf = () => {};
+    let stopSubHighlightRaf = () => {};
+    let updateBufferIndicator = () => {};
+
+    if (isVideo) {
+      clearLiveSeekTimer = () => {
+        if (liveSeekTimer !== null) {
+          window.clearTimeout(liveSeekTimer);
+          liveSeekTimer = null;
         }
+      };
+
+      const resetCueDom = () => {
+        activeCueId = null;
+        activeCueWordEls = [];
+        activeWordIdx = -1;
+        if (subCueEl) {
+          subCueEl.empty();
+          subCueEl.classList.remove("is-visible", "is-buffering");
+        }
+      };
+
+      clearLiveSubtitle = () => {
+        bufferedCues = [];
+        subBufferState = null;
+        resetCueDom();
+        updateBufferIndicator();
+      };
+
+      stopSubHighlightRaf = () => {
+        if (subRafId !== null) {
+          window.cancelAnimationFrame(subRafId);
+          subRafId = null;
+        }
+        subLastRafAt = 0;
+      };
+
+      startSubHighlightRaf = () => {
+        stopSubHighlightRaf();
+        if (!subSessionEnabled || mediaEl.paused || mediaEl.ended) return;
+        const tick = (ts) => {
+          if (!subSessionEnabled || mediaEl.paused || mediaEl.ended || !embedEl.isConnected) {
+            subRafId = null;
+            return;
+          }
+          if (!subLastRafAt || ts - subLastRafAt >= 33) {
+            subLastRafAt = ts;
+            syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+          }
+          subRafId = window.requestAnimationFrame(tick);
+        };
+        subRafId = window.requestAnimationFrame(tick);
+      };
+
+      const subCtrlGroup = document.createElement("div");
+      subCtrlGroup.className = "vt-sub-ctrl-group";
+
+      const ccBtn = document.createElement("button");
+      ccBtn.type = "button";
+      ccBtn.className = "vt-sub-cc-btn";
+      const ccDot = document.createElement("span");
+      ccDot.className = "vt-sub-cc-dot";
+      const ccText = document.createElement("span");
+      ccText.className = "vt-sub-cc-text";
+      ccText.textContent = "CC";
+      ccBtn.append(ccDot, ccText);
+      const defaultCcTitle = fa ? "زیرنویس پیش‌نگر بافرشده (C)" : "Look-ahead buffered subtitles (C)";
+      ccBtn.title = defaultCcTitle;
+      ccBtn.setAttribute("aria-pressed", "false");
+
+      // Compact language selector: visible label hugs the chevron cleanly, native <select> overlays transparently
+      const langWrap = document.createElement("div");
+      langWrap.className = "vt-sub-lang-wrap";
+      langWrap.title = fa ? "زبان زیرنویس این فیلم" : "Subtitle language for this video";
+
+      const langLabel = document.createElement("span");
+      langLabel.className = "vt-sub-lang-label";
+      langLabel.setAttribute("dir", "auto");
+
+      const langChevron = document.createElement("span");
+      langChevron.className = "vt-sub-lang-chevron";
+      setIcon(langChevron, "chevron-down");
+
+      const subLangSelect = document.createElement("select");
+      subLangSelect.className = "vt-sub-lang-native";
+      subLangSelect.title = langWrap.title;
+      subLangSelect.setAttribute("aria-label", langWrap.title);
+      subLangSelect.dir = fa ? "rtl" : "ltr";
+
+      const getLangDisplayName = (code) => LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
+      const getCompactLangLabel = (code) => {
+        if (code === "en-fa") return fa ? "فا/EN" : "FA/EN";
+        return getLangDisplayName(code);
+      };
+
+      for (const code of LANGUAGE_OPTIONS) {
+        const opt = document.createElement("option");
+        const label = getLangDisplayName(code);
+        opt.value = code;
+        opt.textContent = label;
+        if (code === selectedSubLang) opt.selected = true;
+        subLangSelect.appendChild(opt);
       }
-    };
+      subLangSelect.value = selectedSubLang;
+      langLabel.textContent = getCompactLangLabel(selectedSubLang);
 
-    const subLangSelect = document.createElement("select");
-    subLangSelect.className = "vt-sub-lang-select";
-    subLangSelect.title = fa ? "زبان زیرنویس این فیلم" : "Subtitle language for this video";
-    subLangSelect.setAttribute("aria-label", subLangSelect.title);
-    subLangSelect.dir = fa ? "rtl" : "ltr";
-    for (const code of LANGUAGE_OPTIONS) {
-      const opt = document.createElement("option");
-      const label = LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
-      opt.value = code;
-      opt.textContent = fa ? label : (label + " (" + code.toUpperCase() + ")");
-      opt.title = label;
-      if (code === selectedSubLang) opt.selected = true;
-      subLangSelect.appendChild(opt);
-    }
-    subLangSelect.value = selectedSubLang;
-    subLangSelect.addEventListener("mousedown", (e) => e.stopPropagation());
-    subLangSelect.addEventListener("click", (e) => e.stopPropagation());
+      subLangSelect.addEventListener("mousedown", (e) => e.stopPropagation());
+      subLangSelect.addEventListener("click", (e) => e.stopPropagation());
 
-    const ccBtn = document.createElement("button");
-    ccBtn.type = "button";
-    ccBtn.className = "vt-ghost-step-btn vt-sub-cc-btn";
-    ccBtn.textContent = "CC";
-    ccBtn.title = fa ? "زیرنویس زنده آفلاین (TinyASR)" : "Live offline subtitles (TinyASR)";
+      langWrap.append(langLabel, langChevron, subLangSelect);
 
-    subLangSelect.addEventListener("change", async (e) => {
-      e.stopPropagation();
-      selectedSubLang = subLangSelect.value || getDefaultSubLang();
-      activeCues = [];
-      clearLiveSubtitle();
-      if (subSessionEnabled) {
+      updateBufferIndicator = () => {
+        const dur = Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : 0;
+        const st = subBufferState;
+        if (!subSessionEnabled || !st) {
+          subCtrlGroup.classList.remove("is-buffering", "is-buffered");
+          if (subBufBadgeEl) {
+            subBufBadgeEl.textContent = "";
+            subBufBadgeEl.classList.add("is-hidden");
+            subBufBadgeEl.classList.remove("is-ready");
+          }
+          if (subBufBarEl) {
+            subBufBarEl.style.left = "0%";
+            subBufBarEl.style.width = "0%";
+          }
+          return;
+        }
+
+        const ahead = Math.max(0, Math.round(st.aheadSec || 0));
+        const isBuffering = Boolean(st.buffering);
+        subCtrlGroup.classList.toggle("is-buffering", isBuffering);
+        subCtrlGroup.classList.toggle("is-buffered", !isBuffering);
+
+        if (subBufBadgeEl) {
+          subBufBadgeEl.classList.remove("is-hidden");
+          subBufBadgeEl.classList.toggle("is-ready", !isBuffering);
+          if (st.streamEnded) {
+            subBufBadgeEl.textContent = "CC ✓";
+          } else if (isBuffering && ahead < 2) {
+            subBufBadgeEl.textContent = fa ? "بافر…" : "buf…";
+          } else {
+            subBufBadgeEl.textContent = `CC +${ahead}s`;
+          }
+          subBufBadgeEl.title = fa
+            ? `بافر زیرنویس: ${ahead} ثانیه جلوتر پردازش شده`
+            : `Subtitle buffer: ${ahead}s processed ahead`;
+        }
+
+        if (subBufBarEl && dur > 0) {
+          const minPct = Math.max(0, Math.min(100, ((Number(st.bufferedMinSec) || 0) / dur) * 100));
+          const maxPct = Math.max(minPct, Math.min(100, ((Number(st.processedUntilSec) || 0) / dur) * 100));
+          subBufBarEl.style.left = `${minPct}%`;
+          subBufBarEl.style.width = `${Math.max(0, maxPct - minPct)}%`;
+        }
+      };
+
+      const setSubUiActive = (on) => {
+        subCtrlGroup.classList.toggle("is-active", on);
+        ccBtn.classList.toggle("is-active", on);
+        ccBtn.setAttribute("aria-pressed", on ? "true" : "false");
+        subOverlay?.classList.toggle("is-hidden", !on);
+        if (!on) {
+          stopSubHighlightRaf();
+          subCtrlGroup.classList.remove("is-buffering", "is-buffered");
+        }
+        updateBufferIndicator();
+      };
+
+      const insertBufferedCue = (cue) => {
+        if (!cue || !cue.text || !Array.isArray(cue.words) || !cue.words.length) return;
+        const curSec = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
+
+        // Deduplicate by id
+        if (bufferedCues.some((c) => c.id === cue.id)) return;
+
+        // Clamp previous overlapping cue end cleanly so the new finalized sentence starts on time
+        if (bufferedCues.length > 0) {
+          const last = bufferedCues[bufferedCues.length - 1];
+          if (last.endSec > cue.startSec && cue.startSec > last.startSec + 0.15) {
+            last.endSec = cue.startSec - 0.02;
+          }
+        }
+        bufferedCues.push(cue);
+        bufferedCues.sort((a, b) => a.startSec - b.startSec);
+
+        // Keep ~35s behind current playback so -5s / -10s back-seeks hit the buffer instantly
+        const pruneBefore = curSec - 35;
+        while (bufferedCues.length > 0 && bufferedCues[0].endSec < pruneBefore) {
+          const dropped = bufferedCues.shift();
+          if (dropped && dropped.id === activeCueId) resetCueDom();
+        }
+      };
+
+      stopLiveSubtitles = async () => {
+        liveSubGeneration++;
+        liveSubStarting = false;
+        stopSubHighlightRaf();
+        clearLiveSeekTimer();
+        clearLiveSubtitle();
+        await this.plugin?.recognition?.stopMediaLiveSubtitles?.().catch(() => {});
+      };
+
+      const startLiveSubtitles = async () => {
+        if (liveSubStarting || !subSessionEnabled) return;
+        liveSubStarting = true;
+        activeCues = [];
+        clearLiveSubtitle();
+        const generation = ++liveSubGeneration;
         ccBtn.classList.add("is-loading");
         try {
-          await this.plugin?.recognition?.resetMediaLiveSubtitlesStream?.(selectedSubLang);
+          await this.plugin?.recognition?.startMediaLiveSubtitles?.(mediaEl, selectedSubLang, {
+            tfile: tfile || null,
+            onStatus: (statusText) => {
+              if (generation === liveSubGeneration && statusText) {
+                ccBtn.title = String(statusText);
+              }
+            },
+            onSubtitleCue: (cue) => {
+              if (generation !== liveSubGeneration || !subSessionEnabled) return;
+              insertBufferedCue(cue);
+              syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+            },
+            onBufferState: (bufState) => {
+              if (generation !== liveSubGeneration || !subSessionEnabled) return;
+              subBufferState = bufState;
+              updateBufferIndicator();
+              if (activeCueId === null) {
+                syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
+              }
+            },
+            onError: (error) => {
+              if (generation !== liveSubGeneration) return;
+              avakNotice(
+                fa
+                  ? `خطای زیرنویس: ${String(error?.message || error).slice(0, 140)}`
+                  : `Subtitle error: ${String(error?.message || error).slice(0, 140)}`,
+                { type: "error" }
+              );
+            },
+          });
+          if (generation !== liveSubGeneration || !subSessionEnabled) {
+            await this.plugin?.recognition?.stopMediaLiveSubtitles?.().catch(() => {});
+          } else {
+            startSubHighlightRaf();
+          }
         } catch (error) {
-          avakNotice(fa ? `تغییر زبان ناموفق بود: ${String(error?.message || error).slice(0, 90)}` : `Could not change subtitle language: ${String(error?.message || error).slice(0, 90)}`, { type: "error" });
+          if (generation === liveSubGeneration) {
+            subSessionEnabled = false;
+            subLocalEnabled = false;
+            setSubUiActive(false);
+            avakNotice(
+              fa
+                ? `شروع زیرنویس ناموفق بود: ${String(error?.message || error).slice(0, 140)}`
+                : `Could not start subtitles: ${String(error?.message || error).slice(0, 140)}`,
+              { type: "error" }
+            );
+          }
         } finally {
-          ccBtn.classList.remove("is-loading");
+          if (generation === liveSubGeneration) {
+            liveSubStarting = false;
+            ccBtn.classList.remove("is-loading");
+            ccBtn.title = defaultCcTitle;
+          }
         }
-      }
-    });
+      };
 
-    ccBtn.addEventListener("click", async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      subSessionEnabled = !subSessionEnabled;
-      subLocalEnabled = subSessionEnabled;
-      ccBtn.classList.toggle("is-active", subSessionEnabled);
-      subOverlay?.classList.toggle("is-hidden", !subSessionEnabled);
-      if (subSessionEnabled) await startLiveSubtitles();
-      else await stopLiveSubtitles();
-    });
-    rightZone.append(subLangSelect, ccBtn);
+      toggleCc = async (notifyOsd = false) => {
+        subSessionEnabled = !subSessionEnabled;
+        subLocalEnabled = subSessionEnabled;
+        setSubUiActive(subSessionEnabled);
+        if (notifyOsd) {
+          showOsd(subSessionEnabled ? (fa ? "زیرنویس روشن" : "CC ON") : (fa ? "زیرنویس خاموش" : "CC OFF"));
+        }
+        if (subSessionEnabled) await startLiveSubtitles();
+        else await stopLiveSubtitles();
+      };
+
+      subLangSelect.addEventListener("change", async (e) => {
+        e.stopPropagation();
+        selectedSubLang = subLangSelect.value || getDefaultSubLang();
+        langLabel.textContent = getCompactLangLabel(selectedSubLang);
+        activeCues = [];
+        clearLiveSubtitle();
+        focusPlayerHost();
+        if (subSessionEnabled) {
+          ccBtn.classList.add("is-loading");
+          try {
+            await this.plugin?.recognition?.resetMediaLiveSubtitlesStream?.(selectedSubLang);
+            startSubHighlightRaf();
+          } catch (error) {
+            avakNotice(
+              fa
+                ? `تغییر زبان ناموفق بود: ${String(error?.message || error).slice(0, 90)}`
+                : `Could not change subtitle language: ${String(error?.message || error).slice(0, 90)}`,
+              { type: "error" }
+            );
+          } finally {
+            ccBtn.classList.remove("is-loading");
+          }
+        }
+      });
+
+      ccBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        focusPlayerHost();
+        toggleCc(false);
+      });
+
+      subCtrlGroup.append(ccBtn, langWrap);
+      rightZone.appendChild(subCtrlGroup);
+    }
+
     let fsBtn = null;
     if (isVideo) {
       fsBtn = document.createElement("button");
       fsBtn.type = "button";
-      fsBtn.className = "vt-ghost-icon-btn";
-      fsBtn.title = fa ? "تمام‌صفحه" : "Fullscreen";
+      fsBtn.className = "vt-ghost-icon-btn vt-fs-btn";
+      fsBtn.title = fa ? "تمام‌صفحه (F)" : "Fullscreen (F)";
       setIcon(fsBtn, "maximize");
       fsBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        focusPlayerHost();
         toggleFullscreen();
       });
       rightZone.appendChild(fsBtn);
@@ -746,19 +1022,100 @@ export class AvakEmbeddedAudioManager {
 
     const syncSubtitle = (curSec) => {
       if (!subCueEl || !subOverlay) return;
-      const globalOn = this.plugin?.settings?.videoSubtitlesEnabled !== false;
-      if (liveTextBuffer && globalOn && subLocalEnabled && subSessionEnabled) {
-        subCueEl.textContent = liveTextBuffer;
-        subCueEl.classList.add("is-visible");
-        return;
-      }
-      if (!globalOn || !subLocalEnabled || !subSessionEnabled || !activeCues.length) {
-        subCueEl.textContent = "";
-        subCueEl.classList.remove("is-visible");
-        return;
-      }
       const offset = Number(this.plugin?.settings?.videoSubtitleOffsetSec) || 0;
       const t = curSec - offset;
+
+      if (subSessionEnabled && subLocalEnabled) {
+        let hit = null;
+        for (let i = 0; i < bufferedCues.length; i++) {
+          const c = bufferedCues[i];
+          const next = i + 1 < bufferedCues.length ? bufferedCues[i + 1] : null;
+          const tailLimit = next ? Math.min(c.endSec + 0.35, next.startSec - 0.02) : c.endSec + 0.35;
+          if (t >= c.startSec && t <= tailLimit) {
+            hit = c;
+            break;
+          }
+        }
+
+        if (!hit) {
+          const st = subBufferState;
+          const waitingForLookahead = Boolean(
+            st &&
+            !st.streamEnded &&
+            t >= (Number(st.streamOriginSec) || 0) - 0.2 &&
+            (Number(st.processedUntilSec) || 0) < t + 2.5
+          );
+          if (waitingForLookahead) {
+            if (activeCueId !== "__buffering__") {
+              activeCueId = "__buffering__";
+              activeCueWordEls = [];
+              activeWordIdx = -1;
+              subCueEl.empty();
+              subCueEl.setAttribute("dir", fa ? "rtl" : "ltr");
+              subCueEl.textContent = fa ? "در حال آماده‌سازی بافر زیرنویس…" : "Buffering subtitles…";
+              subCueEl.classList.add("is-buffering", "is-visible");
+            }
+          } else if (activeCueId !== null) {
+            activeCueId = null;
+            activeCueWordEls = [];
+            activeWordIdx = -1;
+            subCueEl.empty();
+            subCueEl.classList.remove("is-visible", "is-buffering");
+          }
+          return;
+        }
+
+        // Rebuild word spans strictly when entering a NEW finalized cue — zero flicker, zero rewriting
+        if (hit.id !== activeCueId) {
+          activeCueId = hit.id;
+          activeWordIdx = -1;
+          activeCueWordEls = [];
+          subCueEl.empty();
+          subCueEl.classList.remove("is-buffering");
+          const isRtl = /[\u0590-\u08FF]/.test(hit.text);
+          subCueEl.setAttribute("dir", isRtl ? "rtl" : "ltr");
+          for (let i = 0; i < hit.words.length; i++) {
+            if (i > 0) subCueEl.appendChild(document.createTextNode(" "));
+            const sp = document.createElement("span");
+            sp.className = "vt-sub-word";
+            sp.textContent = hit.words[i].text;
+            subCueEl.appendChild(sp);
+            activeCueWordEls.push(sp);
+          }
+          subCueEl.classList.add("is-visible");
+        }
+
+        // Highlight the currently spoken word smoothly
+        let wordIdx = -1;
+        for (let i = 0; i < hit.words.length; i++) {
+          const w = hit.words[i];
+          if (t >= w.startSec && t <= w.endSec) {
+            wordIdx = i;
+            break;
+          }
+          if (t >= w.startSec) {
+            wordIdx = i;
+          } else {
+            break;
+          }
+        }
+        if (wordIdx !== activeWordIdx) {
+          activeWordIdx = wordIdx;
+          for (let i = 0; i < activeCueWordEls.length; i++) {
+            const el = activeCueWordEls[i];
+            el.classList.toggle("is-current", i === wordIdx);
+            el.classList.toggle("is-spoken", wordIdx >= 0 && i < wordIdx);
+          }
+        }
+        return;
+      }
+
+      const globalOn = this.plugin?.settings?.videoSubtitlesEnabled !== false;
+      if (!globalOn || !activeCues.length) {
+        subCueEl.textContent = "";
+        subCueEl.classList.remove("is-visible", "is-buffering");
+        return;
+      }
       const hit = activeCues.find((c) => t >= c.start && t <= c.end);
       if (hit) {
         if (subCueEl.textContent !== hit.text) {
@@ -779,7 +1136,7 @@ export class AvakEmbeddedAudioManager {
       seekbarCtrl.updateProgress(cur, dur);
       if (isVideo) {
         syncSubtitle(cur);
-
+        updateBufferIndicator();
       }
     };
 
@@ -797,16 +1154,45 @@ export class AvakEmbeddedAudioManager {
         try { this.plugin.miniPlayer.mediaEl.pause(); } catch { /* ignored */ }
       }
       syncPlayState();
+      if (isVideo && subSessionEnabled) startSubHighlightRaf();
     };
     const onPauseOrEnd = () => {
       syncPlayState();
       syncProgress();
+      if (isVideo) stopSubHighlightRaf();
     };
-    const onLivePause = () => this.plugin?.recognition?.pauseMediaLiveSubtitles?.();
-    const onLivePlay = () => this.plugin?.recognition?.resumeMediaLiveSubtitles?.();
+    const onLivePause = () => {
+      if (subSessionEnabled) this.plugin?.recognition?.pauseMediaLiveSubtitles?.();
+    };
+    const onLivePlay = () => {
+      if (subSessionEnabled) this.plugin?.recognition?.resumeMediaLiveSubtitles?.();
+    };
     const onLiveSeeked = () => {
+      if (!subSessionEnabled) return;
+      const curSec = Number.isFinite(mediaEl.currentTime) ? Math.max(0, mediaEl.currentTime) : 0;
+      const isBuffered = Boolean(this.plugin?.recognition?.isMediaSubtitlePositionBuffered?.(curSec));
+      if (isBuffered) {
+        // Instant hit inside our 20s look-ahead / 35s back-buffer window: do NOT restart ffmpeg or TinyASR!
+        clearLiveSeekTimer();
+        syncSubtitle(curSec);
+        updateBufferIndicator();
+        return;
+      }
+
       clearLiveSubtitle();
-      if (subSessionEnabled) this.plugin?.recognition?.resetMediaLiveSubtitlesStream?.(selectedSubLang).catch(() => {});
+      clearLiveSeekTimer();
+      const seekGen = liveSubGeneration;
+      liveSeekTimer = window.setTimeout(() => {
+        liveSeekTimer = null;
+        if (!subSessionEnabled || seekGen !== liveSubGeneration) return;
+        this.plugin?.recognition?.resetMediaLiveSubtitlesStream?.(selectedSubLang)
+          .then(() => {
+            if (subSessionEnabled && seekGen === liveSubGeneration) startSubHighlightRaf();
+          })
+          .catch((err) => {
+            console.warn("Avak live subtitle seek reset failed:", err);
+          });
+      }, 150);
     };
     const onTime = () => {
       syncProgress();
@@ -869,6 +1255,135 @@ export class AvakEmbeddedAudioManager {
       mediaEl.addEventListener("pause", clearFsIdle);
     }
 
+    const persistVolumeDebounced = (vol) => {
+      if (!this.plugin?.settings) return;
+      this.plugin.settings.playerVolume = Number(Math.max(0, Math.min(1, vol)).toFixed(2));
+      if (volSaveTimer !== null) window.clearTimeout(volSaveTimer);
+      volSaveTimer = window.setTimeout(() => {
+        volSaveTimer = null;
+        this.plugin.saveData?.(this.plugin.settings)?.catch?.(() => {});
+      }, 350);
+    };
+
+    const seekBy = (deltaSec) => {
+      const dur = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
+      const next = Math.max(0, Math.min(dur, (Number(mediaEl.currentTime) || 0) + deltaSec));
+      try { mediaEl.currentTime = next; } catch { /* ignored */ }
+      syncProgress();
+      showOsd(deltaSec > 0 ? `+${Math.round(deltaSec)}s` : `${Math.round(deltaSec)}s`);
+    };
+
+    const adjustVolume = (delta) => {
+      const cur = mediaEl.muted ? 0 : (Number.isFinite(mediaEl.volume) ? mediaEl.volume : 1);
+      const next = Math.max(0, Math.min(1, Math.round((cur + delta) * 20) / 20));
+      mediaEl.volume = next;
+      mediaEl.muted = next <= 0.001;
+      volCtrl.sync();
+      persistVolumeDebounced(next);
+      showOsd(next <= 0.001 ? (fa ? "بی‌صدا" : "Muted") : (fa ? `صدا: ${Math.round(next * 100)}٪` : `Volume ${Math.round(next * 100)}%`));
+    };
+
+    const handleVideoKeyDown = (e) => {
+      if (!isVideo || !embedEl.isConnected) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (target && target !== embedEl && target !== mediaEl) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
+      }
+
+      const code = e.code || "";
+      const key = e.key || "";
+
+      if (code === "Space" || code === "KeyK") {
+        e.preventDefault();
+        e.stopPropagation();
+        const willPlay = mediaEl.paused;
+        togglePlay();
+        showOsd(willPlay ? (fa ? "▶ پخش" : "▶ Play") : (fa ? "⏸ توقف" : "⏸ Pause"));
+      } else if (code === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(e.shiftKey ? 10 : 5);
+      } else if (code === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(e.shiftKey ? -10 : -5);
+      } else if (code === "KeyL") {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(10);
+      } else if (code === "KeyJ") {
+        e.preventDefault();
+        e.stopPropagation();
+        seekBy(-10);
+      } else if (code === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        adjustVolume(0.05);
+      } else if (code === "ArrowDown") {
+        e.preventDefault();
+        e.stopPropagation();
+        adjustVolume(-0.05);
+      } else if (code === "KeyM") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (mediaEl.muted || mediaEl.volume <= 0.001) {
+          mediaEl.muted = false;
+          if (mediaEl.volume <= 0.001) mediaEl.volume = 0.7;
+          showOsd(fa ? `صدا: ${Math.round(mediaEl.volume * 100)}٪` : `Volume ${Math.round(mediaEl.volume * 100)}%`);
+        } else {
+          mediaEl.muted = true;
+          showOsd(fa ? "بی‌صدا" : "Muted");
+        }
+        volCtrl.sync();
+      } else if (code === "KeyC") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleCc(true);
+      } else if (code === "KeyF") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleFullscreen();
+      } else if (code === "BracketRight" || key === "]") {
+        e.preventDefault();
+        e.stopPropagation();
+        applyRateIdx(Math.min(rates.length - 1, rateIdx + 1), true);
+      } else if (code === "BracketLeft" || key === "[") {
+        e.preventDefault();
+        e.stopPropagation();
+        applyRateIdx(Math.max(0, rateIdx - 1), true);
+      } else if (code === "Home") {
+        e.preventDefault();
+        e.stopPropagation();
+        try { mediaEl.currentTime = 0; } catch { /* ignored */ }
+        syncProgress();
+        showOsd("00:00");
+      } else if (code === "End" && Number.isFinite(mediaEl.duration) && mediaEl.duration > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        try { mediaEl.currentTime = Math.max(0, mediaEl.duration - 0.5); } catch { /* ignored */ }
+        syncProgress();
+      } else if (code === "Escape") {
+        const isFs = (document.fullscreenElement || document.webkitFullscreenElement) === embedEl;
+        if (!isFs) {
+          embedEl.blur();
+        }
+      }
+    };
+
+    const onDocFsKeyDown = (e) => {
+      const isFs = (document.fullscreenElement || document.webkitFullscreenElement) === embedEl;
+      if (!isFs) return;
+      if (embedEl.contains(e.target)) return;
+      handleVideoKeyDown(e);
+    };
+
+    if (isVideo) {
+      embedEl.addEventListener("keydown", handleVideoKeyDown);
+      document.addEventListener("keydown", onDocFsKeyDown);
+    }
+
     embedEl.appendChild(player);
     if (isVideo) this.applySubtitleSettings();
     syncProgress();
@@ -886,7 +1401,18 @@ export class AvakEmbeddedAudioManager {
         mediaEl.removeEventListener("seeked", onLiveSeeked);
         mediaEl.removeEventListener("pause", onLivePause);
         mediaEl.removeEventListener("play", onLivePlay);
-        clearLiveSubTimer();
+        stopSubHighlightRaf();
+        if (osdTimer !== null) {
+          window.clearTimeout(osdTimer);
+          osdTimer = null;
+        }
+        if (volSaveTimer !== null) {
+          window.clearTimeout(volSaveTimer);
+          volSaveTimer = null;
+        }
+        embedEl.removeEventListener("keydown", handleVideoKeyDown);
+        document.removeEventListener("keydown", onDocFsKeyDown);
+        clearLiveSeekTimer();
         stopLiveSubtitles();
       }
       mediaEl.removeEventListener("volumechange", onVolumeChange);

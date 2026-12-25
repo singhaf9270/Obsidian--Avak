@@ -1,6 +1,7 @@
 import { normalizePath } from "obsidian";
 import { AudioCapture } from "../audio/audio-capture.js";
 import { MediaElementCapture } from "../audio/media-element-capture.js";
+import { WORKLET_CODE } from "../audio/pcm-worklet.js";
 import { encodeWavFromChunks } from "../audio/wav-encoder.js";
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { getUiText } from "../constants/i18n.js";
@@ -16,6 +17,7 @@ import { ensureFolderExists } from "../utils/folder-filter.js";
 import {
   copyMediaFileToVault,
   decodeAudioBufferSafe,
+  guessMediaMimeType,
   readFileAsArrayBuffer,
   resolveAudioPathInfo,
   writeAudioPathToNoteFrontmatter,
@@ -36,6 +38,10 @@ export class RecognitionManager {
     this.mediaCapture = new MediaElementCapture();
     this.mediaSubState = null;
     this._mediaStopPromise = null;
+    this._mediaSubSeq = 0;
+    this._mediaCueSeq = 0;
+    this._mediaPcmCache = null;
+    this._ffmpegBinCache = "";
     this.editorIntegration = new EditorIntegration();
     this.domIntegration = new DOMInputIntegration();
     this.timerId = null;
@@ -88,95 +94,1354 @@ export class RecognitionManager {
   }
 
 
+  buildSubtitleCuesFromCommitEvent(event, state) {
+    const rawText = String(event?.text || "").replace(/\s+/g, " ").trim();
+    if (!rawText) return [];
+
+    const originSec = Number(state?.streamOriginSec) || 0;
+    const pushedSec = Math.max(0, (Number(state?.streamPushedSamples) || 0) / TARGET_SAMPLE_RATE);
+    const streamNowAbs = originSec + pushedSec;
+    const rawWordsInput = Array.isArray(event?.words) ? event.words : null;
+
+    let absWords = [];
+    if (rawWordsInput && rawWordsInput.length > 0) {
+      for (const w of rawWordsInput) {
+        const txt = String(w?.text || w?.word || "").trim();
+        if (!txt) continue;
+        const sRel = typeof w?.startSec === "number" && Number.isFinite(w.startSec) ? Math.max(0, w.startSec) : null;
+        const eRel = typeof w?.endSec === "number" && Number.isFinite(w.endSec) ? Math.max(0, w.endSec) : null;
+        absWords.push({
+          text: txt,
+          startSec: sRel !== null ? originSec + sRel : null,
+          endSec: eRel !== null ? originSec + eRel : null,
+        });
+      }
+    }
+
+    if (!absWords.length) {
+      const tokens = rawText.split(/\s+/).filter(Boolean);
+      if (!tokens.length) return [];
+      absWords = tokens.map((txt) => ({ text: txt, startSec: null, endSec: null }));
+    }
+
+    const evStartAbs = typeof event?.startSec === "number" && Number.isFinite(event.startSec)
+      ? originSec + Math.max(0, event.startSec)
+      : null;
+    const evEndAbs = typeof event?.endSec === "number" && Number.isFinite(event.endSec)
+      ? originSec + Math.max(0, event.endSec)
+      : null;
+
+    const estDur = Math.max(0.45, Math.min(18, absWords.length * 0.34));
+    const lastEndHint = Number.isFinite(state?.lastCueEndSec) ? state.lastCueEndSec : originSec;
+    const hasAnyWordStart = absWords.some((w) => w.startSec !== null);
+
+    let spanStart = hasAnyWordStart
+      ? (absWords.find((w) => w.startSec !== null)?.startSec ?? lastEndHint)
+      : (evStartAbs !== null ? evStartAbs : Math.max(originSec, lastEndHint));
+    let spanEnd = evEndAbs !== null && evEndAbs > spanStart
+      ? evEndAbs
+      : Math.max(spanStart + estDur, streamNowAbs > spanStart + 0.3 ? Math.min(streamNowAbs, spanStart + estDur * 1.8) : spanStart + estDur);
+
+    if (!hasAnyWordStart) {
+      const weights = absWords.map((w) => Math.max(2, w.text.replace(/[.,!?;:،؛؟]/g, "").length || 1));
+      const totalWeight = weights.reduce((a, b) => a + b, 0) || absWords.length;
+      const span = Math.max(0.25 * absWords.length, spanEnd - spanStart);
+      let cursor = spanStart;
+      for (let i = 0; i < absWords.length; i++) {
+        const dur = (weights[i] / totalWeight) * span;
+        absWords[i].startSec = cursor;
+        absWords[i].endSec = cursor + Math.max(0.08, dur);
+        cursor += dur;
+      }
+    } else {
+      // Fill any gaps in word-level timestamps smoothly via interpolation
+      const known = [];
+      for (let i = 0; i < absWords.length; i++) {
+        if (absWords[i].startSec !== null) known.push(i);
+      }
+      const firstKnown = known[0];
+      if (firstKnown > 0) {
+        const anchorEnd = absWords[firstKnown].startSec;
+        const anchorStart = Math.max(originSec, Math.min(spanStart, anchorEnd - firstKnown * 0.25));
+        const step = (anchorEnd - anchorStart) / Math.max(1, firstKnown);
+        for (let i = 0; i < firstKnown; i++) {
+          absWords[i].startSec = anchorStart + i * step;
+          absWords[i].endSec = anchorStart + (i + 1) * step;
+        }
+      }
+      for (let k = 0; k < known.length - 1; k++) {
+        const a = known[k];
+        const b = known[k + 1];
+        if (b - a > 1) {
+          const t0 = absWords[a].endSec !== null && absWords[a].endSec > absWords[a].startSec
+            ? absWords[a].endSec
+            : absWords[a].startSec + 0.12;
+          const t1 = Math.max(t0 + 0.08 * (b - a - 1), absWords[b].startSec);
+          const step = (t1 - t0) / (b - a - 1);
+          for (let i = a + 1; i < b; i++) {
+            absWords[i].startSec = t0 + (i - a - 1) * step;
+            absWords[i].endSec = t0 + (i - a) * step;
+          }
+        }
+      }
+      const lastKnown = known[known.length - 1];
+      if (absWords[lastKnown].endSec === null || absWords[lastKnown].endSec <= absWords[lastKnown].startSec) {
+        absWords[lastKnown].endSec = absWords[lastKnown].startSec + 0.28;
+      }
+      if (lastKnown < absWords.length - 1) {
+        const tailStart = absWords[lastKnown].endSec;
+        const rem = absWords.length - 1 - lastKnown;
+        const tailEnd = Math.max(tailStart + rem * 0.22, spanEnd > tailStart ? spanEnd : tailStart + rem * 0.3);
+        const step = (tailEnd - tailStart) / rem;
+        for (let i = lastKnown + 1; i < absWords.length; i++) {
+          absWords[i].startSec = tailStart + (i - lastKnown - 1) * step;
+          absWords[i].endSec = tailStart + (i - lastKnown) * step;
+        }
+      }
+    }
+
+    // Repair monotonicity and guarantee positive duration per word
+    for (let i = 0; i < absWords.length; i++) {
+      const w = absWords[i];
+      if (i > 0 && w.startSec < absWords[i - 1].startSec + 0.02) {
+        w.startSec = absWords[i - 1].startSec + 0.02;
+      }
+      if (w.endSec === null || w.endSec <= w.startSec + 0.04) {
+        const nextStart = i + 1 < absWords.length ? absWords[i + 1].startSec : null;
+        if (nextStart !== null && nextStart > w.startSec + 0.06) {
+          w.endSec = nextStart;
+        } else {
+          w.endSec = w.startSec + 0.24;
+        }
+      }
+      if (i > 0 && absWords[i - 1].endSec > w.startSec) {
+        absWords[i - 1].endSec = Math.max(absWords[i - 1].startSec + 0.04, w.startSec);
+      }
+    }
+
+    // Split long utterances into readable, complete subtitle phrases (max ~12 words)
+    const cues = [];
+    let bucket = [];
+    const flushBucket = () => {
+      if (!bucket.length) return;
+      const cueText = bucket.map((w) => w.text).join(" ").replace(/\s+([.,!?;:،؛؟])/g, "$1").trim();
+      if (cueText) {
+        const cStart = bucket[0].startSec;
+        const cEnd = Math.max(cStart + 0.45, bucket[bucket.length - 1].endSec);
+        cues.push({
+          id: ++this._mediaCueSeq,
+          startSec: cStart,
+          endSec: cEnd,
+          text: cueText,
+          words: bucket.map((w) => ({ text: w.text, startSec: w.startSec, endSec: w.endSec })),
+          finalized: true,
+        });
+      }
+      bucket = [];
+    };
+
+    for (let i = 0; i < absWords.length; i++) {
+      const w = absWords[i];
+      if (bucket.length > 0) {
+        const prev = bucket[bucket.length - 1];
+        const gap = w.startSec - prev.endSec;
+        const prevEndedSentence = /[.!?؟؛]$/.test(prev.text);
+        const prevEndedClause = /[,،:]$/.test(prev.text);
+        const remaining = absWords.length - i;
+        if (
+          (prevEndedSentence && bucket.length >= 3) ||
+          (gap > 0.72 && bucket.length >= 3) ||
+          (prevEndedClause && bucket.length >= 7 && remaining >= 2) ||
+          (bucket.length >= 11 && remaining >= 2) ||
+          bucket.length >= 13
+        ) {
+          flushBucket();
+        }
+      }
+      bucket.push(w);
+    }
+    flushBucket();
+
+    if (cues.length > 0) {
+      state.lastCueEndSec = cues[cues.length - 1].endSec;
+    }
+    return cues;
+  }
+
+  emitMediaBufferState(state, force = false) {
+    if (!state || state.disposed || this.mediaSubState !== state) return;
+    const nowMs = performance.now();
+    if (!force && nowMs - (state.lastBufferEmitAt || 0) < 220) return;
+    state.lastBufferEmitAt = nowMs;
+
+    const curSec = Math.max(0, Number(state.mediaEl?.currentTime) || 0);
+    const processedUntilSec = state.streamOriginSec + (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE;
+    const aheadSec = Math.max(0, processedUntilSec - curSec);
+    const targetAheadSec = state.lookaheadSec || 20;
+    const buffering = !state.streamEnded && aheadSec < Math.min(2.5, targetAheadSec * 0.25);
+
+    state.callbacks?.onBufferState?.({
+      mode: state.mode,
+      aheadSec,
+      targetAheadSec,
+      streamOriginSec: state.streamOriginSec,
+      bufferedMinSec: state.bufferedMinSec,
+      processedUntilSec,
+      cueCount: state.emittedCueCount || 0,
+      buffering,
+      streamEnded: Boolean(state.streamEnded),
+    });
+  }
+
+  isMediaSubtitlePositionBuffered(targetSec) {
+    const state = this.mediaSubState;
+    if (!state || state.disposed) return false;
+    const sec = Math.max(0, Number(targetSec) || 0);
+    const minSec = Math.max(0, (Number(state.bufferedMinSec) || 0) - 0.5);
+    const processedUntilSec = state.streamOriginSec + (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE;
+    // Allow instant back-seeks and small forward seeks already covered by the look-ahead buffer
+    return sec >= minSec && sec <= processedUntilSec + 0.35;
+  }
+
+  resolveVaultFileDiskPath(tfile, mediaEl = null) {
+    if (isMobilePlatform()) return "";
+    try {
+      const fs = require("fs");
+      const pathMod = require("path");
+      if (tfile && this.app?.vault?.adapter) {
+        const adapter = this.app.vault.adapter;
+        let full = "";
+        if (typeof adapter.getFullPath === "function") {
+          full = String(adapter.getFullPath(tfile.path) || "");
+        } else if (typeof adapter.getBasePath === "function") {
+          const base = String(adapter.getBasePath() || "");
+          if (base) full = pathMod.join(base, tfile.path);
+        }
+        if (full && fs.existsSync(full)) return full;
+      }
+      const rawSrc = String(mediaEl?.currentSrc || mediaEl?.src || "").trim();
+      if (/^file:\/\//i.test(rawSrc)) {
+        let local = decodeURIComponent(rawSrc.replace(/^file:\/\//i, "").split(/[?#]/)[0]);
+        if (/^\/[A-Za-z]:\//.test(local)) local = local.slice(1);
+        if (local && fs.existsSync(local)) return local;
+      }
+    } catch { /* ignored */ }
+    return "";
+  }
+
+  findFfmpegBinary() {
+    if (isMobilePlatform()) return "";
+    if (this._ffmpegBinCache) return this._ffmpegBinCache;
+    try {
+      const fs = require("fs");
+      const cp = require("child_process");
+      const envPath = String(this.settings?.ffmpegPath || process?.env?.FFMPEG_PATH || "").trim();
+      const candidates = [
+        envPath,
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "/opt/local/bin/ffmpeg",
+        "/usr/bin/ffmpeg",
+        "/snap/bin/ffmpeg",
+        "ffmpeg",
+      ].filter(Boolean);
+
+      for (const bin of candidates) {
+        if (bin.includes("/") || bin.includes("\\")) {
+          if (fs.existsSync(bin)) {
+            this._ffmpegBinCache = bin;
+            return bin;
+          }
+        } else {
+          try {
+            const probe = cp.spawnSync(bin, ["-version"], {
+              stdio: "ignore",
+              timeout: 2500,
+              windowsHide: true,
+            });
+            if (probe && probe.status === 0) {
+              this._ffmpegBinCache = bin;
+              return bin;
+            }
+          } catch { /* ignored */ }
+        }
+      }
+    } catch { /* ignored */ }
+    return "";
+  }
+
+  killStateFfmpegProc(state) {
+    if (!state?.proc) return;
+    const proc = state.proc;
+    state.proc = null;
+    try { proc.stdout?.removeAllListeners?.(); } catch { /* ignored */ }
+    try { proc.stderr?.removeAllListeners?.(); } catch { /* ignored */ }
+    try { proc.removeAllListeners?.(); } catch { /* ignored */ }
+    try { proc.stdout?.destroy?.(); } catch { /* ignored */ }
+    try { proc.stderr?.destroy?.(); } catch { /* ignored */ }
+    try { proc.kill("SIGTERM"); } catch { /* ignored */ }
+  }
+
+  async cleanupStateRangeProxy(state) {
+    if (!state) return;
+    if (state.proxySyncTimer !== null && state.proxySyncTimer !== undefined) {
+      window.clearInterval(state.proxySyncTimer);
+      state.proxySyncTimer = null;
+    }
+    if (state.proxyWorklet) {
+      try { state.proxyWorklet.port.postMessage({ type: "clearDirectPort" }); } catch { /* ignored */ }
+      state.proxyWorklet.port.onmessage = null;
+      try { state.proxySource?.disconnect(state.proxyWorklet); } catch { /* ignored */ }
+      try { state.proxyWorklet.disconnect(); } catch { /* ignored */ }
+      state.proxyWorklet = null;
+    }
+    if (state.proxyFallback) {
+      state.proxyFallback.onaudioprocess = null;
+      try { state.proxySource?.disconnect(state.proxyFallback); } catch { /* ignored */ }
+      try { state.proxyFallback.disconnect(); } catch { /* ignored */ }
+      state.proxyFallback = null;
+    }
+    if (state.proxySilentGain) {
+      try { state.proxySilentGain.disconnect(); } catch { /* ignored */ }
+      state.proxySilentGain = null;
+    }
+    if (state.proxySource) {
+      try { state.proxySource.disconnect(); } catch { /* ignored */ }
+      state.proxySource = null;
+    }
+    if (state.proxyEl) {
+      try {
+        state.proxyEl.pause();
+        state.proxyEl.removeAttribute("src");
+        state.proxyEl.load();
+        state.proxyEl.remove();
+      } catch { /* ignored */ }
+      state.proxyEl = null;
+    }
+    if (state.proxyContext) {
+      try { await state.proxyContext.close(); } catch { /* ignored */ }
+      state.proxyContext = null;
+    }
+    if (state.proxySockets) {
+      for (const sock of state.proxySockets) {
+        try { sock.destroy(); } catch { /* ignored */ }
+      }
+      state.proxySockets.clear();
+      state.proxySockets = null;
+    }
+    if (state.proxyServer) {
+      const srv = state.proxyServer;
+      state.proxyServer = null;
+      await new Promise((resolve) => {
+        try { srv.close(() => resolve()); } catch { resolve(); }
+        window.setTimeout(resolve, 150);
+      });
+    }
+  }
+
+  // Rolling-window ffmpeg decoder with 20s look-ahead buffer:
+  // seeks directly via -ss, decodes ~28s ahead (~1.8MB PCM max), and feeds TinyASR strictly up to nowSec + 20s.
+  // Once the 20s buffer is finalized, both ffmpeg and TinyASR sit idle until playback advances.
+  async startFfmpegRollingStream(state, ffmpegBin, diskPath, startSec) {
+    const cp = require("child_process");
+    const fa = (this.uiLanguage || "fa") === "fa";
+
+    const ASR_LOOKAHEAD_SEC = 20;
+    const DECODE_BUFFER_AHEAD_SEC = 28;
+    const DECODE_BUFFER_RESUME_SEC = 18;
+    const MAX_CHUNK_SEC = 0.45;
+    const MIN_CHUNK_SAMPLES = Math.floor(0.08 * TARGET_SAMPLE_RATE);
+    const MAX_BACKLOG_SAMPLES = Math.floor(0.95 * TARGET_SAMPLE_RATE);
+
+    state.lookaheadSec = ASR_LOOKAHEAD_SEC;
+    const safeStartSec = Math.max(0, Number(startSec) || 0);
+    state.streamOriginSec = safeStartSec;
+    state.bufferedMinSec = safeStartSec;
+    state.lastCueEndSec = safeStartSec;
+    state.streamPushedSamples = 0;
+    state.bufferStartSample = Math.floor(safeStartSec * TARGET_SAMPLE_RATE);
+    state.bufferEndSample = state.bufferStartSample;
+    state.cursorSample = state.bufferStartSample;
+    state.pcmQueue = [];
+    state.queueHeadOffset = 0;
+    state.byteRemainder = null;
+    state.stdoutPaused = false;
+    state.eof = false;
+    state.streamEnded = false;
+    state.finishingStream = false;
+    state.receivedAnyPcm = false;
+    state.stderrTail = "";
+
+    const args = ["-nostdin", "-hide_banner", "-loglevel", "error"];
+    if (safeStartSec > 0.05) {
+      args.push("-ss", safeStartSec.toFixed(3));
+    }
+    args.push(
+      "-i", diskPath,
+      "-map", "0:a:0",
+      "-vn", "-sn", "-dn",
+      "-ac", "1",
+      "-ar", String(TARGET_SAMPLE_RATE),
+      "-f", "f32le",
+      "pipe:1"
+    );
+
+    const updateBackpressure = () => {
+      if (!state.proc?.stdout || state.eof || state.disposed) return;
+      const nowSec = Math.max(0, Number(state.mediaEl?.currentTime) || 0);
+      const refSample = Math.max(Math.floor(nowSec * TARGET_SAMPLE_RATE), state.cursorSample);
+      const aheadSamples = state.bufferEndSample - refSample;
+      const pauseLimit = Math.floor(DECODE_BUFFER_AHEAD_SEC * TARGET_SAMPLE_RATE);
+      const resumeLimit = Math.floor(DECODE_BUFFER_RESUME_SEC * TARGET_SAMPLE_RATE);
+      if (aheadSamples >= pauseLimit && !state.stdoutPaused) {
+        try {
+          state.proc.stdout.pause();
+          state.stdoutPaused = true;
+        } catch { /* ignored */ }
+      } else if (aheadSamples <= resumeLimit && state.stdoutPaused) {
+        try {
+          state.proc.stdout.resume();
+          state.stdoutPaused = false;
+        } catch { /* ignored */ }
+      }
+    };
+
+    const readSamples = (count) => {
+      const out = new Float32Array(count);
+      let written = 0;
+      while (written < count && state.pcmQueue.length > 0) {
+        const head = state.pcmQueue[0];
+        const avail = head.length - state.queueHeadOffset;
+        const take = Math.min(count - written, avail);
+        out.set(head.subarray(state.queueHeadOffset, state.queueHeadOffset + take), written);
+        written += take;
+        state.queueHeadOffset += take;
+        state.bufferStartSample += take;
+        if (state.queueHeadOffset >= head.length) {
+          state.pcmQueue.shift();
+          state.queueHeadOffset = 0;
+        }
+      }
+      state.cursorSample += written;
+      return written === count ? out : out.subarray(0, written);
+    };
+
+    let proc;
+    try {
+      proc = cp.spawn(ffmpegBin, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      return { ok: false, enoent: error?.code === "ENOENT", error };
+    }
+    state.proc = proc;
+
+    const startupResult = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(res);
+      };
+      const timer = window.setTimeout(() => {
+        if (state.disposed) {
+          finish({ ok: false, cancelled: true });
+        } else if (state.receivedAnyPcm) {
+          finish({ ok: true });
+        } else {
+          const detail = state.stderrTail.trim();
+          finish({
+            ok: false,
+            enoent: false,
+            error: new Error(
+              detail || (fa ? "ffmpeg صدایی از فایل استخراج نکرد." : "ffmpeg did not return audio samples in time.")
+            ),
+          });
+        }
+      }, 8000);
+
+      proc.stdout.on("data", (buf) => {
+        if (state.disposed) return;
+        const chunkBytes = buf instanceof Uint8Array
+          ? buf
+          : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        let merged;
+        if (state.byteRemainder && state.byteRemainder.byteLength > 0) {
+          merged = new Uint8Array(state.byteRemainder.byteLength + chunkBytes.byteLength);
+          merged.set(state.byteRemainder, 0);
+          merged.set(chunkBytes, state.byteRemainder.byteLength);
+        } else {
+          merged = chunkBytes;
+        }
+        const sampleCount = Math.floor(merged.byteLength / 4);
+        const consumedBytes = sampleCount * 4;
+        const remBytes = merged.byteLength - consumedBytes;
+        state.byteRemainder = remBytes > 0 ? merged.slice(consumedBytes) : null;
+
+        if (sampleCount > 0) {
+          const alignedBuf = new ArrayBuffer(consumedBytes);
+          new Uint8Array(alignedBuf).set(merged.subarray(0, consumedBytes));
+          state.pcmQueue.push(new Float32Array(alignedBuf));
+          state.bufferEndSample += sampleCount;
+          if (!state.receivedAnyPcm) {
+            state.receivedAnyPcm = true;
+            finish({ ok: true });
+          }
+          updateBackpressure();
+        }
+      });
+
+      proc.stdout.on("end", () => {
+        state.eof = true;
+      });
+
+      proc.stderr.on("data", (chunk) => {
+        state.stderrTail = (state.stderrTail + String(chunk || "")).slice(-500);
+      });
+
+      proc.on("error", (err) => {
+        state.eof = true;
+        if (err?.code === "ENOENT") {
+          this._ffmpegBinCache = "";
+        }
+        finish({ ok: false, enoent: err?.code === "ENOENT", error: err });
+      });
+
+      proc.on("close", (code) => {
+        state.eof = true;
+        if (state.disposed) {
+          finish({ ok: false, cancelled: true });
+          return;
+        }
+        if (!settled) {
+          if (code === 0) {
+            finish({ ok: true });
+          } else {
+            const detail = state.stderrTail.trim();
+            finish({
+              ok: false,
+              enoent: false,
+              error: new Error(
+                detail || (fa ? "این ویدیو مسیر صوتی ندارد یا کدک آن خوانده نشد." : "Could not extract audio stream from video.")
+              ),
+            });
+          }
+        }
+      });
+    });
+
+    if (!startupResult.ok) {
+      this.killStateFfmpegProc(state);
+      return startupResult;
+    }
+
+    state.updateBackpressure = updateBackpressure;
+
+    const pumpTick = () => {
+      if (this.mediaSubState !== state || state.disposed) return;
+      const m = state.mediaEl;
+      if (!m || !m.isConnected) return;
+
+      const nowSec = Math.max(0, Number(m.currentTime) || 0);
+      state.bufferedMinSec = Math.max(state.streamOriginSec, Math.min(state.bufferedMinSec, nowSec));
+      if (nowSec - 35 > state.bufferedMinSec) {
+        state.bufferedMinSec = nowSec - 35;
+      }
+
+      updateBackpressure();
+      this.emitMediaBufferState(state);
+
+      if (state.streamEnded || state.finishingStream) return;
+      if (this.engine.state !== "listening") return;
+      if ((this.engine.liveQueuedSamples || 0) > MAX_BACKLOG_SAMPLES) return;
+
+      // Always keep processing contiguously up to nowSec + 20s (even when paused, so buffer finishes filling then idles)
+      const targetSample = Math.min(
+        state.bufferEndSample,
+        Math.floor((nowSec + ASR_LOOKAHEAD_SEC) * TARGET_SAMPLE_RATE)
+      );
+      const available = targetSample - state.cursorSample;
+
+      if (available <= 0) {
+        if (state.eof && state.pcmQueue.length === 0 && state.cursorSample >= state.bufferEndSample && (this.engine.liveQueuedSamples || 0) === 0) {
+          state.finishingStream = true;
+          state.streamEnded = true;
+          this.engine.stopStream(3000)
+            .catch(() => {})
+            .finally(() => {
+              state.finishingStream = false;
+              this.emitMediaBufferState(state, true);
+            });
+        }
+        return;
+      }
+
+      if (available < MIN_CHUNK_SAMPLES && !(state.eof && state.cursorSample + available >= state.bufferEndSample)) {
+        return;
+      }
+
+      const maxChunkSamples = Math.floor(MAX_CHUNK_SEC * TARGET_SAMPLE_RATE);
+      const count = Math.min(available, maxChunkSamples);
+      const chunk = readSamples(count);
+      if (chunk.length > 0) {
+        state.streamPushedSamples += chunk.length;
+        this.engine.pushAudioChunk(chunk);
+      }
+      updateBackpressure();
+      this.emitMediaBufferState(state);
+    };
+
+    state.pumpTick = pumpTick;
+    pumpTick();
+    state.pumpTimer = window.setInterval(pumpTick, 50);
+    return { ok: true };
+  }
+
+  // Zero-dependency Desktop fallback: serves HTTP 206 Byte-Ranges on 127.0.0.1 with CORS headers
+  // to a separate hidden <video crossOrigin="anonymous"> routed strictly to a silent GainNode(0).
+  async startRangeProxyStream(state, diskPath, startSec) {
+    const http = require("http");
+    const fs = require("fs");
+    let token = "";
+    try {
+      token = require("crypto").randomBytes(16).toString("hex");
+    } catch {
+      token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+
+    const expectedPath = `/avak-${token}`;
+    const mimeType = guessMediaMimeType(diskPath);
+    const sockets = new Set();
+    state.proxySockets = sockets;
+    state.lookaheadSec = 2;
+    state.streamOriginSec = Math.max(0, Number(startSec) || 0);
+    state.bufferedMinSec = state.streamOriginSec;
+    state.lastCueEndSec = state.streamOriginSec;
+    state.streamPushedSamples = 0;
+
+    const server = http.createServer((req, res) => {
+      try {
+        const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+        if (reqUrl.pathname !== expectedPath) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Range");
+        res.setHeader("Accept-Ranges", "bytes");
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Content-Type", mimeType);
+
+        if (req.method === "OPTIONS") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+
+        const stat = fs.statSync(diskPath);
+        const totalSize = stat.size;
+        const rangeHeader = req.headers.range;
+
+        if (!rangeHeader) {
+          res.writeHead(200, { "Content-Length": totalSize });
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          const stream = fs.createReadStream(diskPath);
+          stream.on("error", () => { try { res.end(); } catch { /* ignored */ } });
+          res.on("close", () => { try { stream.destroy(); } catch { /* ignored */ } });
+          stream.pipe(res);
+          return;
+        }
+
+        const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+        if (!m || totalSize === 0) {
+          res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+        let start = m[1] === "" ? NaN : parseInt(m[1], 10);
+        let end = m[2] === "" ? NaN : parseInt(m[2], 10);
+        if (Number.isNaN(start) && !Number.isNaN(end)) {
+          start = Math.max(0, totalSize - end);
+          end = totalSize - 1;
+        } else {
+          if (Number.isNaN(start)) start = 0;
+          if (Number.isNaN(end) || end >= totalSize) end = totalSize - 1;
+        }
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || start >= totalSize) {
+          res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+          res.end();
+          return;
+        }
+
+        res.writeHead(206, {
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+          "Content-Length": end - start + 1,
+        });
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        const stream = fs.createReadStream(diskPath, { start, end });
+        stream.on("error", () => { try { res.end(); } catch { /* ignored */ } });
+        res.on("close", () => { try { stream.destroy(); } catch { /* ignored */ } });
+        stream.pipe(res);
+      } catch {
+        try { res.writeHead(500); res.end(); } catch { /* ignored */ }
+      }
+    });
+
+    server.on("connection", (sock) => {
+      sockets.add(sock);
+      sock.on("close", () => sockets.delete(sock));
+    });
+    state.proxyServer = server;
+
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.removeListener("error", reject);
+        resolve();
+      });
+    });
+
+    if (state.disposed) {
+      await this.cleanupStateRangeProxy(state);
+      return;
+    }
+
+    const addr = server.address();
+    if (!addr || typeof addr !== "object" || !addr.port) {
+      await this.cleanupStateRangeProxy(state);
+      throw new Error("Could not open local stream port.");
+    }
+    const proxyUrl = `http://127.0.0.1:${addr.port}${expectedPath}`;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      await this.cleanupStateRangeProxy(state);
+      throw new Error("Web Audio API is not available.");
+    }
+
+    const hiddenEl = document.createElement("video");
+    hiddenEl.crossOrigin = "anonymous";
+    hiddenEl.preload = "auto";
+    hiddenEl.muted = false;
+    hiddenEl.volume = 1;
+    hiddenEl.playbackRate = state.mediaEl.playbackRate || 1;
+    hiddenEl.setAttribute("playsinline", "");
+    hiddenEl.setAttribute("aria-hidden", "true");
+    hiddenEl.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;";
+    document.body.appendChild(hiddenEl);
+    state.proxyEl = hiddenEl;
+
+    const ctx = new AudioCtx({ latencyHint: "interactive" });
+    state.proxyContext = ctx;
+    if (ctx.state === "suspended") await ctx.resume();
+    if (state.disposed) {
+      await this.cleanupStateRangeProxy(state);
+      return;
+    }
+
+    const source = ctx.createMediaElementSource(hiddenEl);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
+    silentGain.connect(ctx.destination);
+    state.proxySource = source;
+    state.proxySilentGain = silentGain;
+
+    const pushProxyPcm = (pcm) => {
+      state.streamPushedSamples += pcm.length;
+      this.engine.pushAudioChunk(pcm);
+      this.emitMediaBufferState(state);
+    };
+
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
+      const workletUrl = URL.createObjectURL(blob);
+      try {
+        await ctx.audioWorklet.addModule(workletUrl);
+      } finally {
+        try { URL.revokeObjectURL(workletUrl); } catch { /* ignored */ }
+      }
+      if (state.disposed) {
+        await this.cleanupStateRangeProxy(state);
+        return;
+      }
+      const workletNode = new AudioWorkletNode(ctx, "vt-pcm-processor", {
+        processorOptions: { targetRate: TARGET_SAMPLE_RATE, chunkSize: 1024 },
+      });
+      workletNode.port.onmessage = (ev) => {
+        if (state.disposed || this.mediaSubState !== state || state.paused) return;
+        const d = ev.data;
+        if (d?.type === "pcm" && d.pcm instanceof Float32Array) {
+          pushProxyPcm(d.pcm);
+        }
+      };
+      workletNode.port.postMessage({ type: "setCaptureEnabled", enabled: !state.paused });
+      source.connect(workletNode);
+      workletNode.connect(silentGain);
+      state.proxyWorklet = workletNode;
+    } else {
+      const fallback = ctx.createScriptProcessor(2048, 1, 1);
+      const ratio = ctx.sampleRate / TARGET_SAMPLE_RATE;
+      let phase = 0;
+      let prev = 0;
+      fallback.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        const output = ev.outputBuffer.getChannelData(0);
+        output.fill(0);
+        if (state.disposed || this.mediaSubState !== state || state.paused) return;
+        if (Math.abs(ratio - 1) < 0.001) {
+          pushProxyPcm(new Float32Array(input));
+          return;
+        }
+        const out = new Float32Array(Math.ceil((input.length + 1) / ratio));
+        let count = 0;
+        for (let pos = phase; pos < input.length; pos += ratio) {
+          const i = Math.floor(pos);
+          const frac = pos - i;
+          const a = i < 0 ? prev : input[i];
+          const b = input[Math.min(i + 1, input.length - 1)];
+          out[count++] = a + (b - a) * frac;
+        }
+        phase = Math.max(0, phase + count * ratio - input.length);
+        prev = input[input.length - 1] || 0;
+        if (count) pushProxyPcm(out.subarray(0, count));
+      };
+      source.connect(fallback);
+      fallback.connect(silentGain);
+      state.proxyFallback = fallback;
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (ok, err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        hiddenEl.removeEventListener("loadedmetadata", onLoaded);
+        hiddenEl.removeEventListener("error", onErr);
+        if (ok) resolve();
+        else reject(err || new Error("Proxy video failed to load."));
+      };
+      const onLoaded = () => done(true);
+      const onErr = () => done(false, new Error("Could not load video via local range stream."));
+      const timer = window.setTimeout(() => done(false, new Error("Local range stream timed out.")), 8000);
+      hiddenEl.addEventListener("loadedmetadata", onLoaded, { once: true });
+      hiddenEl.addEventListener("error", onErr, { once: true });
+      hiddenEl.src = proxyUrl;
+    });
+    if (state.disposed) {
+      await this.cleanupStateRangeProxy(state);
+      return;
+    }
+
+    const dur = Number.isFinite(hiddenEl.duration) ? hiddenEl.duration : Infinity;
+    const targetSec = Math.max(0, Math.min(dur > 0.2 ? dur - 0.1 : dur, state.streamOriginSec));
+    try { hiddenEl.currentTime = targetSec; } catch { /* ignored */ }
+    if (!state.paused && !state.mediaEl.paused) {
+      await hiddenEl.play().catch(() => {});
+    }
+
+    state.proxySyncTimer = window.setInterval(() => {
+      if (state.disposed || this.mediaSubState !== state) return;
+      const m = state.mediaEl;
+      if (!m || !m.isConnected || !state.proxyEl) return;
+      const pEl = state.proxyEl;
+      const targetRate = m.playbackRate || 1;
+      if (pEl.playbackRate !== targetRate) {
+        try { pEl.playbackRate = targetRate; } catch { /* ignored */ }
+      }
+      if (state.paused || m.paused || m.ended) {
+        if (!pEl.paused) try { pEl.pause(); } catch { /* ignored */ }
+        return;
+      }
+      if (pEl.paused) {
+        pEl.play().catch(() => {});
+      }
+      this.emitMediaBufferState(state);
+    }, 400);
+  }
+
+  async decodeMediaFileToPcm16k(tfile) {
+    if (!tfile || typeof this.app?.vault?.readBinary !== "function") return null;
+    const fa = (this.uiLanguage || "fa") === "fa";
+    const mobile = isMobilePlatform();
+    const maxBytes = mobile ? 60 * 1024 * 1024 : 150 * 1024 * 1024;
+    const sizeBytes = Number(tfile.stat?.size) || 0;
+    if (sizeBytes > maxBytes) {
+      const maxMb = Math.round(maxBytes / (1024 * 1024));
+      throw new Error(
+        mobile
+          ? (fa
+              ? `حجم فایل برای زیرنویس زنده موبایل بیشتر از ${maxMb} مگابایت است.`
+              : `Video exceeds the mobile live-subtitle decode limit (${maxMb} MB).`)
+          : (fa
+              ? `برای زیرنویس زنده ویدیوهای بزرگ‌تر از ${maxMb} مگابایت، ffmpeg را نصب کنید (مثلاً روی مک: brew install ffmpeg).`
+              : `Install ffmpeg to stream live subtitles for videos larger than ${maxMb} MB (e.g. brew install ffmpeg on macOS).`)
+      );
+    }
+
+    const key = `${tfile.path}::${tfile.stat?.mtime || 0}::${sizeBytes}`;
+    if (this._mediaPcmCache && this._mediaPcmCache.key === key && this._mediaPcmCache.pcm?.length) {
+      return this._mediaPcmCache;
+    }
+
+    const buf = await this.app.vault.readBinary(tfile);
+    if (!buf || buf.byteLength === 0) {
+      throw new Error(fa ? "فایل ویدیو خالی یا غیرقابل خواندن است." : "Video file is empty or unreadable.");
+    }
+
+    let decoded = null;
+    let ctx = null;
+    try {
+      try {
+        const res = await decodeAudioBufferSafe(buf, mobile);
+        decoded = res.decoded;
+        ctx = res.ctx;
+      } catch (err) {
+        const msg = String(err?.message || err || "");
+        throw new Error(
+          fa
+            ? "کدک صوتی این ویدیو پشتیبانی نمی‌شود یا ویدیو بی‌صدا است."
+            : `Could not decode video audio track: ${msg}`
+        );
+      }
+
+      if (!decoded || decoded.numberOfChannels < 1 || decoded.length < 1) {
+        throw new Error(fa ? "این ویدیو مسیر صوتی ندارد." : "This video has no audio track.");
+      }
+
+      const srcRate = decoded.sampleRate;
+      const channelCount = decoded.numberOfChannels;
+      const sliceLength = decoded.length;
+      const durationSec = sliceLength / Math.max(1, srcRate);
+      const needsResample = Math.abs(srcRate - TARGET_SAMPLE_RATE) > 1;
+      let monoData = null;
+
+      const OfflineCtx = !mobile
+        ? (window.OfflineAudioContext || window.webkitOfflineAudioContext)
+        : null;
+      if (OfflineCtx && (needsResample || channelCount > 1) && durationSec <= 1800) {
+        try {
+          const targetOutLen = Math.max(1, Math.ceil(durationSec * TARGET_SAMPLE_RATE));
+          const offlineCtx = new OfflineCtx(1, targetOutLen, TARGET_SAMPLE_RATE);
+          const srcNode = offlineCtx.createBufferSource();
+          srcNode.buffer = decoded;
+          srcNode.connect(offlineCtx.destination);
+          srcNode.start(0);
+          const rendered = await offlineCtx.startRendering();
+          monoData = new Float32Array(rendered.getChannelData(0));
+        } catch {
+          monoData = null;
+        }
+      }
+
+      if (!monoData) {
+        if (!needsResample && channelCount === 1) {
+          monoData = new Float32Array(sliceLength);
+          monoData.set(decoded.getChannelData(0));
+        } else {
+          const ratio = srcRate / TARGET_SAMPLE_RATE;
+          const outLen = Math.max(1, Math.floor(sliceLength / ratio));
+          monoData = new Float32Array(outLen);
+          const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
+          const invCh = 1 / channelCount;
+          const yieldStep = mobile ? 240000 : outLen + 1;
+          if (!needsResample) {
+            for (let i = 0; i < outLen; i++) {
+              let sum = 0;
+              for (let ch = 0; ch < channelCount; ch++) sum += channels[ch][i];
+              monoData[i] = sum * invCh;
+              if (i > 0 && i % yieldStep === 0) {
+                await new Promise((r) => window.setTimeout(r, 4));
+              }
+            }
+          } else {
+            for (let i = 0; i < outLen; i++) {
+              const idx = i * ratio;
+              const idx0 = Math.floor(idx);
+              const idx1 = Math.min(idx0 + 1, sliceLength - 1);
+              const frac = idx - idx0;
+              let s0 = 0;
+              let s1 = 0;
+              for (let ch = 0; ch < channelCount; ch++) {
+                s0 += channels[ch][idx0];
+                s1 += channels[ch][idx1];
+              }
+              monoData[i] = (s0 * (1 - frac) + s1 * frac) * invCh;
+              if (i > 0 && i % yieldStep === 0) {
+                await new Promise((r) => window.setTimeout(r, 4));
+              }
+            }
+          }
+        }
+      }
+
+      this._mediaPcmCache = { key, pcm: monoData, durationSec };
+      return this._mediaPcmCache;
+    } finally {
+      if (ctx) {
+        try { await ctx.close(); } catch { /* ignored */ }
+      }
+    }
+  }
+
+  startMediaPcmPump(state) {
+    const ASR_LOOKAHEAD_SEC = 20;
+    const MAX_CHUNK_SEC = 0.45;
+    const MIN_CHUNK_SAMPLES = Math.floor(0.08 * TARGET_SAMPLE_RATE);
+    const MAX_BACKLOG_SAMPLES = Math.floor(0.95 * TARGET_SAMPLE_RATE);
+
+    state.lookaheadSec = ASR_LOOKAHEAD_SEC;
+    state.cursorSample = Math.min(
+      state.totalSamples,
+      Math.max(0, Math.floor((Number(state.streamOriginSec) || 0) * TARGET_SAMPLE_RATE))
+    );
+    state.streamOriginSec = state.cursorSample / TARGET_SAMPLE_RATE;
+    state.bufferedMinSec = state.streamOriginSec;
+    state.lastCueEndSec = state.streamOriginSec;
+    state.streamPushedSamples = 0;
+    state.streamEnded = false;
+    state.finishingStream = false;
+
+    const pumpTick = () => {
+      if (this.mediaSubState !== state || state.disposed) return;
+      const m = state.mediaEl;
+      if (!m || !m.isConnected) return;
+
+      const nowSec = Math.max(0, Number(m.currentTime) || 0);
+      if (nowSec - 35 > state.bufferedMinSec) {
+        state.bufferedMinSec = nowSec - 35;
+      }
+
+      if (state.streamEnded || state.finishingStream) {
+        this.emitMediaBufferState(state);
+        return;
+      }
+      if (this.engine.state !== "listening") return;
+      if ((this.engine.liveQueuedSamples || 0) > MAX_BACKLOG_SAMPLES) return;
+
+      const targetSample = Math.min(
+        state.totalSamples,
+        Math.floor((nowSec + ASR_LOOKAHEAD_SEC) * TARGET_SAMPLE_RATE)
+      );
+      const available = targetSample - state.cursorSample;
+
+      if (available <= 0) {
+        if (state.cursorSample >= state.totalSamples && (this.engine.liveQueuedSamples || 0) === 0) {
+          state.finishingStream = true;
+          state.streamEnded = true;
+          this.engine.stopStream(3000)
+            .catch(() => {})
+            .finally(() => {
+              state.finishingStream = false;
+              this.emitMediaBufferState(state, true);
+            });
+        } else {
+          this.emitMediaBufferState(state);
+        }
+        return;
+      }
+
+      if (available < MIN_CHUNK_SAMPLES && targetSample < state.totalSamples) return;
+
+      const maxChunkSamples = Math.floor(MAX_CHUNK_SEC * TARGET_SAMPLE_RATE);
+      const endSample = Math.min(targetSample, state.cursorSample + maxChunkSamples);
+      const chunk = state.pcm.slice(state.cursorSample, endSample);
+      state.cursorSample = endSample;
+      if (chunk.length > 0) {
+        state.streamPushedSamples += chunk.length;
+        this.engine.pushAudioChunk(chunk);
+      }
+      this.emitMediaBufferState(state);
+    };
+
+    state.pumpTick = pumpTick;
+    pumpTick();
+    state.pumpTimer = window.setInterval(pumpTick, 50);
+  }
+
   async startMediaLiveSubtitles(mediaEl, language, callbacks = {}) {
     if (!mediaEl) throw new Error("Video element is required for live subtitles.");
-    if (this.mediaSubState) await this.stopMediaLiveSubtitles();
-    if (this.isRecording || this.transcribeAbort) {
-      throw new Error("Stop the current recording or file transcription before starting video subtitles.");
+    const seq = ++this._mediaSubSeq;
+    const fa = (this.uiLanguage || "fa") === "fa";
+
+    if (this.mediaSubState || this._mediaStopPromise) {
+      await this.stopMediaLiveSubtitles({ keepSeq: true });
     }
+    if (seq !== this._mediaSubSeq) return false;
+
+    if (this.isRecording || this.transcribeAbort) {
+      throw new Error(
+        fa
+          ? "قبل از شروع زیرنویس ویدیو، ضبط صدا یا تبدیل فایل فعلی را متوقف کنید."
+          : "Stop the current recording or file transcription before starting video subtitles."
+      );
+    }
+
     this.clearIdleDispose();
     await this.ensureEngineReady(language, callbacks);
+    if (seq !== this._mediaSubSeq) return false;
+
     if (this.engine.state === "listening") {
       throw new Error("TinyASR is already processing another live session.");
     }
-    const state = { mediaEl, language, callbacks, channel: null, unsubscribe: null };
+
+    const tfile = callbacks?.tfile || null;
+    const diskPath = this.resolveVaultFileDiskPath(tfile, mediaEl);
+    const startSec = Math.max(0, Number(mediaEl.currentTime) || 0);
+
+    const state = {
+      mediaEl,
+      language,
+      callbacks,
+      tfile,
+      diskPath,
+      mode: "none", // "ffmpeg" | "range-proxy" | "pcm" | "capture"
+      disposed: false,
+      paused: Boolean(mediaEl.paused),
+      streamOriginSec: startSec,
+      bufferedMinSec: startSec,
+      lastCueEndSec: startSec,
+      streamPushedSamples: 0,
+      lookaheadSec: 20,
+      streamEnded: false,
+      finishingStream: false,
+      emittedCueCount: 0,
+      lastBufferEmitAt: 0,
+      proc: null,
+      pcmQueue: [],
+      queueHeadOffset: 0,
+      bufferStartSample: 0,
+      bufferEndSample: 0,
+      cursorSample: 0,
+      byteRemainder: null,
+      stdoutPaused: false,
+      eof: false,
+      receivedAnyPcm: false,
+      stderrTail: "",
+      updateBackpressure: null,
+      proxyServer: null,
+      proxySockets: null,
+      proxyEl: null,
+      proxyContext: null,
+      proxySource: null,
+      proxySilentGain: null,
+      proxyWorklet: null,
+      proxyFallback: null,
+      proxySyncTimer: null,
+      pcm: null,
+      totalSamples: 0,
+      pumpTimer: null,
+      pumpTick: null,
+      channel: null,
+      unsubscribe: null,
+    };
     this.mediaSubState = state;
+
     try {
       await this.engine.startStream(language);
+      if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
+        await this.stopMediaLiveSubtitles({ keepSeq: true });
+        return false;
+      }
+
+      const emitCuesFromEvent = (ev) => {
+        const cues = this.buildSubtitleCuesFromCommitEvent(ev, state);
+        if (!cues.length) return;
+        for (const cue of cues) {
+          state.emittedCueCount++;
+          if (typeof callbacks.onSubtitleCue === "function") {
+            callbacks.onSubtitleCue(cue);
+          } else {
+            callbacks.onSubtitleText?.(cue.text, "commit", cue);
+          }
+        }
+        this.emitMediaBufferState(state, true);
+      };
+
       state.unsubscribe = this.engine.onResult((event) => {
-        if (this.mediaSubState !== state) return;
-        if (event?.type === "partial" || event?.type === "commit") {
-          callbacks.onSubtitleText?.(String(event.text || ""), event.type, event);
+        if (this.mediaSubState !== state || state.disposed) return;
+        // Finalized-only look-ahead mode: ignore unstable partial hypotheses so displayed sentences never flicker/rewrite
+        if (event?.type === "commit") {
+          emitCuesFromEvent(event);
+        } else if (event?.type === "replace" && state.emittedCueCount === 0) {
+          emitCuesFromEvent(event);
         } else if (event?.type === "error") {
           callbacks.onError?.(new Error(event.errorMessage || "TinyASR subtitle recognition failed."));
         }
       });
-      if (typeof MessageChannel !== "undefined" && this.engine.attachDirectAudioPort) {
-        const channel = new MessageChannel();
-        state.channel = channel;
-        if (!this.engine.attachDirectAudioPort(channel.port1)) {
-          channel.port1.close();
-          channel.port2.close();
-          state.channel = null;
-          throw new Error("Could not connect the TinyASR audio stream.");
+
+      let started = false;
+
+      // Tier 1 (Desktop, ANY size/codec): rolling-window ffmpeg stream with 20s look-ahead buffering
+      if (diskPath) {
+        const ffmpegBin = this.findFfmpegBinary();
+        if (ffmpegBin) {
+          callbacks?.onStatus?.(fa ? "در حال آماده‌سازی بافر پیش‌نگر زیرنویس (ffmpeg)..." : "Starting 20s look-ahead subtitle buffer (ffmpeg)...");
+          const res = await this.startFfmpegRollingStream(state, ffmpegBin, diskPath, startSec);
+          if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
+            await this.stopMediaLiveSubtitles({ keepSeq: true });
+            return false;
+          }
+          if (res.ok) {
+            state.mode = "ffmpeg";
+            started = true;
+          } else if (!res.enoent && !res.cancelled) {
+            console.warn("Avak ffmpeg rolling subtitle failed, trying local range proxy:", res.error);
+          }
         }
-        await this.mediaCapture.start(mediaEl, { directPort: channel.port2 });
-      } else {
-        await this.mediaCapture.start(mediaEl, {
-          onPcmChunk: (pcm) => this.engine.pushAudioChunk(pcm),
-        });
       }
-      if (mediaEl.paused) this.mediaCapture.pause();
+
+      // Tier 2 (Desktop without ffmpeg): local HTTP 206 byte-range stream + silent hidden <video>
+      if (!started && diskPath && !isMobilePlatform()) {
+        try {
+          callbacks?.onStatus?.(fa ? "در حال آماده‌سازی استریم صدا..." : "Starting local audio stream...");
+          await this.startRangeProxyStream(state, diskPath, startSec);
+          if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
+            await this.stopMediaLiveSubtitles({ keepSeq: true });
+            return false;
+          }
+          state.mode = "range-proxy";
+          started = true;
+        } catch (proxyErr) {
+          console.warn("Avak local range proxy failed:", proxyErr);
+          await this.cleanupStateRangeProxy(state);
+        }
+      }
+
+      // Tier 3 (Mobile / fallback for smaller vault files): in-memory decode + 20s look-ahead pump
+      if (!started && tfile && typeof this.app?.vault?.readBinary === "function") {
+        callbacks?.onStatus?.(fa ? "در حال استخراج صدای ویدیو..." : "Extracting video audio...");
+        const pcmEntry = await this.decodeMediaFileToPcm16k(tfile);
+        if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
+          await this.stopMediaLiveSubtitles({ keepSeq: true });
+          return false;
+        }
+        if (pcmEntry) {
+          state.mode = "pcm";
+          state.pcm = pcmEntry.pcm;
+          state.totalSamples = pcmEntry.pcm.length;
+          this.startMediaPcmPump(state);
+          started = true;
+        }
+      }
+
+      // Tier 4 (External remote URL without tfile/diskPath)
+      if (!started) {
+        state.mode = "capture";
+        state.lookaheadSec = 0;
+        const pushCapPcm = (pcm) => {
+          state.streamPushedSamples += pcm.length;
+          this.engine.pushAudioChunk(pcm);
+        };
+        await this.mediaCapture.start(mediaEl, {
+          onPcmChunk: pushCapPcm,
+          onError: callbacks.onError,
+        });
+        if (mediaEl.paused) this.mediaCapture.pause();
+      }
+
+      if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
+        await this.stopMediaLiveSubtitles({ keepSeq: true });
+        return false;
+      }
+
+      this.emitMediaBufferState(state, true);
       callbacks.onReady?.();
       return true;
     } catch (error) {
-      await this.stopMediaLiveSubtitles();
-      throw error;
+      if (seq === this._mediaSubSeq) {
+        await this.stopMediaLiveSubtitles({ keepSeq: true });
+        throw error;
+      }
+      return false;
     }
   }
 
   async resetMediaLiveSubtitlesStream(newLanguage = null) {
     const state = this.mediaSubState;
     if (!state) return false;
-    const mediaEl = state.mediaEl;
-    const callbacks = state.callbacks;
+    const { mediaEl, callbacks, tfile } = state;
     const language = newLanguage || state.language;
-    await this.mediaCapture.stop();
-    this.engine.detachDirectAudioPort?.();
-    if (state.channel) {
-      try { state.channel.port1.close(); } catch { /* ignored */ }
-      try { state.channel.port2.close(); } catch { /* ignored */ }
-      state.channel = null;
-    }
-    if (state.unsubscribe) {
-      state.unsubscribe();
-      state.unsubscribe = null;
-    }
-    if (this.engine.state === "listening") await this.engine.stopStream(2500);
-    this.mediaSubState = null;
-    return this.startMediaLiveSubtitles(mediaEl, language, callbacks);
+    return this.startMediaLiveSubtitles(mediaEl, language, {
+      ...callbacks,
+      tfile: tfile || callbacks?.tfile || null,
+    });
   }
 
   pauseMediaLiveSubtitles() {
+    const state = this.mediaSubState;
+    if (state) {
+      state.paused = true;
+      // Keep ffmpeg / pcm look-ahead pump filling up to nowSec + 20s, then it auto-idles.
+      state.updateBackpressure?.();
+      state.pumpTick?.();
+      if (state.proxyEl && !state.proxyEl.paused) {
+        try { state.proxyEl.pause(); } catch { /* ignored */ }
+      }
+      try { state.proxyWorklet?.port.postMessage({ type: "setCaptureEnabled", enabled: false }); } catch { /* ignored */ }
+    }
     this.mediaCapture.pause();
   }
 
   resumeMediaLiveSubtitles() {
+    const state = this.mediaSubState;
+    if (state) {
+      state.paused = false;
+      state.updateBackpressure?.();
+      state.pumpTick?.();
+      if (state.proxyContext?.state === "suspended") {
+        state.proxyContext.resume().catch(() => {});
+      }
+      if (state.proxyEl && state.mediaEl && !state.mediaEl.paused) {
+        state.proxyEl.play().catch(() => {});
+      }
+      try { state.proxyWorklet?.port.postMessage({ type: "setCaptureEnabled", enabled: true }); } catch { /* ignored */ }
+    }
     this.mediaCapture.resume();
   }
 
-  async stopMediaLiveSubtitles() {
+  async stopMediaLiveSubtitles({ keepSeq = false } = {}) {
+    if (!keepSeq) this._mediaSubSeq++;
     if (this._mediaStopPromise) return this._mediaStopPromise;
     const state = this.mediaSubState;
+    this.mediaSubState = null;
+
+    if (state) {
+      state.disposed = true;
+      if (state.pumpTimer !== null && state.pumpTimer !== undefined) {
+        window.clearInterval(state.pumpTimer);
+        state.pumpTimer = null;
+        state.pumpTick = null;
+      }
+      state.updateBackpressure = null;
+      this.killStateFfmpegProc(state);
+      state.pcmQueue = [];
+      state.byteRemainder = null;
+      if (state.unsubscribe) {
+        try { state.unsubscribe(); } catch { /* ignored */ }
+        state.unsubscribe = null;
+      }
+    }
+
     this._mediaStopPromise = (async () => {
+      await this.cleanupStateRangeProxy(state);
       await this.mediaCapture.stop();
       this.engine.detachDirectAudioPort?.();
       if (state?.channel) {
         try { state.channel.port1.close(); } catch { /* ignored */ }
         try { state.channel.port2.close(); } catch { /* ignored */ }
+        state.channel = null;
       }
-      if (state?.unsubscribe) state.unsubscribe();
-      this.mediaSubState = null;
       if (this.engine.state === "listening") {
         try { await this.engine.stopStream(2500); } catch { await this.engine.forceReset(); }
       }
