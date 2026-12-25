@@ -103,7 +103,9 @@ export class AvakWordTimingStore {
             const target = this.getNoteDataFilePath(notePath);
             await adapter.write(target, JSON.stringify({ notePath, ...entry }));
             const check = JSON.parse(await adapter.read(target));
-            if (check?.notePath !== notePath) throw new Error("Sync data migration verification failed");
+            if (check?.notePath !== notePath || JSON.stringify(check) !== JSON.stringify({ notePath, ...entry })) {
+              throw new Error("Sync data migration verification failed");
+            }
           }
           const legacyPath = this.getLegacyStorageFilePath();
           if (legacyPath && await adapter.exists(legacyPath)) await adapter.remove(legacyPath);
