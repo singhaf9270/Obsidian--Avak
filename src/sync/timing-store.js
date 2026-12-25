@@ -151,6 +151,38 @@ export class AvakWordTimingStore {
     return false;
   }
 
+  async changeDataFolder(nextPath) {
+    await this.ensureLoaded();
+    const next = safeNormalizePath(nextPath || "") || "Avak/Sync Data";
+    const previous = this.getDataFolderPath();
+    if (next === previous) return true;
+    await ensureFolderExists(this.app.vault, next);
+    const adapter = this.app.vault.adapter;
+    const written = [];
+    for (const [notePath, entry] of Object.entries(this.data)) {
+      const target = normalizePath(`${next}/${encodeURIComponent(notePath)}.json`);
+      const payload = JSON.stringify({ notePath, ...entry });
+      await adapter.write(target, payload);
+      const verified = JSON.parse(await adapter.read(target));
+      if (verified?.notePath !== notePath || JSON.stringify(verified) !== payload) {
+        throw new Error(`Could not verify sync data file: ${target}`);
+      }
+      written.push(target);
+    }
+    this.plugin.settings.syncDataFolder = next;
+    await this.plugin.saveSettings();
+    // Remove old per-note files only after every new file has been verified.
+    try {
+      if (await adapter.exists(previous)) {
+        const listing = await adapter.list(previous);
+        for (const file of listing?.files || []) {
+          if (file.toLowerCase().endsWith(".json")) await adapter.remove(file);
+        }
+      }
+    } catch { /* The new folder is authoritative; old files are harmless backup copies. */ }
+    return true;
+  }
+
   getExternalSyncPath(notePath, format = "") {
     const cleanNote = safeNormalizePath(notePath || "");
     if (!cleanNote) return "";
