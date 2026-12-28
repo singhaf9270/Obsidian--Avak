@@ -326,7 +326,7 @@ npm run dev
 ## ارتباط با ما، حمایت و مجوز
 
 - **کانال‌های آموزشی ابسیدین:** [تلگرام (@obsidiantut)](https://t.me/obsidiantut) · [یوتیوب (@obsidiantut)](https://youtube.com/@obsidiantut) · [بله (@obsidiantut)](https://ble.ir/obsidiantut)
-- **حمایت مالی از توسعه افزونه:** [ریمیت (Reymit)](https://reymit.ir/singhaf9270)
+- **کانال بله:** [@obsidiantut](https://ble.ir/obsidiantut/)
 - **مجوز انتشار:** این افزونه تحت مجوز **GPL-3.0-or-later** منتشر شده و از موتور متن‌باز [TinyASR](https://github.com/dkaraush/tinyasr) بهره می‌برد.
 
 </div>
