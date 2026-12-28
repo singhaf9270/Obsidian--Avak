@@ -62,8 +62,8 @@ export function renderCreatorSupport(container, language) {
   const donate = el(root, "div", "ot-donation");
   logo(el(donate, "span", "ot-donation-symbol"), "heart");
   const copy = el(donate, "div", "ot-donation-copy");
-  el(copy, "h4", "ot-donation-title", fa ? "با همراهی شما، ادامه می‌دهیم" : "Help this project grow");
-  el(copy, "p", "ot-donation-desc", fa ? "اگر این افزونه برایتان مفید بوده، می‌توانید از ادامهٔ توسعهٔ آن حمایت کنید." : "If this plugin helps you, consider supporting its continued development.");
-  const button = link(donate, "ot-donation-button", "https://reymit.ir/singhaf9270", fa ? "حمایت مالی از سازنده در ریمیت" : "Support the creator on Reymit");
-  button.textContent = fa ? "حمایت مالی ↗" : "Donate ↗";
+  el(copy, "h4", "ot-donation-title", fa ? "همراه ما باشید" : "Stay connected");
+  el(copy, "p", "ot-donation-desc", fa ? "برای دنبال کردن آموزش‌ها و اطلاع از تازه‌های پروژه، به کانال بله ما بپیوندید." : "Join our Bale channel for tutorials and project updates.");
+  const button = link(donate, "ot-donation-button", "https://ble.ir/obsidiantut/", fa ? "مشاهده کانال بله" : "Visit the Bale channel");
+  button.textContent = fa ? "ورود به کانال ↗" : "Open channel ↗";
 }
