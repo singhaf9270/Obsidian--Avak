@@ -810,8 +810,7 @@ export class AvakEmbeddedAudioManager {
             subBufBadgeEl.classList.remove("is-ready");
           }
           if (subBufBarEl) {
-            subBufBarEl.style.left = "0%";
-            subBufBarEl.style.width = "0%";
+            subBufBarEl.setCssStyles({ left: "0%", width: "0%" });
           }
           return;
         }
