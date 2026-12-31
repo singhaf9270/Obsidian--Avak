@@ -337,18 +337,8 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
             : "New engine and speech-model files will be downloaded. Previous files remain available until the new downloads complete. Continue?");
           if (!accepted) return;
           await this.plugin.engine.dispose();
-          let lastPercent = 0;
-          const result = await this.plugin.modelManager.updateAssetsForLanguage(
-            this.plugin.settings.language,
-            (progress) => {
-              if (progress.percent !== lastPercent) {
-                lastPercent = progress.percent;
-                avakNotice(fa
-                  ? `در حال به‌روزرسانی فایل‌های موتور و مدل: ${progress.percent}٪`
-                  : `Updating engine and model assets: ${progress.percent}%`);
-              }
-            }
-          );
+          avakNotice(fa ? "در حال دانلود و نصب فایل‌های جدید موتور و مدل گفتار…" : "Downloading and installing updated engine and speech-model files…");
+          const result = await this.plugin.modelManager.updateAssetsForLanguage(this.plugin.settings.language);
           this.plugin.settings.tinyAsrLastNotified = "";
           await this.plugin.saveSettings();
           avakNotice(fa
