@@ -508,6 +508,7 @@ export default class AvakPlugin extends Plugin {
       });
     }
 
+    if (this.settings.enableSystemAudioCapture !== false) {
     this.addCommand({
       id: "transcribe-system-audio",
       name: this.settings.uiLanguage === "fa" ? "تبدیل صدای تب، پنجره یا کل سیستم به متن" : "Transcribe tab, window, or system audio",
@@ -544,6 +545,7 @@ export default class AvakPlugin extends Plugin {
         }
       },
     });
+    }
 
     this.addCommand({
       id: "show-avak-whats-new",
