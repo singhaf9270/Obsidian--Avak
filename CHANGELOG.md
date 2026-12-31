@@ -3,6 +3,7 @@
 
 ### ✨ New Features
 - **System Audio Transcription:** Added a dedicated command to capture audio from a selected browser tab, window, or system screen share and send its audio track directly to Avak's existing live recognition pipeline. The microphone is not used for this mode.
+- **System Audio Capture Setting:** Added an on/off toggle in Settings → Engine & Models to show or hide the system/screen audio transcription command. Disabling it leaves normal microphone recording unchanged.
 - **TinyASR Engine & Model Updates:** Added checks against the upstream TinyASR asset tree for the WebAssembly engine, VAD, and selected language model, with manual safe replacement from Settings → Engine & Models.
 - **Safe Asset Replacement:** Existing cached assets remain intact until the replacement file has downloaded and decompressed successfully.
 
