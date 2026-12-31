@@ -92,6 +92,7 @@ export class ModelManager {
 
   getAssetRepoPath(descriptor) {
     const url = new URL(descriptor.url);
+    if (url.hostname !== "raw.githubusercontent.com") return "";
     const parts = url.pathname.split("/").filter(Boolean);
     return parts.slice(3).join("/");
   }
@@ -108,7 +109,9 @@ export class ModelManager {
     const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
     const updates = [];
     for (const descriptor of descriptors) {
-      const remoteSha = tree.get(this.getAssetRepoPath(descriptor));
+      const assetPath = this.getAssetRepoPath(descriptor);
+      if (!assetPath) continue;
+      const remoteSha = tree.get(assetPath);
       if (!remoteSha) continue;
       const cached = await this.getRecord(descriptor.id);
       if (cached && cached.sourceSha !== remoteSha) {
@@ -123,8 +126,10 @@ export class ModelManager {
     const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
     let updated = 0;
     for (const descriptor of descriptors) {
-      const remoteSha = tree.get(this.getAssetRepoPath(descriptor));
-      if (!remoteSha) throw new Error(`TinyASR asset not found upstream: ${descriptor.id}`);
+      const assetPath = this.getAssetRepoPath(descriptor);
+      if (!assetPath) continue;
+      const remoteSha = tree.get(assetPath);
+      if (!remoteSha) continue;
       const cached = await this.getRecord(descriptor.id);
       if (!cached || cached.sourceSha !== remoteSha) {
         await this.ensureAsset(descriptor, onProgress, true, remoteSha);
