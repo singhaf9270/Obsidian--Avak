@@ -553,6 +553,8 @@ export default class AvakPlugin extends Plugin {
     });
 
     window.setTimeout(() => this.checkTinyAsrUpdates(true), 6500);
+    this.registerInterval(window.setInterval(() => this.checkTinyAsrUpdates(true), 6 * 60 * 60 * 1000));
+    this.registerDomEvent(window, "online", () => this.checkTinyAsrUpdates(true));
 
     // Update folder-filtered UI whenever user switches active note
     this.registerEvent(
