@@ -297,6 +297,89 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
     );
   }
 
+  new Setting(storageWrap)
+    .setName(fa ? "به‌روزرسانی موتور و مدل TinyASR" : "TinyASR engine & model updates")
+    .setDesc(fa
+      ? "نسخه‌های منتشرشدهٔ موتور WebAssembly، تشخیص فعالیت گفتار و مدل زبان انتخاب‌شده را بررسی و در صورت نیاز جایگزین می‌کند. فایل قبلی تا دانلود موفق نسخه جدید حفظ می‌شود."
+      : "Checks the published WebAssembly engine, VAD, and selected language model. Existing cached files are kept until replacement downloads complete.")
+    .addButton((btn) => btn
+      .setButtonText(fa ? "بررسی نسخه جدید" : "Check for updates")
+      .onClick(async () => {
+        btn.setDisabled(true);
+        try {
+          const result = await this.plugin.modelManager.checkForUpdates(this.plugin.settings.language);
+          if (result.available) {
+            avakNotice(fa
+              ? `نسخه جدید برای ${result.updates.length} فایل موتور یا مدل موجود است. برای نصب، دکمه به‌روزرسانی را بزنید.`
+              : `Updates are available for ${result.updates.length} engine/model assets. Use Update to install.`, { type: "info", duration: 7000 });
+          } else {
+            avakNotice(fa ? "موتور و مدل انتخاب‌شده به‌روز هستند." : "The engine and selected model are up to date.", { type: "success" });
+          }
+        } catch (error) {
+          avakNotice(error instanceof Error ? error.message : String(error), { type: "error", duration: 7000 });
+        } finally {
+          btn.setDisabled(false);
+        }
+      }))
+    .addButton((btn) => btn
+      .setButtonText(fa ? "به‌روزرسانی" : "Update")
+      .setCta()
+      .onClick(async () => {
+        btn.setDisabled(true);
+        try {
+          const status = await this.plugin.modelManager.checkForUpdates(this.plugin.settings.language);
+          if (!status.available) {
+            avakNotice(fa ? "موتور و مدل انتخاب‌شده به‌روز هستند." : "The engine and selected model are up to date.", { type: "success" });
+            return;
+          }
+          const accepted = await new Promise((resolve) => {
+            const modal = document.createElement("div");
+            modal.className = "vt-update-confirm";
+            const message = fa
+              ? "فایل‌های جدید موتور و مدل گفتار دانلود می‌شوند. نسخه قبلی تا پایان دانلود موفق حفظ خواهد شد."
+              : "New engine and speech-model files will be downloaded. Previous files remain available until the new downloads complete.";
+            const yes = document.createElement("button");
+            yes.textContent = fa ? "ادامه" : "Continue";
+            const no = document.createElement("button");
+            no.textContent = fa ? "انصراف" : "Cancel";
+            const label = document.createElement("p");
+            label.textContent = message;
+            modal.append(label, yes, no);
+            const parent = document.body;
+            parent.appendChild(modal);
+            const finish = (value) => { modal.remove(); resolve(value); };
+            yes.addEventListener("click", () => finish(true), { once: true });
+            no.addEventListener("click", () => finish(false), { once: true });
+          });
+          if (!accepted) return;
+          await this.plugin.engine.dispose();
+          let lastPercent = 0;
+          const result = await this.plugin.modelManager.updateAssetsForLanguage(
+            this.plugin.settings.language,
+            (progress) => {
+              if (progress.percent !== lastPercent) {
+                lastPercent = progress.percent;
+                avakNotice(fa
+                  ? `در حال به‌روزرسانی فایل‌های موتور و مدل: ${progress.percent}٪`
+                  : `Updating engine and model assets: ${progress.percent}%`);
+              }
+            }
+          );
+          this.plugin.settings.tinyAsrLastNotified = "";
+          await this.plugin.saveSettings();
+          avakNotice(fa
+            ? `به‌روزرسانی با موفقیت انجام شد؛ ${result.updated} فایل جایگزین شد. در استفاده بعدی موتور جدید بارگذاری می‌شود.`
+            : `Update completed; ${result.updated} assets replaced. The new engine will load on next use.`, { type: "success", duration: 8000 });
+          this.renderActiveTabPanel();
+        } catch (error) {
+          avakNotice(fa
+            ? `به‌روزرسانی ناموفق بود؛ فایل‌های قبلی حفظ شده‌اند: ${error instanceof Error ? error.message : String(error)}`
+            : `Update failed; previous assets were preserved: ${error instanceof Error ? error.message : String(error)}`, { type: "error", duration: 9000 });
+        } finally {
+          btn.setDisabled(false);
+        }
+      }));
+
   const lastBench = loadLastBenchmark();
   if (lastBench) {
     panel.createEl("h3", {
