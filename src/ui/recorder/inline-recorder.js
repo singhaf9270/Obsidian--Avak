@@ -891,7 +891,11 @@ export class InlineRecorderUI {
     if (this.isBusy || this.isListening) return;
     if (typeof this.options.onBeforeStart === "function") {
       const ok = await this.options.onBeforeStart();
-      if (!ok) return;
+      if (!ok) {
+        this.options.sourceStream?.getTracks?.().forEach((track) => track.stop());
+        this.options.sourceStream = null;
+        return;
+      }
     }
     this.isBusy = true;
     this.isPaused = false;
@@ -1007,7 +1011,7 @@ export class InlineRecorderUI {
           },
           onError: (message) => avakNotice(message),
         },
-        { recordAudio: this.recordAudio, audioFolder: this.options.audioFolder }
+        { recordAudio: this.recordAudio, audioFolder: this.options.audioFolder, sourceStream: this.options.sourceStream || null }
       );
       if (this.directMode) {
         this.updateMicButtonVisual(this.micButton, "recording");
