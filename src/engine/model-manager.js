@@ -9,6 +9,9 @@ import {
 export class ModelManager {
   constructor() {
     this.activeDownloads = new Map();
+    this.remoteTreeCache = null;
+    this.remoteTreeCachedAt = 0;
+    this.remoteTreePromise = null;
   }
 
   openDb() {
@@ -82,6 +85,13 @@ export class ModelManager {
     const inflight = this.activeDownloads.get(descriptor.id);
     if (inflight) return inflight;
 
+    if (!sourceSha) {
+      try {
+        const tree = await this.getRemoteTree();
+        sourceSha = tree.get(this.getAssetRepoPath(descriptor)) || null;
+      } catch { /* Continue downloading even when GitHub's API is unavailable. */ }
+    }
+
     const promise = this.downloadAndStore(descriptor, onProgress, sourceSha).finally(() => {
       this.activeDownloads.delete(descriptor.id);
     });
@@ -98,10 +108,18 @@ export class ModelManager {
   }
 
   async getRemoteTree() {
-    const response = await fetch("https://api.github.com/repos/dkaraush/tinyasr/git/trees/main?recursive=1", { cache: "no-store" });
-    if (!response.ok) throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
-    const payload = await response.json();
-    return new Map((payload.tree || []).filter((item) => item.type === "blob").map((item) => [item.path, item.sha]));
+    if (this.remoteTreeCache && Date.now() - this.remoteTreeCachedAt < 600000) return this.remoteTreeCache;
+    if (this.remoteTreePromise) return this.remoteTreePromise;
+    this.remoteTreePromise = (async () => {
+      const response = await fetch("https://api.github.com/repos/dkaraush/tinyasr/git/trees/main?recursive=1", { cache: "no-store" });
+      if (!response.ok) throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
+      const payload = await response.json();
+      const tree = new Map((payload.tree || []).filter((item) => item.type === "blob").map((item) => [item.path, item.sha]));
+      this.remoteTreeCache = tree;
+      this.remoteTreeCachedAt = Date.now();
+      return tree;
+    })().finally(() => { this.remoteTreePromise = null; });
+    return this.remoteTreePromise;
   }
 
   async checkForUpdates(language) {
