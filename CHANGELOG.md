@@ -1,4 +1,14 @@
 # Avak Plugin — Changelog
+## [1.1.13] - 2027-01-01
+
+### ✨ New Features
+- **System Audio Transcription:** Added a dedicated command to capture audio from a selected browser tab, window, or system screen share and send its audio track directly to Avak's existing live recognition pipeline. The microphone is not used for this mode.
+- **TinyASR Engine & Model Updates:** Added checks against the upstream TinyASR asset tree for the WebAssembly engine, VAD, and selected language model, with manual safe replacement from Settings → Engine & Models.
+- **Safe Asset Replacement:** Existing cached assets remain intact until the replacement file has downloaded and decompressed successfully.
+
+### 🛠 Compatibility Notes
+- System audio capture depends on the operating system, Chromium/Electron version, permissions, and whether the selected share source exposes an audio track. The capture picker may offer tab audio only, or system audio for a full-screen share.
+
 ## [1.1.12] - 2026-12-24
 
 - Generate video subtitles in 12-second slices around the current playback position instead of requesting a 90-second section.
