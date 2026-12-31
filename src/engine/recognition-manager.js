@@ -837,7 +837,15 @@ export class RecognitionManager {
     hiddenEl.playbackRate = state.mediaEl.playbackRate || 1;
     hiddenEl.setAttribute("playsinline", "");
     hiddenEl.setAttribute("aria-hidden", "true");
-    hiddenEl.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;";
+    hiddenEl.setCssStyles({
+      position: "fixed",
+      left: "-9999px",
+      top: "-9999px",
+      width: "1px",
+      height: "1px",
+      opacity: "0",
+      pointerEvents: "none",
+    });
     document.body.appendChild(hiddenEl);
     state.proxyEl = hiddenEl;
 
