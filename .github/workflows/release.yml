@@ -2,12 +2,16 @@ name: Release Obsidian Plugin
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "*"
+    paths:
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (for example: 1.1.5)"
+        description: "Release tag (for example: 1.1.13)"
         required: true
         type: string
 
@@ -20,15 +24,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ github.sha }}
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
 
+      - name: Determine release tag
+        id: release
+        env:
+          RELEASE_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || (github.ref_type == 'tag' && github.ref_name || '') }}
+        run: |
+          if [ -n "$RELEASE_INPUT" ]; then
+            tag="$RELEASE_INPUT"
+          else
+            tag="$(node -p "JSON.parse(require('fs').readFileSync('manifest.json', 'utf8')).version")"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Preparing Avak release $tag"
+
       - name: Validate release version
         env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           node --input-type=module -e '
             import fs from "node:fs";
@@ -44,6 +61,13 @@ jobs:
             console.log("Release metadata is consistent for Avak " + manifest.version);
           '
 
+      - name: Repair release tag
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          git tag -f "$RELEASE_TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$RELEASE_TAG" --force
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
@@ -53,7 +77,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
+          tag_name: ${{ steps.release.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: |
             main.js
