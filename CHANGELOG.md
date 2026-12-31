@@ -1,4 +1,13 @@
 # Avak Plugin — Changelog
+## [1.1.14] - 2027-01-01
+
+### 🛠 Community Plugins Review Fixes
+- Replaced the remaining direct static inline-style assignments with Obsidian's `setCssStyles()` helper so the plugin passes the `obsidianmd/no-static-styles-assignment` review rule:
+  - `src/engine/recognition-manager.js`: the hidden proxy `<video>` element created for system-audio capture now applies its off-screen positioning through `setCssStyles()`.
+  - `src/ui/player/embedded-audio.js`: the subtitle buffer progress bar reset now uses `setCssStyles()` instead of assigning `style.left` / `style.width` directly.
+- Removed an unnecessary escape character in the audio-token regular expression in `src/core/calendar-frontmatter.js`.
+- No functional or user-facing behavior changes.
+
 ## [1.1.13] - 2027-01-01
 
 ### ✨ New Features
