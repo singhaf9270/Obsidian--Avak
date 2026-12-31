@@ -2292,7 +2292,7 @@ export class RecognitionManager {
           callbacks?.onVolume?.(rms);
         },
         onError: (err) => callbacks?.onError?.(err.message),
-      });
+      }, options.sourceStream || null);
     } catch (error) {
       this.apiLiveActive = false;
       this.clearInMemoryBuffers();
