@@ -170,6 +170,7 @@ export const DEFAULT_SETTINGS = {
   processingMode: "performance",
   idleUnloadMinutes: 2,
   recordMeetingAudio: false,
+  enableSystemAudioCapture: true,
   audioSaveFolder: "Avak/Audio",
   autoSaveTranscripts: true,
   autoSaveApiTranscripts: false,
