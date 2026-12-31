@@ -75,14 +75,14 @@ export class ModelManager {
     });
   }
 
-  async ensureAsset(descriptor, onProgress) {
+  async ensureAsset(descriptor, onProgress, force = false, sourceSha = null) {
     const existing = await this.getRecord(descriptor.id);
-    if (existing) return existing.data;
+    if (!force && existing) return existing.data;
 
     const inflight = this.activeDownloads.get(descriptor.id);
     if (inflight) return inflight;
 
-    const promise = this.downloadAndStore(descriptor, onProgress).finally(() => {
+    const promise = this.downloadAndStore(descriptor, onProgress, sourceSha).finally(() => {
       this.activeDownloads.delete(descriptor.id);
     });
 
@@ -90,7 +90,51 @@ export class ModelManager {
     return promise;
   }
 
-  async downloadAndStore(descriptor, onProgress) {
+  getAssetRepoPath(descriptor) {
+    const url = new URL(descriptor.url);
+    const parts = url.pathname.split("/").filter(Boolean);
+    return parts.slice(3).join("/");
+  }
+
+  async getRemoteTree() {
+    const response = await fetch("https://api.github.com/repos/dkaraush/tinyasr/git/trees/main?recursive=1", { cache: "no-store" });
+    if (!response.ok) throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
+    const payload = await response.json();
+    return new Map((payload.tree || []).filter((item) => item.type === "blob").map((item) => [item.path, item.sha]));
+  }
+
+  async checkForUpdates(language) {
+    const tree = await this.getRemoteTree();
+    const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
+    const updates = [];
+    for (const descriptor of descriptors) {
+      const remoteSha = tree.get(this.getAssetRepoPath(descriptor));
+      if (!remoteSha) continue;
+      const cached = await this.getRecord(descriptor.id);
+      if (cached && cached.sourceSha !== remoteSha) {
+        updates.push({ id: descriptor.id, label: descriptor.label, remoteSha });
+      }
+    }
+    return { available: updates.length > 0, updates };
+  }
+
+  async updateAssetsForLanguage(language, onProgress) {
+    const tree = await this.getRemoteTree();
+    const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
+    let updated = 0;
+    for (const descriptor of descriptors) {
+      const remoteSha = tree.get(this.getAssetRepoPath(descriptor));
+      if (!remoteSha) throw new Error(`TinyASR asset not found upstream: ${descriptor.id}`);
+      const cached = await this.getRecord(descriptor.id);
+      if (!cached || cached.sourceSha !== remoteSha) {
+        await this.ensureAsset(descriptor, onProgress, true, remoteSha);
+        updated++;
+      }
+    }
+    return { updated };
+  }
+
+  async downloadAndStore(descriptor, onProgress, sourceSha = null) {
     const response = await fetch(descriptor.url);
     if (!response.ok) {
       throw new Error(`Failed to download ${descriptor.label} (HTTP ${response.status}).`);
@@ -143,6 +187,7 @@ export class ModelManager {
       id: descriptor.id,
       sizeBytes: finalBuffer.byteLength,
       savedAt: Date.now(),
+      sourceSha,
       data: finalBuffer,
     });
 
