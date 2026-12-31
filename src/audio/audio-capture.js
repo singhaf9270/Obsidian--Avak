@@ -46,17 +46,17 @@ export class AudioCapture {
     this.paused = false;
   }
 
-  async start(callbacks) {
+  async start(callbacks, sourceStream = null) {
     if (this.active) return;
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (!sourceStream && (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)) {
       throw new Error("Microphone API (getUserMedia) is not available.");
     }
 
     try {
       // Keep echoCancellation: false (avoids Android VoIP MODE_IN_COMMUNICATION delay),
       // while keeping noiseSuppression: true on mobile too for high Persian recognition accuracy.
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      this.stream = sourceStream || await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: false,
