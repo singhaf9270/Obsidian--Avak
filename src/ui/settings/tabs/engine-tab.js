@@ -189,6 +189,20 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
     }
   }
 
+  new Setting(panel)
+    .setName(fa ? "فعال‌سازی ضبط صدای سیستم و صفحه" : "Enable system and screen audio capture")
+    .setDesc(fa
+      ? "با خاموش‌کردن این گزینه، فرمان «تبدیل صدای تب، پنجره یا کل سیستم به متن» از فهرست فرمان‌های آواک حذف می‌شود. ضبط معمولی با میکروفون همچنان فعال می‌ماند."
+      : "When disabled, the “Transcribe tab, window, or system audio” command is hidden. Normal microphone recording remains available.")
+    .addToggle((toggle) => toggle
+      .setValue(this.plugin.settings.enableSystemAudioCapture !== false)
+      .onChange(async (value) => {
+        this.plugin.settings.enableSystemAudioCapture = value;
+        await this.plugin.saveSettings();
+        this.renderActiveTabPanel();
+      })
+    );
+
   panel.createEl("h3", {
     cls: "vt-settings-section-title",
     text: fa ? "پردازش و مدیریت حافظه (RAM)" : "Processing & Memory Management",
