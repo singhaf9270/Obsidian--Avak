@@ -509,11 +509,50 @@ export default class AvakPlugin extends Plugin {
     }
 
     this.addCommand({
+      id: "transcribe-system-audio",
+      name: this.settings.uiLanguage === "fa" ? "تبدیل صدای تب، پنجره یا کل سیستم به متن" : "Transcribe tab, window, or system audio",
+      icon: "monitor-speaker",
+      callback: async () => {
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+          avakNotice(this.settings.uiLanguage === "fa"
+            ? "این محیط از دریافت صدای سیستم پشتیبانی نمی‌کند."
+            : "System audio capture is not supported in this environment.", { type: "error" });
+          return;
+        }
+        let stream = null;
+        try {
+          // Browser/Electron picker must open directly from this user command.
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+          if (!stream.getAudioTracks().length) {
+            stream.getTracks().forEach((track) => track.stop());
+            avakNotice(this.settings.uiLanguage === "fa"
+              ? "منبع انتخاب‌شده صدای قابل دریافت ندارد. در پنجره اشتراک‌گذاری، اشتراک صدا را فعال کنید."
+              : "The selected source has no audio track. Enable audio sharing in the capture picker.", { type: "warning", duration: 7000 });
+            return;
+          }
+          avakNotice(this.settings.uiLanguage === "fa"
+            ? "دریافت صدا آغاز شد؛ در صورت امکان، گزینه اشتراک صدای سیستم را در پنجره انتخاب منبع فعال کنید."
+            : "Audio capture started. Enable system audio in the source picker when available.");
+          await this.toggleOrOpenRecorder({ sourceStream: stream, autoStart: true });
+          if (!this.inlineRecorder?.isListening && !this.inlineRecorder?.isBusy) {
+            stream.getTracks().forEach((track) => track.stop());
+          }
+        } catch (error) {
+          stream?.getTracks?.().forEach((track) => track.stop());
+          const message = error instanceof Error ? error.message : String(error);
+          avakNotice(this.settings.uiLanguage === "fa" ? `دریافت صدای سیستم ناموفق بود: ${message}` : `System audio capture failed: ${message}`, { type: "error", duration: 7000 });
+        }
+      },
+    });
+
+    this.addCommand({
       id: "show-avak-whats-new",
       name: this.settings.uiLanguage === "fa" ? "مشاهده تازه‌ها و آپدیت‌های Avak" : "Show Avak What's New & Updates",
       icon: "sparkles",
       callback: () => this.openWhatsNewModal({ isAutoPopup: false }),
     });
+
+    window.setTimeout(() => this.checkTinyAsrUpdates(true), 6500);
 
     // Update folder-filtered UI whenever user switches active note
     this.registerEvent(
@@ -1091,6 +1130,27 @@ export default class AvakPlugin extends Plugin {
     }
 
     this.updateMobileToolbarRecordingVisual(isRec);
+  }
+
+  async checkTinyAsrUpdates(showNotice = true) {
+    if ((this.settings?.engineMode || "offline") !== "offline") return { available: false };
+    try {
+      const result = await this.modelManager.checkForUpdates(this.settings?.language || "fa");
+      if (result.available && showNotice) {
+        const signature = result.updates.map((item) => item.remoteSha).join(":");
+        if (this.settings.tinyAsrLastNotified !== signature) {
+          this.settings.tinyAsrLastNotified = signature;
+          await this.saveSettings();
+          avakNotice(this.settings.uiLanguage === "fa"
+            ? "نسخه جدید موتور یا مدل گفتار TinyASR موجود است. برای نصب به تنظیمات ← موتور و مدل‌ها بروید."
+            : "A TinyASR engine or language-model update is available. Open Settings → Engine & Models to install it.",
+            { type: "info", duration: 9000 });
+        }
+      }
+      return result;
+    } catch (error) {
+      return { available: false, error };
+    }
   }
 
   async checkAndShowWhatsNewOnUpdate() {
@@ -2285,6 +2345,7 @@ export default class AvakPlugin extends Plugin {
       this.settings.uiLanguage,
       {
         recordAudio: options.recordAudio ?? this.settings.recordMeetingAudio,
+        sourceStream: options.sourceStream || null,
         audioFolder: this.settings.audioSaveFolder,
         directMode,
         workEverywhere,
@@ -2304,7 +2365,7 @@ export default class AvakPlugin extends Plugin {
       return;
     }
     if ((options.autoStart ?? directMode) && (target.editor || target.domEl)) {
-      this.inlineRecorder.startRecording();
+      await this.inlineRecorder.startRecording();
     }
   }
 
