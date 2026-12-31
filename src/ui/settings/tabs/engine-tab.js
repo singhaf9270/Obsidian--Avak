@@ -332,25 +332,9 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
             avakNotice(fa ? "موتور و مدل انتخاب‌شده به‌روز هستند." : "The engine and selected model are up to date.", { type: "success" });
             return;
           }
-          const accepted = await new Promise((resolve) => {
-            const modal = document.createElement("div");
-            modal.className = "vt-update-confirm";
-            const message = fa
-              ? "فایل‌های جدید موتور و مدل گفتار دانلود می‌شوند. نسخه قبلی تا پایان دانلود موفق حفظ خواهد شد."
-              : "New engine and speech-model files will be downloaded. Previous files remain available until the new downloads complete.";
-            const yes = document.createElement("button");
-            yes.textContent = fa ? "ادامه" : "Continue";
-            const no = document.createElement("button");
-            no.textContent = fa ? "انصراف" : "Cancel";
-            const label = document.createElement("p");
-            label.textContent = message;
-            modal.append(label, yes, no);
-            const parent = document.body;
-            parent.appendChild(modal);
-            const finish = (value) => { modal.remove(); resolve(value); };
-            yes.addEventListener("click", () => finish(true), { once: true });
-            no.addEventListener("click", () => finish(false), { once: true });
-          });
+          const accepted = window.confirm(fa
+            ? "فایل‌های جدید موتور و مدل گفتار دانلود می‌شوند. نسخه قبلی تا پایان دانلود موفق حفظ خواهد شد. ادامه می‌دهید؟"
+            : "New engine and speech-model files will be downloaded. Previous files remain available until the new downloads complete. Continue?");
           if (!accepted) return;
           await this.plugin.engine.dispose();
           let lastPercent = 0;
