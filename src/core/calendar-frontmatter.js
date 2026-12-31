@@ -170,7 +170,7 @@ export function buildFrontmatterBlock(app, settings, meta = {}) {
       continue;
     }
 
-    const renderedLine = line.replace(/([\"']?)\{\{\s*([a-zA-Z0-9_]+)\s*\}\}([\"']?)/g, (full, q1, key, q2) => {
+    const renderedLine = line.replace(/(["']?)\{\{\s*([a-zA-Z0-9_]+)\s*\}\}(["']?)/g, (full, q1, key, q2) => {
       if (!Object.prototype.hasOwnProperty.call(vars, key)) return "";
       const val = String(vars[key] ?? "");
       if (!val) return q1 && q2 ? `${q1}${q2}` : "";
