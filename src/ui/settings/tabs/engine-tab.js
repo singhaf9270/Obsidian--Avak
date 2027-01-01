@@ -291,7 +291,8 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
   if (otherCached.length) {
     const modelList = details.createDiv({ cls: "vt-model-list" });
     for (const asset of otherCached) {
-      const descriptor = TINYASR_ASSETS[Object.keys(TINYASR_ASSETS).find((key) => TINYASR_ASSETS[key].id === asset.id)];
+      const assetKey = Object.keys(TINYASR_ASSETS).find((key) => TINYASR_ASSETS[key]?.id === asset.id);
+      const descriptor = assetKey ? TINYASR_ASSETS[assetKey] : null;
       if (!descriptor) continue;
       const title = fa ? (descriptor.labelFa || descriptor.label) : descriptor.label;
       new Setting(modelList).setName(title)
@@ -354,7 +355,7 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
             avakNotice(fa ? "موتور و مدل انتخاب‌شده به‌روز هستند." : "The engine and selected model are up to date.", { type: "success" });
             return;
           }
-          const accepted = await new Promise((resolve) => {
+          const accepted = await /** @type {Promise<boolean>} */ (new Promise((resolve) => {
             new AvakConfirmModal(
               this.app || this.plugin.app,
               {
@@ -370,7 +371,7 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
               },
               resolve
             ).open();
-          });
+          }));
           if (!accepted) return;
           await this.plugin.engine.dispose();
           avakNotice(fa ? "در حال دانلود و نصب فایل‌های جدید موتور و مدل گفتار…" : "Downloading and installing updated engine and speech-model files…");

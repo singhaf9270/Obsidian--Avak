@@ -77,7 +77,7 @@ export function createMediaFileItem({
 
   body.appendChild(titleRow);
 
-  /** @type {string[]} */
+  /** @type {Array<{ text: string; ltr?: boolean; badge?: boolean; tone?: string; path?: boolean }>} */
   const metaParts = [];
   if (durationSec > 0) metaParts.push({ text: formatSecondsClock(durationSec), ltr: true });
   if (sizeBytes > 0) metaParts.push({ text: `${(sizeBytes / 1048576).toFixed(1)} MB`, ltr: true });
@@ -136,7 +136,8 @@ export function createMediaFileItem({
 
   /** @param {Event} e */
   const triggerSelect = (e) => {
-    if (e.target?.closest?.(".vt-media-item-del")) return;
+    const tEl = e.target instanceof Element ? e.target : null;
+    if (tEl?.closest?.(".vt-media-item-del")) return;
     onSelect?.(e);
   };
   item.addEventListener("click", triggerSelect);

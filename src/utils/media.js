@@ -8,7 +8,7 @@ import { resolveActiveMarkdownView } from "./scroll.js";
 let _electronWebUtils = null;
 if (Platform.isDesktop) {
   import("electron")
-    .then((rawMod) => {
+    .then((/** @type {unknown} */ rawMod) => {
       const mod = /** @type {ElectronModuleLike} */ (rawMod);
       _electronWebUtils = mod?.webUtils || mod?.default?.webUtils || null;
     })
@@ -94,7 +94,7 @@ export async function decodeAudioBufferSafe(bytes, mobile = false) {
           (err) => done(false, err)
         );
         if (p && typeof p.then === "function") {
-          p.then((decoded) => done(true, decoded), (err) => done(false, err));
+          p.then((decoded) => done(true, decoded), (/** @type {unknown} */ err) => done(false, err instanceof Error ? err : new Error(String(err))));
         }
       } catch (err) {
         done(false, err);

@@ -1,6 +1,6 @@
 import { formatSecondsClock } from "../../utils/time.js";
 
-/** @param {{ getMedia: () => HTMLMediaElement | null; onSeek?: ((sec: number) => void) | null; fa?: boolean; showEdgeTimes?: boolean; centerLabel?: string }} [opts]
+/** @param {{ getMedia: () => HTMLMediaElement | null; onSeek?: ((sec: number, dur: number) => void) | null; fa?: boolean; showEdgeTimes?: boolean; centerLabel?: string }} [opts]
  * @returns {AvakSeekbarController} */
 export function createAvakInteractiveSeekbar({
   getMedia,

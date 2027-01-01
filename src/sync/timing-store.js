@@ -89,7 +89,8 @@ export class AvakWordTimingStore {
           for (const filePath of listing?.files || []) {
             if (!filePath.toLowerCase().endsWith(".json")) continue;
             try {
-              const parsed = /** @type {Partial<AvakTimingNoteEntry> & { notePath?: string }} */ (JSON.parse(await adapter.read(filePath)));
+              const rawParsed = /** @type {unknown} */ (JSON.parse(await adapter.read(filePath)));
+              const parsed = /** @type {Partial<AvakTimingNoteEntry> & { notePath?: string }} */ (rawParsed);
               const notePath = safeNormalizePath(parsed?.notePath || decodeURIComponent(filePath.slice(folder.length + 1, -5)));
               if (notePath && parsed && typeof parsed === "object") {
                 const { notePath: _ignored, ...entry } = parsed;
@@ -115,7 +116,8 @@ export class AvakWordTimingStore {
           for (const [notePath, entry] of Object.entries(this.data)) {
             const target = this.getNoteDataFilePath(notePath);
             await adapter.write(target, JSON.stringify({ notePath, ...entry }));
-            const check = /** @type {{ notePath?: string }} */ (JSON.parse(await adapter.read(target)));
+            const rawCheck = /** @type {unknown} */ (JSON.parse(await adapter.read(target)));
+            const check = /** @type {{ notePath?: string }} */ (rawCheck);
             if (check?.notePath !== notePath || JSON.stringify(check) !== JSON.stringify({ notePath, ...entry })) {
               throw new Error("Sync data migration verification failed");
             }
@@ -159,7 +161,7 @@ export class AvakWordTimingStore {
     const leaves = this.app.workspace?.getLeavesOfType?.("file-explorer") || [];
     const leaf = leaves[0];
     if (leaf && folder) {
-      leaf.view?.revealInFolder?.(folder);
+      /** @type {{ revealInFolder?(f: ObsidianTAbstractFile): void }} */ (leaf.view)?.revealInFolder?.(folder);
       this.app.workspace.revealLeaf(leaf);
       return true;
     }
@@ -181,7 +183,8 @@ export class AvakWordTimingStore {
       const target = normalizePath(`${next}/${encodeURIComponent(notePath)}.json`);
       const payload = JSON.stringify({ notePath, ...entry });
       await adapter.write(target, payload);
-      const verified = /** @type {{ notePath?: string }} */ (JSON.parse(await adapter.read(target)));
+      const rawVerified = /** @type {unknown} */ (JSON.parse(await adapter.read(target)));
+      const verified = /** @type {{ notePath?: string }} */ (rawVerified);
       if (verified?.notePath !== notePath || JSON.stringify(verified) !== payload) {
         throw new Error(`Could not verify sync data file: ${target}`);
       }
@@ -327,7 +330,7 @@ export class AvakWordTimingStore {
         const kept = prevSec.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
         if (kept.length) {
           const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
-          const shiftedNew = sanitized.map(([w, s, e, sid]) => [w, s, e, sid + maxOldSent]);
+          const shiftedNew = sanitized.map(([w, s, e, sid]) => /** @type {AvakWordTuple} */ ([w, s, e, sid + maxOldSent]));
           mergedSec = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
         }
       }
@@ -349,7 +352,7 @@ export class AvakWordTimingStore {
       const kept = existing.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
       if (kept.length) {
         const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
-        const shiftedNew = sanitized.map(([w, s, e, sid]) => [w, s, e, sid + maxOldSent]);
+        const shiftedNew = sanitized.map(([w, s, e, sid]) => /** @type {AvakWordTuple} */ ([w, s, e, sid + maxOldSent]));
         merged = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
       }
     }

@@ -1,4 +1,14 @@
 # Avak Plugin — Changelog
+## [1.2.4] - 2027-01-01
+
+### 🐛 Fixes
+- Hardened `tinyasr_session_new failed` across all offline languages: TinyASR v10 accepts exactly one language code per session, so the bilingual `en-fa` option now sends `fa` instead of the rejected `fa,en` list; the worker picks the matching language from the model's own language list, calls `tinyasr_session_new` with the ABI that matches the loaded WebAssembly build (v10 and older cached builds), retries once with the model's first language, and reports the attempted language, model languages, wasm version and engine error text in any failure (for example `tinyasr_session_new failed (lang=fa, model=[en,fa], wasm=10: …)`).
+- Self-healing offline assets: cached `.tzf`/`.wasm` files are validated (magic header, non-empty size), corrupted or empty cached files are dropped and downloaded again, a model that does not include the selected language (or fails to load) is replaced once automatically, and if `tinyasr_session_new` fails the UI now shows a clear Persian/English message with details.
+
+### 🛠 Type-Safety Cleanup
+- Applied the `no-unsafe-*` cleanup across the source (`src/**/*.js`, `src/types.d.ts`): replaced unsafe member access and `any` flows with typed narrowings and explicit casts. No functional changes.
+- The release workflow now sets `generate_release_notes: true` so each GitHub release includes release notes.
+
 ## [1.2.3] - 2027-01-01
 
 ### 🐛 Fixes

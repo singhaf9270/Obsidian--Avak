@@ -6,6 +6,7 @@ export const STORE_NAME = "assets";
 
 export const REPO_RAW = "https://raw.githubusercontent.com/dkaraush/tinyasr/main";
 
+/** @type {Record<string, AvakAssetDescriptor>} */
 export const TINYASR_ASSETS = {
   wasm: {
     id: "tinyasr.wasm", label: "TinyASR WebAssembly Engine", labelFa: "موتور WebAssembly تاینی‌ای‌اس‌آر",
@@ -29,6 +30,7 @@ export const TINYASR_ASSETS = {
   "pl-cs-sk": { id: "pl-cs-sk.tzf", label: "Polish / Czech / Slovak", labelFa: "لهستانی / چکی / اسلواکی", url: `${REPO_RAW}/models/pl-cs-sk.tzf.gz`, gzipped: true, approxBytes: 31800000 },
 };
 
+/** @type {Record<string, string>} */
 export const LANGUAGE_MODEL_MAP = {
   fa: "en-fa", en: "en-fa", "en-fa": "en-fa",
   ru: "en-ru-uk", uk: "en-ru-uk",
@@ -39,6 +41,7 @@ export const LANGUAGE_MODEL_MAP = {
   pl: "pl-cs-sk", cs: "pl-cs-sk", sk: "pl-cs-sk",
 };
 
+/** @type {Record<string, [string, string]>} */
 export const LANGUAGE_LABELS = {
   fa: ["فارسی", "Persian"], en: ["انگلیسی", "English"], "en-fa": ["دوزبانه فارسی و انگلیسی", "Persian + English"],
   ru: ["روسی", "Russian"], uk: ["اوکراینی", "Ukrainian"], es: ["اسپانیایی", "Spanish"], it: ["ایتالیایی", "Italian"], pt: ["پرتغالی", "Portuguese"],

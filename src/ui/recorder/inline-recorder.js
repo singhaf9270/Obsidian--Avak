@@ -151,7 +151,7 @@ export class InlineRecorderUI {
         this.scheduleMobileKeyboardSync(true);
       }
       if ((this.isListening && !this.isPaused) || !this.workEverywhere) return;
-      const el = e.target;
+      const el = e.target instanceof HTMLElement ? e.target : null;
       if (this.options.isElementApiManaged?.(el)) {
         this.setSuppressed(true);
         return;
@@ -272,7 +272,7 @@ export class InlineRecorderUI {
   dismissMobileEditorKeyboard() {
     if (!this.isMobile) return;
     // Close soft keyboard when dictating into Markdown editor so the full note & controls stay visible
-    const active = document.activeElement;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (active && active.closest?.(".cm-content") && typeof active.blur === "function") {
       try { active.blur(); } catch { /* ignored */ }
       this.scheduleMobileKeyboardSync(true);
@@ -306,7 +306,7 @@ export class InlineRecorderUI {
   detectRtlDirection() {
     if (this.target?.type === "dom" && this.target.domEl) {
       const el = this.target.domEl;
-      const val = ("value" in el ? el.value : el.textContent) || "";
+      const val = ("value" in el ? String(/** @type {HTMLInputElement} */ (el).value || "") : (el.textContent || ""));
       if (val.trim()) return isRtlText(val, this.fa);
       const dirAttr = el.getAttribute("dir");
       if (dirAttr === "rtl") return true;
@@ -763,7 +763,7 @@ export class InlineRecorderUI {
 
     const titleEl = this.downloadBar.querySelector(".vt-download-bar-title");
     const metaEl = this.downloadBar.querySelector(".vt-download-bar-meta");
-    const fillEl = this.downloadBar.querySelector(".vt-download-bar-fill");
+    const fillEl = /** @type {HTMLElement | null} */ (this.downloadBar.querySelector(".vt-download-bar-fill"));
 
     if (titleEl) titleEl.textContent = label;
     if (percent === null) {

@@ -164,10 +164,12 @@ declare global {
 
   interface AvakQueueDragState {
     mode: string;
-    pointerId: number;
-    startX: number;
+    pointerId?: number;
+    startX?: number;
+    originSec: number;
     initStart: number;
     initEnd: number;
+    minGap: number;
   }
 
   interface Window {
@@ -641,6 +643,7 @@ declare global {
     start: number;
     end: number;
     text: string;
+    words?: Array<[string, number, number]>;
   }
 
   interface AvakRemoteLock {
@@ -677,9 +680,11 @@ declare global {
     uiLanguage?: string;
     title?: string;
     placeholder?: string;
+    confirmText?: string;
     initialText?: string;
     autoStart?: boolean;
     stripFeedPeriods?: boolean;
+    onTranscript?(text: string): void;
   }
 
   interface AvakWhatsNewOptions {
@@ -730,6 +735,7 @@ declare global {
     el: HTMLDivElement;
     updateProgress(curSec: number, durSec: number): void;
     setCenterLabel(label: string): void;
+    reset?(): void;
   }
 
   interface AvakVolumeControl {
@@ -740,13 +746,13 @@ declare global {
   }
 
   interface AvakMobileBounds {
-    top: number;
-    left: number;
-    width: number;
-    height: number;
-    bottom: number;
-    keyboardHeight: number;
-    keyboardOpen: boolean;
+    visTop: number;
+    visLeft: number;
+    visH: number;
+    visW: number;
+    safeTop: number;
+    safeBottom: number;
+    kbOpen: boolean;
   }
 
   interface AvakMobileKeyboardWatcher {
@@ -899,6 +905,8 @@ declare global {
 
   interface AvakTranscribeCallbacks {
     vaultFilePath?: string;
+    onStateChange?(isRecording: boolean): void;
+    onPauseChange?(paused: boolean): void;
     includeTimestamps?: boolean;
     addAudioToFrontmatter?: boolean;
     copyFileToVault?: boolean;
@@ -945,12 +953,15 @@ declare global {
     file: File;
     name: string;
     size: number;
-    duration: number;
+    duration?: number;
+    durationSec: number;
+    _durationProbed?: boolean;
     status: string;
     error: string;
     selected: boolean;
     vaultPath: string;
     addedAt: number;
+    wordTimings?: AvakWordTuple[] | null;
   }
 
   interface AvakFolderEntry {
@@ -963,6 +974,7 @@ declare global {
   interface AvakTinyAsrEngineLike {
     state: string;
     loadedModelKey: string | null;
+    loadedLangs?: string[];
     liveQueuedSamples: number;
     load(wasmBuffer: ArrayBuffer, modelBuffer: ArrayBuffer, vadBuffer: ArrayBuffer, modelKey?: string): Promise<void>;
     startStream(language: string): Promise<void>;
@@ -1064,6 +1076,7 @@ declare global {
     currentNotePath: string;
     hasLoadedMedia(): boolean;
     getCurrentSeconds(): number;
+    syncHlBtnLabel?(): void;
     openAndPlay(opts: AvakMiniPlayerOpenOptions): void;
     close(): void;
   }
@@ -1072,6 +1085,7 @@ declare global {
     isEnabled(): boolean;
     syncState(): void;
     refresh(): void;
+    pauseAll?(exceptMedia?: HTMLMediaElement | null): void;
     scheduleScan(root?: Document | HTMLElement): void;
     scanContainer(container: HTMLElement | Document, explicitSourcePath?: string): void;
     applySubtitleSettings(): void;
@@ -1095,6 +1109,7 @@ declare global {
     micPosition: string;
     options: Record<string, unknown>;
     setSuppressed(hidden: boolean): void;
+    positionMicButton?(): void;
     open(): boolean | void;
     startRecording(): Promise<void>;
     confirmRecording(): Promise<void>;

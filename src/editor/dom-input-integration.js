@@ -3,16 +3,20 @@ import { stripFeedTrailingPeriods } from "../utils/text.js";
 /** @param {Element | EventTarget | null | undefined} el
  * @returns {el is HTMLElement} */
 export function isEditableDomElement(el) {
-  if (!el || el.nodeType !== 1) return false;
-  if (el.closest?.(".vt-modal, .vt-quickbar, .vt-quickbar-preview-panel, .vt-inline-mic, .vt-api-mic-btn")) {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  if (el.closest(".vt-modal, .vt-quickbar, .vt-quickbar-preview-panel, .vt-inline-mic, .vt-api-mic-btn")) {
     return false;
   }
-  if (el.closest?.(".cm-content")) return false;
+  if (el.closest(".cm-content")) return false;
   const tag = (el.tagName || "").toUpperCase();
-  if (tag === "TEXTAREA") return !el.disabled && !el.readOnly;
+  if (tag === "TEXTAREA") {
+    const ta = /** @type {HTMLTextAreaElement} */ (el);
+    return !ta.disabled && !ta.readOnly;
+  }
   if (tag === "INPUT") {
-    if (el.disabled || el.readOnly) return false;
-    const type = (el.type || "text").toLowerCase();
+    const inp = /** @type {HTMLInputElement} */ (el);
+    if (inp.disabled || inp.readOnly) return false;
+    const type = (inp.type || "text").toLowerCase();
     return ["text", "search", "url", "email", "tel", "number", ""].includes(type);
   }
   if (el.isContentEditable) return true;

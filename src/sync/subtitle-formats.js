@@ -33,6 +33,7 @@ export function groupTuplesIntoSyncCues(tuples, maxWordsPerCue = 14, maxCueDurat
   if (!Array.isArray(tuples) || !tuples.length) return [];
   /** @type {AvakSyncCue[]} */
   const cues = [];
+  /** @type {{ sid: number; startCs: number; endCs: number; words: Array<[string, number, number]> } | null} */
   let cur = null;
 
   const flush = () => {
@@ -43,7 +44,7 @@ export function groupTuplesIntoSyncCues(tuples, maxWordsPerCue = 14, maxCueDurat
         start: Number((cur.startCs / 100).toFixed(2)),
         end: Number((Math.max(cur.startCs + 10, cur.endCs) / 100).toFixed(2)),
         text,
-        words: cur.words.map(([w, s, e]) => [w, s, e]),
+        words: cur.words.map(([w, s, e]) => /** @type {[string, number, number]} */ ([w, s, e])),
       });
     }
     cur = null;
@@ -155,7 +156,8 @@ export function parseSyncJsonToTuples(rawText) {
   /** @type {AvakSyncJsonFile | unknown[] | null} */
   let parsed = null;
   try {
-    parsed = /** @type {AvakSyncJsonFile | unknown[]} */ (JSON.parse(String(rawText || "").replace(/^\uFEFF/, "")));
+    const rawParsed = /** @type {unknown} */ (JSON.parse(String(rawText || "").replace(/^\uFEFF/, "")));
+    parsed = /** @type {AvakSyncJsonFile | unknown[]} */ (rawParsed);
   } catch {
     return [];
   }

@@ -9,6 +9,19 @@ import { normalizePersianMatch, stripFeedTrailingPeriods } from "../utils/text.j
 
 export class EditorIntegration {
   constructor() {
+    /** @type {AvakLiveWidgetController | null} */
+    this.liveWidgetCtrl = null;
+    /** @type {ObsidianEditorPos | null} */
+    this.sessionStart = null;
+    /** @type {ObsidianEditorPos | null} */
+    this.committedEnd = null;
+    /** @type {ObsidianEditorPos | null} */
+    this.interimEnd = null;
+    /** @type {ObsidianEditorPos | null} */
+    this.lastCursorPos = null;
+    this.lastPartialRaw = "";
+    this.lastInsertedInterimText = "";
+    this.frozenUtteranceText = "";
     this.resetSession();
   }
 
@@ -171,6 +184,7 @@ export class EditorIntegration {
         return;
       }
       const cm = editor.cm;
+      if (!cm) return;
       const offset = editorPosToOffset(cm, start);
       if (
         this.liveWidgetCtrl &&
@@ -185,6 +199,8 @@ export class EditorIntegration {
         return;
       }
       const ext = getAvakLivePartialExtension();
+      if (!ext || !cm) return;
+      /** @type {AvakLiveWidgetController} */
       const ctrl = { editor, pos: offset, text: insertText, domEl: null };
       this.liveWidgetCtrl = ctrl;
       this.lastInsertedInterimText = insertText;

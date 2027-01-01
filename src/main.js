@@ -52,6 +52,20 @@ import { stripFeedTrailingPeriods } from "./utils/text.js";
 import { formatSecondsClock, parseTimeTokenToSeconds } from "./utils/time.js";
 
 export default class AvakPlugin extends Plugin {
+  /** @param {ObsidianApp} app
+   * @param {import("obsidian").PluginManifest} manifest */
+  constructor(app, manifest) {
+    super(app, manifest);
+    /** @type {AvakSettings} */
+    this.settings = { ...DEFAULT_SETTINGS };
+    /** @type {number} */
+    this._folderFilterVersion = 0;
+    /** @type {string} */
+    this.mobileToolbarCommandId = "";
+    /** @type {string} */
+    this.mobileToolbarCommandName = "";
+  }
+
   async onload() {
     await this.loadSettings();
     applyAvakHighlightColorToDom(this.settings?.playbackHighlightColor || "accent");
@@ -91,7 +105,7 @@ export default class AvakPlugin extends Plugin {
 
     this.registerDomEvent(document, "focusin", (e) => {
       if (this.settings?.workEverywhere === false) return;
-      const el = e.target;
+      const el = e.target instanceof HTMLElement ? e.target : null;
       if (this.isElementInApiManagedContext(el)) {
         // Never annoy user with floating mic inside other plugins using Avak API
         if (this.inlineRecorder && !this.inlineRecorder.isListening) {
@@ -283,7 +297,7 @@ export default class AvakPlugin extends Plugin {
     // Track latest active editor cursor so mobile MiniPlayer stamp button always inserts at exact spot
     /** @param {Event} ev */
     const trackEditorCursor = (ev) => {
-      const t = ev?.target;
+      const t = ev?.target instanceof Element ? ev.target : null;
       if (t && t.closest?.(".vt-mini-player, .vt-ts-pill, .vt-ts-link")) return;
       const view = this.app?.workspace?.getActiveViewOfType?.(MarkdownView);
       if (!view?.editor || !view?.file?.path) return;
@@ -312,11 +326,13 @@ export default class AvakPlugin extends Plugin {
     this.registerDomEvent(document, "touchend", trackEditorCursor);
 
     // Delegated touch & click handler for clean [01:20] timestamps in Reading View (zero scroll jump on mobile)
+    /** @type {{ pill: HTMLElement; x: number; y: number } | null} */
     let rvPillTouchStart = null;
     let rvPillLastTouchAt = 0;
 
     this.registerDomEvent(document, "touchstart", (e) => {
-      const pill = e.target?.closest?.(".vt-ts-pill:not(.vt-ts-widget)");
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const pill = /** @type {HTMLElement | null} */ (targetEl?.closest?.(".vt-ts-pill:not(.vt-ts-widget)") || null);
       if (!pill) {
         rvPillTouchStart = null;
         return;
@@ -349,7 +365,8 @@ export default class AvakPlugin extends Plugin {
     });
 
     this.registerDomEvent(document, "click", (e) => {
-      const pill = e.target?.closest?.(".vt-ts-pill:not(.vt-ts-widget)");
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const pill = /** @type {HTMLElement | null} */ (targetEl?.closest?.(".vt-ts-pill:not(.vt-ts-widget)") || null);
       if (!pill) return;
       if (Date.now() - rvPillLastTouchAt < 450) {
         e.preventDefault();
@@ -369,7 +386,8 @@ export default class AvakPlugin extends Plugin {
 
     // Legacy obsidian://avak-play links in Reading View — prevent mobile scroll jump
     this.registerDomEvent(document, "click", (e) => {
-      const link = e.target?.closest?.('a.vt-ts-link[href^="obsidian://avak-play"]');
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const link = /** @type {HTMLElement | null} */ (targetEl?.closest?.('a.vt-ts-link[href^="obsidian://avak-play"]') || null);
       if (!link) return;
       e.preventDefault();
       e.stopPropagation();
@@ -805,7 +823,7 @@ export default class AvakPlugin extends Plugin {
     this.registerDomEvent(document, "click", () => scheduleCheck(40), true);
     this.registerDomEvent(document, "touchend", () => scheduleCheck(80), true);
     this.registerDomEvent(document, "transitionend", (e) => {
-      const t = e?.target;
+      const t = e?.target instanceof Element ? e.target : null;
       if (t && t.closest?.(".workspace-drawer, .workspace-drawer-backdrop, .modal-container")) {
         scheduleCheck(20);
       }
@@ -912,13 +930,20 @@ export default class AvakPlugin extends Plugin {
       if (!obj || typeof obj !== "object") continue;
       for (const val of Object.values(obj)) {
         if (Array.isArray(val) && val.length >= 3) {
-          if (typeof val[0] === "string" && val.filter((id) => Boolean(commandsMap[id])).length >= 3) {
-            return val.slice();
+          const arr = /** @type {unknown[]} */ (val);
+          if (typeof arr[0] === "string") {
+            const strIds = arr.filter((id) => typeof id === "string");
+            if (strIds.filter((id) => Boolean(commandsMap[id])).length >= 3) {
+              return strIds;
+            }
           }
-          if (val[0] && typeof val[0] === "object") {
-            const mapped = val
-              .map((item) => item?.id || item?.commandId || item?.cmd)
-              .filter((id) => typeof id === "string" && Boolean(commandsMap[id]));
+          if (arr[0] && typeof arr[0] === "object") {
+            const mapped = arr
+              .map((item) => {
+                const rec = /** @type {{ id?: string; commandId?: string; cmd?: string } | null} */ (item);
+                return rec?.id || rec?.commandId || rec?.cmd || "";
+              })
+              .filter((id) => Boolean(id) && Boolean(commandsMap[id]));
             if (mapped.length >= 3) return mapped;
           }
         }
@@ -976,8 +1001,9 @@ export default class AvakPlugin extends Plugin {
     const mt = this.app?.mobileToolbar || this.app?.workspace?.mobileToolbar;
     if (mt && typeof mt === "object") {
       for (const fnName of ["update", "render", "refresh", "loadOptions", "onConfigChange", "rebuild"]) {
-        if (typeof mt[fnName] === "function") {
-          try { mt[fnName](); } catch { /* ignored */ }
+        const fn = mt[fnName];
+        if (typeof fn === "function") {
+          try { /** @type {() => void} */ (fn).call(mt); } catch { /* ignored */ }
         }
       }
     }
@@ -1140,12 +1166,13 @@ export default class AvakPlugin extends Plugin {
     try {
       const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
       for (const leaf of leaves) {
-        const cm = leaf?.view?.editor?.cm;
+        const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+        const cm = v?.editor?.cm;
         if (cm && typeof cm.dispatch === "function") {
           cm.dispatch({});
         }
-        if (leaf?.view?.getMode?.() === "preview" && typeof leaf?.view?.previewMode?.rerender === "function") {
-          leaf.view.previewMode.rerender(true);
+        if (v?.getMode?.() === "preview" && typeof v?.previewMode?.rerender === "function") {
+          v.previewMode.rerender(true);
         }
       }
     } catch { /* ignored */ }
@@ -1281,7 +1308,7 @@ export default class AvakPlugin extends Plugin {
    * @returns {boolean} */
   isElementInApiManagedContext(el) {
     if (!el || el.nodeType !== 1) return false;
-    if (el.dataset?.avakApiInput === "1") return true;
+    if (el instanceof HTMLElement && el.dataset?.avakApiInput === "1") return true;
     if (el.closest?.("[data-avak-no-mic], [data-avak-api-managed]")) return true;
     const container = el.closest?.(".modal, .workspace-leaf-content");
     if (container) {
@@ -1498,8 +1525,9 @@ export default class AvakPlugin extends Plugin {
 
     const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
     for (const leaf of leaves) {
-      if (leaf?.view?.file?.path && safeNormalizePath(leaf.view.file.path) === cleanPath && leaf?.view?.editor) {
-        return { notePath: cleanPath, text: leaf.view.editor.getValue() || "" };
+      const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+      if (v?.file?.path && safeNormalizePath(v.file.path) === cleanPath && v?.editor) {
+        return { notePath: cleanPath, text: v.editor.getValue() || "" };
       }
     }
     const tfile = /** @type {ObsidianTFile | null} */ (this.app?.vault?.getAbstractFileByPath?.(cleanPath) || null);
@@ -1722,7 +1750,7 @@ export default class AvakPlugin extends Plugin {
 
     if (evt && typeof evt.clientX === "number" && (evt.clientX > 0 || evt.clientY > 0)) {
       menu.showAtMouseEvent(evt);
-    } else if (evt?.currentTarget?.getBoundingClientRect) {
+    } else if (evt?.currentTarget instanceof Element) {
       const r = evt.currentTarget.getBoundingClientRect();
       menu.showAtPosition({ x: Math.round(r.left), y: Math.round(r.top) });
     } else {
@@ -2392,7 +2420,7 @@ export default class AvakPlugin extends Plugin {
     const isRemote = Boolean(remoteLock);
     const remoteVaultName = remoteLock?.vaultName || (fa ? "والت دیگر" : "another vault");
 
-    const confirmed = await new Promise((resolve) => {
+    const confirmed = await /** @type {Promise<boolean>} */ (new Promise((resolve) => {
       new AvakConfirmModal(
         this.app,
         {
@@ -2418,7 +2446,7 @@ export default class AvakPlugin extends Plugin {
         },
         resolve
       ).open();
-    });
+    }));
 
     if (!confirmed) return false;
 
@@ -2758,6 +2786,7 @@ export default class AvakPlugin extends Plugin {
 
     let completedSavedPath = null;
     let finalTranscript = "";
+    /** @type {AvakCrashInfo | null} */
     let lastCrashInfo = null;
     let liveInsertedAny = false;
     let lastInsertedTargetName = pinnedNoteName;
@@ -3189,9 +3218,11 @@ export default class AvakPlugin extends Plugin {
   }
 
   async loadSettings() {
-    const saved = /** @type {Partial<AvakSettings>} */ ((await this.loadData()) || {});
-    /** @type {AvakSettings} */
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
+    const rawSaved = /** @type {unknown} */ (await this.loadData());
+    const saved = rawSaved && typeof rawSaved === "object"
+      ? /** @type {Partial<AvakSettings>} */ (rawSaved)
+      : {};
+    this.settings = { ...DEFAULT_SETTINGS, ...saved };
     if (!Array.isArray(this.settings.apiProfiles) || !this.settings.apiProfiles.length) {
       this.settings.apiProfiles = DEFAULT_API_PROFILES.map((p) => ({ ...p }));
     }

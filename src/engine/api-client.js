@@ -143,7 +143,10 @@ export class ApiTranscriptionClient {
       });
       /** @type {Record<string, unknown> | null} */
       let json = null;
-      try { json = /** @type {Record<string, unknown>} */ (res.json); } catch { /* ignored */ }
+      try {
+        const rawJson = /** @type {unknown} */ (res.json);
+        json = /** @type {Record<string, unknown>} */ (rawJson);
+      } catch { /* ignored */ }
       return { status: res.status, text: res.text || "", json };
     };
 
@@ -177,7 +180,10 @@ export class ApiTranscriptionClient {
     /** @typedef {{ text?: string; segments?: RawApiSegment[]; words?: RawApiWord[] }} RawApiResp */
     let data = /** @type {RawApiResp | null} */ (res.json);
     if (!data && res.text) {
-      try { data = /** @type {RawApiResp} */ (JSON.parse(res.text)); } catch {
+      try {
+        const rawParsed = /** @type {unknown} */ (JSON.parse(res.text));
+        data = /** @type {RawApiResp} */ (rawParsed);
+      } catch {
         return { text: String(res.text).trim(), segments: [], words: [] };
       }
     }

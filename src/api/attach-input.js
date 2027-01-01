@@ -12,6 +12,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
   const fa = (options.uiLanguage || plugin.settings.uiLanguage) === "fa";
   const mode = options.mode || "append"; // "append" | "replace" | "cursor"
   const isContentEditable = Boolean(inputEl.isContentEditable) && !("value" in inputEl);
+  const fieldEl = /** @type {HTMLInputElement | HTMLTextAreaElement} */ (inputEl);
 
   inputEl.dataset.avakApiInput = "1";
   plugin.markApiContainer?.(inputEl);
@@ -37,7 +38,8 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
   /** @type {string | null} */
   let lastWrittenVal = null;
 
-  const getValue = () => (isContentEditable ? (inputEl.textContent || "") : (inputEl.value || ""));
+  /** @returns {string} */
+  const getValue = () => (isContentEditable ? (inputEl.textContent || "") : (fieldEl.value || ""));
   /** @param {string} val */
   const setValue = (val) => {
     if (val === lastWrittenVal && getValue() === val) return;
@@ -45,7 +47,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
     if (isContentEditable) {
       inputEl.textContent = val;
     } else {
-      inputEl.value = val;
+      fieldEl.value = val;
     }
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
   };
@@ -81,7 +83,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
       const next = `${prefixText}${sepBefore}${clean}${sepAfter}${suffixText}`;
       setValue(next);
       const caret = (prefixText + sepBefore + clean).length;
-      try { inputEl.setSelectionRange(caret, caret); } catch { /* ignored */ }
+      try { fieldEl.setSelectionRange(caret, caret); } catch { /* ignored */ }
     } else {
       const sep = prefixText && !/\s$/.test(prefixText) && clean ? " " : "";
       setValue(`${prefixText}${sep}${clean}`);
@@ -96,9 +98,9 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
     setBtnState("preparing");
 
     const current = getValue();
-    if (mode === "cursor" && !isContentEditable && typeof inputEl.selectionStart === "number") {
-      prefixText = current.slice(0, inputEl.selectionStart);
-      suffixText = current.slice(inputEl.selectionEnd ?? inputEl.selectionStart);
+    if (mode === "cursor" && !isContentEditable && typeof fieldEl.selectionStart === "number") {
+      prefixText = current.slice(0, fieldEl.selectionStart);
+      suffixText = current.slice(fieldEl.selectionEnd ?? fieldEl.selectionStart);
     } else if (mode === "append") {
       prefixText = current;
       suffixText = "";

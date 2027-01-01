@@ -7,6 +7,21 @@ import {
   TINYASR_ASSETS,
 } from "../constants/languages.js";
 
+/** @param {AvakAssetDescriptor} descriptor
+ * @param {unknown} data
+ * @returns {boolean} */
+function isValidAssetBytes(descriptor, data) {
+  if (!(data instanceof ArrayBuffer) || data.byteLength === 0) return false;
+  const head = new Uint8Array(data, 0, Math.min(4, data.byteLength));
+  if (descriptor.id.endsWith(".tzf")) {
+    return head.length >= 3 && head[0] === 0x54 && head[1] === 0x5a && head[2] === 0x46; // "TZF"
+  }
+  if (descriptor.id === "tinyasr.wasm") {
+    return head.length >= 4 && head[0] === 0x00 && head[1] === 0x61 && head[2] === 0x73 && head[3] === 0x6d; // "\\0asm"
+  }
+  return true;
+}
+
 export class ModelManager {
   constructor() {
     /** @type {Map<string, Promise<ArrayBuffer>>} */
@@ -83,6 +98,7 @@ export class ModelManager {
     });
   }
 
+  /** @returns {Promise<void>} */
   async deleteAllAssets() {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
@@ -100,7 +116,11 @@ export class ModelManager {
    * @returns {Promise<ArrayBuffer>} */
   async ensureAsset(descriptor, onProgress, force = false, sourceSha = null) {
     const existing = await this.getRecord(descriptor.id);
-    if (!force && existing) return existing.data;
+    if (!force && existing && isValidAssetBytes(descriptor, existing.data)) return existing.data;
+    if (!force && existing) {
+      // Cached file is empty/corrupted/wrong format: drop it and download a fresh copy.
+      try { await this.deleteAsset(descriptor.id); } catch { /* ignored */ }
+    }
 
     const inflight = this.activeDownloads.get(descriptor.id);
     if (inflight) return inflight;
@@ -143,7 +163,8 @@ export class ModelManager {
       if (response.status < 200 || response.status >= 300) {
         throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
       }
-      const payload = /** @type {{ tree?: Array<{ type: string; path: string; sha: string }> }} */ (response.json);
+      const rawPayload = /** @type {unknown} */ (response.json);
+      const payload = /** @type {{ tree?: Array<{ type: string; path: string; sha: string }> }} */ (rawPayload);
       const tree = new Map((payload.tree || []).filter((item) => item.type === "blob").map((item) => [item.path, item.sha]));
       this.remoteTreeCache = tree;
       this.remoteTreeCachedAt = Date.now();
@@ -220,7 +241,20 @@ export class ModelManager {
       rawBytes = await this.downloadWithRequestUrl(descriptor, onProgress);
     }
 
-    const finalBuffer = descriptor.gzipped ? await this.gunzip(rawBytes) : rawBytes.buffer;
+    /** @type {ArrayBuffer} */
+    let finalBuffer;
+    if (descriptor.gzipped) {
+      try {
+        finalBuffer = await this.gunzip(rawBytes);
+      } catch (err) {
+        throw new Error(`Failed to unpack ${descriptor.label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else {
+      finalBuffer = rawBytes.buffer;
+    }
+    if (!isValidAssetBytes(descriptor, finalBuffer)) {
+      throw new Error(`Downloaded ${descriptor.label} is not a valid TinyASR file.`);
+    }
 
     await this.saveRecord({
       id: descriptor.id,
@@ -324,9 +358,16 @@ export class ModelManager {
     if (typeof DecompressionStream === "undefined") {
       throw new Error("DecompressionStream('gzip') is not supported in this WebView.");
     }
+    if (!compressed || compressed.byteLength === 0) {
+      throw new Error("Downloaded model file is empty.");
+    }
     const copy = new Uint8Array(compressed);
     const stream = new Blob([copy.buffer]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return await new Response(stream).arrayBuffer();
+    const decompressed = await new Response(stream).arrayBuffer();
+    if (decompressed.byteLength === 0) {
+      throw new Error("Downloaded model file decompressed to an empty buffer.");
+    }
+    return decompressed;
   }
 
   /** @param {string} id
@@ -336,7 +377,11 @@ export class ModelManager {
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
       const req = tx.objectStore(STORE_NAME).get(id);
-      req.onsuccess = () => { db.close(); resolve(/** @type {AvakAssetRecord | null} */ (req.result || null)); };
+      req.onsuccess = () => {
+        db.close();
+        const rawRes = /** @type {unknown} */ (req.result || null);
+        resolve(/** @type {AvakAssetRecord | null} */ (rawRes));
+      };
       req.onerror = () => { db.close(); reject(req.error || new Error("Failed to read asset from IndexedDB")); };
     });
   }
@@ -344,6 +389,9 @@ export class ModelManager {
   /** @param {AvakAssetRecord} record
    * @returns {Promise<void>} */
   async saveRecord(record) {
+    if (!record || !record.data || record.data.byteLength === 0) {
+      throw new Error(`Refusing to save an empty cached asset (${record?.id || "unknown"}).`);
+    }
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");

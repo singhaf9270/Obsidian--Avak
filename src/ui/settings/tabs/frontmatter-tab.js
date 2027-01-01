@@ -20,6 +20,7 @@ export function renderFrontmatterTab(panel, t, fa) {
       : (fa ? "استفاده از تقویم شمسی داخلی مرورگر" : "Using built-in Jalali calendar"),
   });
 
+  /** @type {HTMLPreElement | null} */
   let fmPreviewEl = null;
   const refreshFrontmatterPreview = () => {
     if (!fmPreviewEl) return;
@@ -69,7 +70,8 @@ export function renderFrontmatterTab(panel, t, fa) {
     const presetSeg = topBar.createDiv({ cls: "vt-fm-seg" });
     /** @type {Array<{ preset: { id: string; template: string }; btn: HTMLButtonElement }>} */
     const presetBtns = [];
-    let fmTextarea = null;
+    /** @type {HTMLTextAreaElement | null} */
+  let fmTextarea = null;
 
     const syncActivePreset = () => {
       const curVal = String(this.plugin.settings.frontmatterTemplate ?? DEFAULT_FRONTMATTER_TEMPLATE).trim();

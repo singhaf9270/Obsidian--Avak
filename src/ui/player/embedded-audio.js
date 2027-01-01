@@ -64,17 +64,18 @@ export class AvakEmbeddedAudioManager {
             if (!m.addedNodes || !m.addedNodes.length) continue;
             for (const node of m.addedNodes) {
               if (!node || node.nodeType !== 1) continue;
-              if (node.classList?.contains("vt-embed-player") || node.closest?.(".vt-embed-player")) continue;
+              const nodeEl = /** @type {HTMLElement} */ (node);
+              if (nodeEl.classList?.contains("vt-embed-player") || nodeEl.closest?.(".vt-embed-player")) continue;
               if (
-                node.tagName === "AUDIO" ||
-                node.tagName === "VIDEO" ||
-                node.classList?.contains("audio-embed") ||
-                node.classList?.contains("video-embed") ||
-                node.classList?.contains("media-embed") ||
-                node.classList?.contains("internal-embed") ||
-                node.querySelector?.("audio, video, .internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed")
+                nodeEl.tagName === "AUDIO" ||
+                nodeEl.tagName === "VIDEO" ||
+                nodeEl.classList?.contains("audio-embed") ||
+                nodeEl.classList?.contains("video-embed") ||
+                nodeEl.classList?.contains("media-embed") ||
+                nodeEl.classList?.contains("internal-embed") ||
+                nodeEl.querySelector?.("audio, video, .internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed")
               ) {
-                const embedHost = node.closest?.(".internal-embed") || node;
+                const embedHost = /** @type {HTMLElement} */ (nodeEl.closest?.(".internal-embed") || nodeEl);
                 this.scheduleScan(embedHost);
               }
             }
@@ -173,7 +174,8 @@ export class AvakEmbeddedAudioManager {
       document.querySelectorAll(".cm-embed-block.vt-embed-block").forEach((el) => {
         el.classList.remove("vt-embed-block");
       });
-      document.querySelectorAll(".internal-embed.vt-embed-enhanced").forEach((embedEl) => {
+      document.querySelectorAll(".internal-embed.vt-embed-enhanced").forEach((rawEmbed) => {
+        const embedEl = /** @type {HTMLElement} */ (rawEmbed);
         embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing", "vt-video-kb-host");
         embedEl.removeAttribute("tabindex");
         try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
@@ -224,8 +226,9 @@ export class AvakEmbeddedAudioManager {
       if (leafEl && this.app?.workspace?.iterateAllLeaves) {
         let foundPath = "";
         this.app.workspace.iterateAllLeaves((leaf) => {
-          if (!foundPath && leaf?.containerEl === leafEl && leaf?.view?.file?.path) {
-            foundPath = leaf.view.file.path;
+          const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+          if (!foundPath && /** @type {{ containerEl?: Element }} */ (leaf)?.containerEl === leafEl && v?.file?.path) {
+            foundPath = v.file.path;
           }
         });
         if (foundPath) return foundPath;
@@ -313,11 +316,12 @@ export class AvakEmbeddedAudioManager {
     const candidates = new Set();
 
     if (container.nodeType === 1) {
-      if (container.matches?.(".internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed, .internal-embed")) {
-        candidates.add(container);
+      const containerEl = /** @type {HTMLElement} */ (container);
+      if (containerEl.matches?.(".internal-embed.audio-embed, .internal-embed.video-embed, .internal-embed.media-embed, .internal-embed")) {
+        candidates.add(containerEl);
       }
-      if (container.tagName === "AUDIO" || container.tagName === "VIDEO") {
-        const host = container.closest?.(".internal-embed");
+      if (containerEl.tagName === "AUDIO" || containerEl.tagName === "VIDEO") {
+        const host = /** @type {HTMLElement | null} */ (containerEl.closest?.(".internal-embed") || null);
         if (host) candidates.add(host);
       }
     }
@@ -402,7 +406,9 @@ export class AvakEmbeddedAudioManager {
     let activeCues = (isVideo && tfile?.path && this.subtitleCuesCache.get(getCueCacheKey(selectedSubLang))) || [];
     let subLocalEnabled = this.plugin?.settings?.videoSubtitlesEnabled !== false;
 
+    /** @type {HTMLDivElement | null} */
     let osdEl = null;
+    /** @type {number | null} */
     let osdTimer = null;
     /** @param {string} label */
     const showOsd = (label) => {
@@ -468,8 +474,9 @@ export class AvakEmbeddedAudioManager {
       e.stopPropagation();
     };
     player.addEventListener("mousedown", (e) => {
-      const tag = e.target?.tagName;
-      if (!e.target?.closest?.(".vt-seek-hit") && tag !== "INPUT" && tag !== "SELECT") {
+      const tEl = e.target instanceof Element ? e.target : null;
+      const tag = tEl?.tagName;
+      if (!tEl?.closest?.(".vt-seek-hit") && tag !== "INPUT" && tag !== "SELECT") {
         e.preventDefault();
         focusPlayerHost();
       }
@@ -499,8 +506,8 @@ export class AvakEmbeddedAudioManager {
           embedEl.requestFullscreen();
         } else if (typeof embedEl.webkitRequestFullscreen === "function") {
           embedEl.webkitRequestFullscreen();
-        } else if (isVideo && typeof mediaEl.webkitEnterFullscreen === "function") {
-          mediaEl.webkitEnterFullscreen();
+        } else if (isVideo && typeof /** @type {HTMLVideoElement} */ (mediaEl).webkitEnterFullscreen === "function") {
+          /** @type {HTMLVideoElement} */ (mediaEl).webkitEnterFullscreen();
         }
       } catch { /* ignored */ }
     };
@@ -740,19 +747,24 @@ export class AvakEmbeddedAudioManager {
     volCtrl.applySavedToMedia(mediaEl);
     rightZone.appendChild(volCtrl.el);
 
+    /** @type {number | null} */
     let liveSeekTimer = null;
     let liveSubStarting = false;
     let subSessionEnabled = false;
     let liveSubGeneration = 0;
     /** @type {AvakSubtitleCue[]} */
     let bufferedCues = [];
+    /** @type {AvakBufferState | null} */
     let subBufferState = null;
+    /** @type {number | string | null} */
     let activeCueId = null;
     /** @type {HTMLSpanElement[]} */
     let activeCueWordEls = [];
     let activeWordIdx = -1;
+    /** @type {number | null} */
     let subRafId = null;
     let subLastRafAt = 0;
+    /** @type {number | null} */
     let volSaveTimer = null;
     let clearLiveSeekTimer = () => {};
     let clearLiveSubtitle = () => {};
@@ -1277,6 +1289,7 @@ export class AvakEmbeddedAudioManager {
 
     };
     const onVolumeChange = () => volCtrl.sync();
+    /** @type {number | null} */
     let fsIdleTimer = null;
     const clearFsIdle = () => {
       if (fsIdleTimer !== null) {
@@ -1368,7 +1381,7 @@ export class AvakEmbeddedAudioManager {
     const handleVideoKeyDown = (e) => {
       if (!isVideo || !embedEl.isConnected) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const target = e.target;
+      const target = e.target instanceof HTMLElement ? e.target : null;
       if (target && target !== embedEl && target !== mediaEl) {
         const tag = target.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) return;
@@ -1540,7 +1553,8 @@ export class AvakEmbeddedAudioManager {
     };
 
     const bgRgba = hexToRgba(bgHex, opacity);
-    document.querySelectorAll(".vt-video-sub-overlay").forEach((el) => {
+    document.querySelectorAll(".vt-video-sub-overlay").forEach((rawEl) => {
+      const el = /** @type {HTMLElement} */ (rawEl);
       el.style.setProperty("--vt-sub-size", `${fontSize}px`);
       el.style.setProperty("--vt-sub-color", color);
       el.style.setProperty("--vt-sub-bg", bgRgba);

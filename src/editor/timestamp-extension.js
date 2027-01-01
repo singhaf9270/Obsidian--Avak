@@ -17,8 +17,9 @@ export function createAvakTimestampEditorExtension(plugin) {
       try {
         const leaves = plugin?.app?.workspace?.getLeavesOfType?.("markdown") || [];
         for (const leaf of leaves) {
-          if (leaf?.view?.editor?.cm === cmViewInst) {
-            return leaf?.view?.file?.path || "";
+          const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+          if (v?.editor?.cm === cmViewInst) {
+            return v.file?.path || "";
           }
         }
       } catch { /* ignored */ }
@@ -51,6 +52,7 @@ export function createAvakTimestampEditorExtension(plugin) {
           ? `پخش از ${this.clock} (آواک)`
           : `Play from ${this.clock} (Avak)`;
 
+        /** @type {{ x: number; y: number } | null} */
         let touchStartPos = null;
         let lastTouchTapAt = 0;
 
@@ -150,11 +152,13 @@ export function createAvakTimestampEditorExtension(plugin) {
 
     return ViewPlugin.fromClass(
       class {
+        /** @param {CmEditorView} view */
         constructor(view) {
           this.hasAnyPills = false;
           this.lastFilterVer = plugin?._folderFilterVersion || 0;
           this.decorations = this.buildDecorations(view);
         }
+        /** @param {import("@codemirror/view").ViewUpdate} update */
         update(update) {
           const curVer = plugin?._folderFilterVersion || 0;
           if (update.docChanged || update.viewportChanged || curVer !== this.lastFilterVer) {
@@ -164,6 +168,7 @@ export function createAvakTimestampEditorExtension(plugin) {
             this.decorations = this.buildDecorations(update.view);
           }
         }
+        /** @param {CmEditorView} view */
         buildDecorations(view) {
           const builder = new RangeSetBuilder();
           const viewPath = resolveViewFilePath(view);
@@ -186,6 +191,7 @@ export function createAvakTimestampEditorExtension(plugin) {
             const slice = doc.sliceString(from, to);
             if (!slice.includes("[") || !slice.includes(":")) continue;
             tsRe.lastIndex = 0;
+            /** @type {RegExpExecArray | null} */
             let m;
             while ((m = tsRe.exec(slice)) !== null) {
               const leadLen = m[1] ? m[1].length : 0;

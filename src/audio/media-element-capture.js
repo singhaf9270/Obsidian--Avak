@@ -206,7 +206,8 @@ export class MediaElementCapture {
     });
     this.workletNode.port.onmessage = (event) => {
       if (!this.active || this.paused) return;
-      const data = /** @type {{ type?: string; pcm?: Float32Array; rms?: number } | null} */ (event.data);
+      const rawData = /** @type {unknown} */ (event.data);
+      const data = /** @type {{ type?: string; pcm?: Float32Array; rms?: number } | null} */ (rawData);
       if (data?.type === "pcm" && data.pcm instanceof Float32Array) {
         const rms = Number(data.rms) || 0;
         this.checkSilence(rms);

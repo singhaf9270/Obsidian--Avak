@@ -103,7 +103,7 @@ export class AvakDictationModal extends Modal {
         if (!this.modalEl) return;
         const availH = Math.max(200, bounds.safeBottom - bounds.visTop - 24);
         this.modalEl.setCssStyles({ maxHeight: `${availH}px` });
-        const container = this.modalEl.closest?.(".modal-container");
+        const container = /** @type {HTMLElement | null} */ (this.modalEl.closest?.(".modal-container") || null);
         if (container) {
           if (bounds.kbOpen) {
             container.setCssStyles({ alignItems: "flex-start" });
@@ -202,7 +202,7 @@ export class AvakDictationModal extends Modal {
       this.mobileKbWatcher.dispose();
       this.mobileKbWatcher = null;
     }
-    const container = this.modalEl?.closest?.(".modal-container");
+    const container = /** @type {HTMLElement | null} */ (this.modalEl?.closest?.(".modal-container") || null);
     if (container) {
       container.setCssStyles({ alignItems: "" });
       container.setCssStyles({ paddingTop: "" });

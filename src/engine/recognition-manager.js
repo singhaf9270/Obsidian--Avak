@@ -123,6 +123,22 @@ import { resolveActiveMarkdownEditor } from "../utils/scroll.js";
 import { applyRevisionWindow, removeLastWordFromString, stripFeedTrailingPeriods } from "../utils/text.js";
 import { formatSecondsClock } from "../utils/time.js";
 
+/** @param {string[]} langs
+ * @param {string} language
+ * @returns {boolean} */
+function modelSupportsLanguage(langs, language) {
+  let code = String(language || "").trim();
+  if (code === "en-fa") code = "fa";
+  const parts = code.split(/[\s,;|+]+/).filter(Boolean);
+  if (parts.length > 1) code = parts[0];
+  if (!code) return false;
+  const norm = (s) => String(s || "").trim().replace(/_/g, "-").toLowerCase();
+  const want = norm(code);
+  if (langs.some((c) => norm(c) === want)) return true;
+  const base = want.split("-")[0];
+  return langs.some((c) => norm(c).split("-")[0] === base);
+}
+
 export class RecognitionManager {
   /** @param {AvakTinyAsrEngineLike} engine
    * @param {AvakModelManagerLike} modelManager
@@ -900,7 +916,8 @@ export class RecognitionManager {
         processorOptions: { sampleRatio, chunkSize: 1024 },
       });
       workletNode.port.onmessage = (ev) => {
-        const d = /** @type {{ type?: string; pcm?: Float32Array } | null} */ (ev.data);
+        const rawD = /** @type {unknown} */ (ev.data);
+        const d = /** @type {{ type?: string; pcm?: Float32Array } | null} */ (rawD);
         if (d?.type === "pcm" && d.pcm instanceof Float32Array) {
           enqueueCapturedPcm(d.pcm);
         }
@@ -1230,7 +1247,9 @@ export class RecognitionManager {
       throw new Error(fa ? "فایل ویدیو خالی یا غیرقابل خواندن است." : "Video file is empty or unreadable.");
     }
 
+    /** @type {AudioBuffer | null} */
     let decoded = null;
+    /** @type {AudioContext | null} */
     let ctx = null;
     try {
       try {
@@ -1283,7 +1302,8 @@ export class RecognitionManager {
           const ratio = srcRate / TARGET_SAMPLE_RATE;
           const outLen = Math.max(1, Math.floor(sliceLength / ratio));
           monoData = new Float32Array(outLen);
-          const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
+          const srcDecoded = decoded;
+          const channels = Array.from({ length: channelCount }, (_, i) => srcDecoded.getChannelData(i));
           const invCh = 1 / channelCount;
           const yieldStep = mobile ? 240000 : outLen + 1;
           if (!needsResample) {
@@ -1734,16 +1754,18 @@ export class RecognitionManager {
   /** @param {AvakEditorTarget | ObsidianEditor | HTMLElement | null | undefined} targetOrEditor */
   applyLiveTarget(targetOrEditor) {
     if (!targetOrEditor) return;
-    if (targetOrEditor.type === "dom" && targetOrEditor.domEl && targetOrEditor.domEl.isConnected) {
-      this.targetDomEl = targetOrEditor.domEl;
-      this.targetEditor = null;
-    } else if (targetOrEditor.type === "editor" && targetOrEditor.editor) {
-      this.targetEditor = targetOrEditor.editor;
-      this.targetDomEl = null;
-    } else if (typeof targetOrEditor.replaceRange === "function") {
+    if ("type" in targetOrEditor) {
+      if (targetOrEditor.type === "dom" && targetOrEditor.domEl && targetOrEditor.domEl.isConnected) {
+        this.targetDomEl = targetOrEditor.domEl;
+        this.targetEditor = null;
+      } else if (targetOrEditor.type === "editor" && targetOrEditor.editor) {
+        this.targetEditor = targetOrEditor.editor;
+        this.targetDomEl = null;
+      }
+    } else if ("replaceRange" in targetOrEditor && typeof targetOrEditor.replaceRange === "function") {
       this.targetEditor = targetOrEditor;
       this.targetDomEl = null;
-    } else if (targetOrEditor.nodeType === 1 && targetOrEditor.isConnected) {
+    } else if ("nodeType" in targetOrEditor && targetOrEditor.nodeType === 1 && targetOrEditor.isConnected) {
       this.targetDomEl = targetOrEditor;
       this.targetEditor = null;
     }
@@ -2025,6 +2047,7 @@ export class RecognitionManager {
    * @param {AvakRecognitionCallbacks | AvakTranscribeCallbacks | AvakMediaSubCallbacks | null | undefined} callbacks */
   async ensureEngineReady(language, callbacks) {
     const ui = getUiText(this.uiLanguage || "fa");
+    const fa = (this.uiLanguage || "fa") === "fa";
     const modelDescriptor = this.modelManager.getModelDescriptor(language);
     if (this.engine.state !== "ready" || this.engine.loadedModelKey !== modelDescriptor.id) {
       callbacks?.onStatus?.(ui.checking);
@@ -2035,11 +2058,55 @@ export class RecognitionManager {
         callbacks?.onStatus?.(`${ui.downloading} ${assetLabel} (${progress.percent}%)`);
         callbacks?.onDownloadProgress?.(progress);
       };
-      const core = await this.modelManager.ensureCoreAssets(progressHandler);
-      const model = await this.modelManager.ensureLanguageModel(language, progressHandler);
-      callbacks?.onDownloadProgress?.(null);
-      callbacks?.onStatus?.(ui.loading);
-      await this.engine.load(core.wasm, model, core.vad, modelDescriptor.id);
+      /** @param {boolean} forceModel
+       * @param {boolean} [dropWasm] */
+      const loadAssets = async (forceModel, dropWasm = false) => {
+        const core = await this.modelManager.ensureCoreAssets(progressHandler);
+        if (forceModel) {
+          try { await this.modelManager.deleteAsset(modelDescriptor.id); } catch { /* ignored */ }
+        }
+        if (dropWasm) {
+          try {
+            await this.modelManager.deleteAsset(TINYASR_ASSETS.wasm.id);
+            const freshCore = await this.modelManager.ensureCoreAssets(progressHandler);
+            const freshModel = await this.modelManager.ensureLanguageModel(language, progressHandler);
+            callbacks?.onDownloadProgress?.(null);
+            callbacks?.onStatus?.(ui.loading);
+            await this.engine.load(freshCore.wasm, freshModel, freshCore.vad, modelDescriptor.id);
+            return;
+          } catch { /* fall through to the normal load below */ }
+        }
+        const model = await this.modelManager.ensureLanguageModel(language, progressHandler);
+        callbacks?.onDownloadProgress?.(null);
+        callbacks?.onStatus?.(ui.loading);
+        await this.engine.load(core.wasm, model, core.vad, modelDescriptor.id);
+      };
+
+      try {
+        await loadAssets(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        // Self-heal a corrupted cached model or WebAssembly engine once by replacing it.
+        if (/corrupt|tinyasr_load failed|not a tinyasr|unexpected|webassembly/i.test(msg)) {
+          try { await this.engine.dispose(); } catch { /* ignored */ }
+          await loadAssets(true, /webassembly/i.test(msg));
+        } else {
+          throw err;
+        }
+      }
+
+      const loadedLangs = Array.isArray(this.engine.loadedLangs) ? this.engine.loadedLangs : [];
+      if (loadedLangs.length && !modelSupportsLanguage(loadedLangs, language)) {
+        // The cached model does not contain the selected language: replace it once.
+        await this.engine.dispose();
+        await loadAssets(true);
+        const freshLangs = Array.isArray(this.engine.loadedLangs) ? this.engine.loadedLangs : [];
+        if (freshLangs.length && !modelSupportsLanguage(freshLangs, language)) {
+          throw new Error(fa
+            ? `مدل زبان دانلودشده زبان انتخاب‌شده را ندارد. زبان‌های این مدل: ${freshLangs.join("، ")}`
+            : `The downloaded language model does not include the selected language. Model languages: ${freshLangs.join(", ")}`);
+        }
+      }
     }
   }
 
@@ -2268,13 +2335,15 @@ export class RecognitionManager {
     this.targetEditor = null;
     this.targetDomEl = null;
     if (targetOrEditor) {
-      if (targetOrEditor.type === "dom" && targetOrEditor.domEl) {
-        this.targetDomEl = targetOrEditor.domEl;
-      } else if (targetOrEditor.type === "editor" && targetOrEditor.editor) {
-        this.targetEditor = targetOrEditor.editor;
-      } else if (typeof targetOrEditor.replaceRange === "function") {
+      if ("type" in targetOrEditor) {
+        if (targetOrEditor.type === "dom" && targetOrEditor.domEl) {
+          this.targetDomEl = targetOrEditor.domEl;
+        } else if (targetOrEditor.type === "editor" && targetOrEditor.editor) {
+          this.targetEditor = targetOrEditor.editor;
+        }
+      } else if ("replaceRange" in targetOrEditor && typeof targetOrEditor.replaceRange === "function") {
         this.targetEditor = targetOrEditor;
-      } else if (targetOrEditor.nodeType === 1) {
+      } else if ("nodeType" in targetOrEditor && targetOrEditor.nodeType === 1) {
         this.targetDomEl = targetOrEditor;
       }
     }
@@ -2554,6 +2623,12 @@ export class RecognitionManager {
         try { await this.engine.stopStream(2000); } catch { /* ignored */ }
       }
       if (this.unsubscribeEngine) { this.unsubscribeEngine(); this.unsubscribeEngine = null; }
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      if (!useApiEngine && rawMsg.includes("tinyasr_session_new failed")) {
+        throw new Error(fa
+          ? `راه‌اندازی موتور تشخیص گفتار ناموفق بود (مدل زبان ممکن است ناقص باشد یا حافظه دستگاه کافی نباشد). جزئیات: ${rawMsg}`
+          : `The speech engine could not start (the language model may be incomplete or the device is low on memory). Details: ${rawMsg}`);
+      }
       throw error;
     }
 
@@ -2772,9 +2847,10 @@ export class RecognitionManager {
     let partialText = "";
     let stage = "loading";
     let fileDurationSec = 0;
-    let effectiveRangeStartSec = (range && Number.isFinite(range.start)) ? Math.max(0, Math.floor(range.start)) : 0;
-    let effectiveRangeEndSec = (range && Number.isFinite(range.end) && range.end !== Infinity) ? Math.max(0, Math.floor(range.end)) : 0;
-    let exactRangeStartSec = (range && Number.isFinite(range.start)) ? Math.max(0, range.start) : 0;
+    const activeRange = range && "start" in range ? /** @type {AvakFileRange} */ (range) : null;
+    let effectiveRangeStartSec = (activeRange && Number.isFinite(activeRange.start)) ? Math.max(0, Math.floor(activeRange.start)) : 0;
+    let effectiveRangeEndSec = (activeRange && Number.isFinite(activeRange.end) && activeRange.end !== Infinity) ? Math.max(0, Math.floor(activeRange.end)) : 0;
+    let exactRangeStartSec = (activeRange && Number.isFinite(activeRange.start)) ? Math.max(0, activeRange.start) : 0;
     let exactRangeEndSec = 0;
     let lastPositionSec = effectiveRangeStartSec;
     let lastPercent = 0;
@@ -2932,10 +3008,10 @@ export class RecognitionManager {
       exactRangeStartSec = 0;
       exactRangeEndSec = decoded.duration || (decoded.length / srcRate) || fileDurationSec;
 
-      if (range && Number.isFinite(range.start)) {
-        const rangeStartSec = Math.max(0, range.start);
-        const rangeEndSec = (Number.isFinite(range.end) && range.end !== Infinity)
-          ? Math.min(decoded.duration, range.end)
+      if (activeRange && Number.isFinite(activeRange.start)) {
+        const rangeStartSec = Math.max(0, activeRange.start);
+        const rangeEndSec = (Number.isFinite(activeRange.end) && activeRange.end !== Infinity)
+          ? Math.min(decoded.duration, activeRange.end)
           : decoded.duration;
         if (rangeStartSec >= decoded.duration) {
           throw new Error(
@@ -2988,7 +3064,8 @@ export class RecognitionManager {
           const ratio = srcRate / TARGET_SAMPLE_RATE;
           const outLen = Math.max(1, Math.floor(sliceLength / ratio));
           monoData = new Float32Array(outLen);
-          const channels = Array.from({ length: channelCount }, (_, i) => decoded.getChannelData(i));
+          const srcDecoded = decoded;
+          const channels = Array.from({ length: channelCount }, (_, i) => srcDecoded.getChannelData(i));
           const invCh = 1 / channelCount;
           const YIELD_STEP = isMobileEnv ? 240000 : outLen + 1;
           if (!needsResample) {
@@ -3277,6 +3354,7 @@ export class RecognitionManager {
           if (includeTimestamps && Array.isArray(timedWords) && timedWords.length > 0) {
             /** @type {string[]} */
             let groupWords = [];
+            /** @type {number | null} */
             let groupStartSec = null;
             const flushGroup = () => {
               if (!groupWords.length) return;

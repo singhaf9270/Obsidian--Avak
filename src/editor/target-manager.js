@@ -221,10 +221,14 @@ export async function insertIntoPinnedTarget(app, target, rawText, options = {})
   if (target.filePath && app) {
     const targetName = target.fileName || target.filePath;
     const leaves = app.workspace?.getLeavesOfType?.("markdown") || [];
-    const matchingLeaf = leaves.find((leaf) => leaf?.view?.file?.path === target.filePath && leaf?.view?.editor);
+    const matchingLeaf = leaves.find((leaf) => {
+      const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+      return v?.file?.path === target.filePath && Boolean(v?.editor);
+    });
 
     if (matchingLeaf) {
-      const editor = matchingLeaf.view.editor;
+      const matchingView = /** @type {ObsidianMarkdownView} */ (matchingLeaf.view);
+      const editor = matchingView.editor;
 
       if (appendToEnd) {
         const clampedCursor = appendToEditorEnd(editor, text, { newBlock: Boolean(options?.newBlock) });
@@ -433,12 +437,13 @@ export function createTargetFromNoteFile(app, tfile) {
   }
 
   const leaves = app?.workspace?.getLeavesOfType?.("markdown") || [];
-  const matchingLeaf = leaves.find(
-    (leaf) => leaf?.view?.file?.path === tfile.path && leaf?.view?.editor
-  );
+  const matchingLeaf = leaves.find((leaf) => {
+    const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+    return v?.file?.path === tfile.path && Boolean(v?.editor);
+  });
 
   if (matchingLeaf) {
-    const editor = matchingLeaf.view.editor;
+    const editor = /** @type {ObsidianMarkdownView} */ (matchingLeaf.view).editor;
     const from = clampEditorPos(editor, editor.getCursor("from"));
     const to = clampEditorPos(editor, editor.getCursor("to"));
     return {

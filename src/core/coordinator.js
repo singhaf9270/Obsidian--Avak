@@ -26,7 +26,10 @@ export class CrossVaultCoordinator {
     try {
       if (typeof BroadcastChannel !== "undefined") {
         this.channel = new BroadcastChannel("avak-vault-sync");
-        this.channel.onmessage = (ev) => this.handleMessage(/** @type {AvakCoordinatorMessage} */ (ev?.data));
+        this.channel.onmessage = (ev) => {
+          const rawData = /** @type {unknown} */ (ev?.data);
+          this.handleMessage(/** @type {AvakCoordinatorMessage} */ (rawData));
+        };
         this.channel.postMessage({
           type: "lock-query",
           fromInstanceId: this.instanceId,

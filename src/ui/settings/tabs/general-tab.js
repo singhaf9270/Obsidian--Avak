@@ -172,6 +172,7 @@ export function renderGeneralTab(panel, t, fa) {
         : "One rule per line: phrase => output. Special tokens: {{NEWLINE}}, {{PARAGRAPH}}, {{TAB}}, {{DELETE_WORD}}.");
     vcSetting.settingEl.addClass("vt-fm-setting");
 
+    /** @type {HTMLTextAreaElement | null} */
     let vcTextarea = null;
     vcSetting.addTextArea((ta) => {
       vcTextarea = ta.inputEl;

@@ -742,7 +742,7 @@ export class AudioFileTranscriptionModal extends Modal {
         if (this.contentEl) {
           this.contentEl.setCssStyles({ maxHeight: `${Math.max(200, availH - 12)}px` });
         }
-        const container = this.modalEl.closest?.(".modal-container");
+        const container = /** @type {HTMLElement | null} */ (this.modalEl.closest?.(".modal-container") || null);
         if (container) {
           if (bounds.kbOpen) {
             container.setCssStyles({ alignItems: "flex-start" });
@@ -762,7 +762,7 @@ export class AudioFileTranscriptionModal extends Modal {
     if (this.target?.filePath) {
       const leaves = this.app?.workspace?.getLeavesOfType?.("markdown") || [];
       const isOpen = leaves.some(
-        (leaf) => leaf?.view?.file?.path === this.target.filePath
+        (leaf) => /** @type {ObsidianMarkdownView} */ (leaf?.view)?.file?.path === this.target?.filePath
       );
       const stateTag = isOpen ? "" : (fa ? " (بسته)" : " (closed)");
       const displayName = this.target.fileName || this.target.filePath;
@@ -1858,7 +1858,7 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   /** @param {File} file
-   * @param {{ restored?: boolean; restoredRange?: AvakFileRange | null; keepQueue?: boolean }} [opts] */
+   * @param {{ restored?: boolean; savedRange?: AvakFileRange | null; restoredRange?: AvakFileRange | null; keepQueue?: boolean }} [opts] */
   setSelectedFile(file, opts = {}) {
     if (!file) {
       this.clearFileQueue();
@@ -1927,7 +1927,7 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   /** @param {AvakBatchQueueItem | null | undefined} item
-   * @returns {{ durationSec: number; exact: boolean }} */
+   * @returns {{ durationSec: number; isApproxDur: boolean }} */
   getItemDurationInfo(item) {
     if (!item) return { durationSec: 0, isApproxDur: false };
     if (item.durationSec > 0) return { durationSec: item.durationSec, isApproxDur: false };
@@ -1942,7 +1942,7 @@ export class AudioFileTranscriptionModal extends Modal {
 
   /** @param {AvakBatchQueueItem | null | undefined} item
    * @param {boolean} [useRangeIfSingle]
-   * @returns {{ estSec: number; exact: boolean }} */
+   * @returns {{ durSec: number; estSec: number; isApproxDur: boolean; fromBenchmark: boolean; rtf: number }} */
   getItemEstimateInfo(item, useRangeIfSingle = false) {
     const cfg = this.getEstimatedRtfConfig();
     let { durationSec, isApproxDur } = this.getItemDurationInfo(item);
@@ -2003,6 +2003,7 @@ export class AudioFileTranscriptionModal extends Modal {
     return new Promise((resolve) => {
       if (!file || this._modalClosed) return resolve(0);
       let url = "";
+      /** @type {HTMLMediaElement | null} */
       let el = null;
       let done = false;
       /** @param {number} sec */
@@ -2027,7 +2028,8 @@ export class AudioFileTranscriptionModal extends Modal {
         const isVideo = file.type?.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv|3gp|3gpp)$/i.test(file.name || "");
         el = document.createElement(isVideo ? "video" : "audio");
         el.preload = "metadata";
-        el.addEventListener("loadedmetadata", () => finish(Number.isFinite(el.duration) ? el.duration : 0));
+        const mediaEl = el;
+        mediaEl.addEventListener("loadedmetadata", () => finish(Number.isFinite(mediaEl.duration) ? mediaEl.duration : 0));
         el.addEventListener("error", () => finish(0));
         el.src = url;
       } catch {
@@ -2242,7 +2244,7 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   /** @param {Iterable<File>} files
-   * @param {{ append?: boolean; autoTab?: boolean; skipSingleCheck?: boolean }} [opts] */
+   * @param {{ append?: boolean; replace?: boolean; restored?: boolean; savedRange?: AvakFileRange | null; autoTab?: boolean; skipSingleCheck?: boolean }} [opts] */
   addFilesToQueue(files, opts = {}) {
     const incoming = Array.from(files || []).filter(Boolean);
     if (opts.replace) {
@@ -2514,6 +2516,7 @@ export class AudioFileTranscriptionModal extends Modal {
     }
 
     const listEl = this.batchPanelEl.createDiv({ cls: "vt-media-list is-compact vt-batch-list" });
+    /** @type {Record<string, string>} */
     const statusLabels = {
       pending: fa ? "در انتظار" : "Pending",
       active: fa ? "در حال تبدیل…" : "Transcribing…",
@@ -3165,7 +3168,7 @@ export class AudioFileTranscriptionModal extends Modal {
       this.mobileKbWatcher.dispose();
       this.mobileKbWatcher = null;
     }
-    const container = this.modalEl?.closest?.(".modal-container");
+    const container = /** @type {HTMLElement | null} */ (this.modalEl?.closest?.(".modal-container") || null);
     if (container) {
       container.setCssStyles({ alignItems: "" });
       container.setCssStyles({ paddingTop: "" });

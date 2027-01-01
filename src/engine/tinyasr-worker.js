@@ -42,6 +42,39 @@ function free(pair) {
   if (pair && pair[0]) x.tinyasr_dealloc(pair[0], pair[1]);
 }
 
+function modelLangs() {
+  const out = [];
+  try {
+    if (typeof x.tinyasr_lang_count === "function" && typeof x.tinyasr_lang === "function") {
+      const n = x.tinyasr_lang_count(M);
+      for (let i = 0; i < n; i++) {
+        const c = str(x.tinyasr_lang(M, i));
+        if (c) out.push(c);
+      }
+    }
+  } catch { /* ignored */ }
+  return out;
+}
+
+function sameLang(a, b) {
+  const norm = (s) => String(s || "").trim().replace(/_/g, "-").toLowerCase();
+  return norm(a) === norm(b);
+}
+
+function resolveSessionLang(requested, langs) {
+  let want = String(requested || "").trim();
+  const parts = want.split(/[\\s,;|+]+/).filter(Boolean);
+  if (parts.length > 1) want = parts[0];
+  if (!want) return { lang: langs[0] || "", requested: String(requested || "") };
+  if (!langs.length) return { lang: want, requested: String(requested || "") };
+  const exact = langs.find((c) => sameLang(c, want));
+  if (exact) return { lang: exact, requested: String(requested || "") };
+  const base = want.split(/[-_]/)[0].toLowerCase();
+  const byBase = langs.find((c) => String(c).split(/[-_]/)[0].toLowerCase() === base);
+  if (byBase) return { lang: byBase, requested: String(requested || "") };
+  return { lang: langs[0], requested: String(requested || "") };
+}
+
 function ensurePcmBuffer(byteLen) {
   if (pcmPtr && pcmCap >= byteLen) return pcmPtr;
   if (pcmPtr) {
@@ -309,18 +342,43 @@ self.onmessage = (msg) => {
       m.model = null;
       m.vad = null;
 
-      postMessage({ type: "loaded" });
+      postMessage({ type: "loaded", langs: modelLangs() });
     } else if (m.type === "start") {
       if (!M) throw new Error("TinyASR model is not loaded.");
       clearDirectQueue();
       if (S) { x.tinyasr_session_free(S); S = 0; }
-      const l = putStr(m.lang);
+      const langs = modelLangs();
+      const resolved = resolveSessionLang(m.lang, langs);
+      const wasmVersion = typeof x.tinyasr_version === "function" ? x.tinyasr_version() : 0;
+      const err = x.tinyasr_alloc(256);
       sessionPushedSamples = 0;
       sessionClock0 = x.tinyasr_clock();
-      S = x.tinyasr_session_new(M, l[0], 0, sessionClock0, BEAM, 0);
-      free(l);
-      if (!S) throw new Error("tinyasr_session_new failed");
-      postMessage({ type: "started" });
+      const openSession = (code) => {
+        const l = putStr(code);
+        try {
+          // TinyASR v10+: tinyasr_session_new(m, lang, clock, beam, low_cpu, err, err_len)
+          // Older builds: tinyasr_session_new(m, langs, start_lang, clock, beam, low_cpu)
+          if (wasmVersion >= 10) return x.tinyasr_session_new(M, l[0], sessionClock0, BEAM, 0, err, 256);
+          return x.tinyasr_session_new(M, l[0], 0, sessionClock0, BEAM, 0);
+        } finally {
+          free(l);
+        }
+      };
+      let usedLang = resolved.lang;
+      S = openSession(usedLang);
+      if (!S && langs.length && usedLang !== langs[0]) {
+        usedLang = langs[0];
+        S = openSession(usedLang);
+      }
+      const errMsg = S ? "" : str(err);
+      if (err) x.tinyasr_dealloc(err, 256);
+      if (!S) {
+        throw new Error("tinyasr_session_new failed (lang=" + resolved.lang
+          + (resolved.requested !== resolved.lang ? ", requested=" + resolved.requested : "")
+          + ", model=[" + langs.join(",") + "], wasm=" + wasmVersion
+          + (errMsg ? ": " + errMsg : "") + ")");
+      }
+      postMessage({ type: "started", lang: usedLang });
     } else if (m.type === "push") {
       if (!S) {
         if (m.ack) postMessage({ type: "push_result", events: [], ack: true });

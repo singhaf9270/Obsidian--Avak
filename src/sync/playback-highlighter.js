@@ -141,10 +141,11 @@ function buildReadingViewTokensAndMarkers(rootEls, includeMarkers = false) {
       let node;
       while ((node = walker.nextNode())) {
         if (includeMarkers && node.nodeType === 1) {
-          if (node.classList?.contains("vt-ts-pill") || node.classList?.contains("vt-ts-link")) {
-            const secAttr = node.dataset?.avakSec;
+          const elNode = /** @type {HTMLElement} */ (node);
+          if (elNode.classList?.contains("vt-ts-pill") || elNode.classList?.contains("vt-ts-link")) {
+            const secAttr = elNode.dataset?.avakSec;
             let sec = secAttr !== undefined ? parseFloat(secAttr) : NaN;
-            if (!Number.isFinite(sec)) sec = parseTimeTokenToSeconds(node.textContent || "");
+            if (!Number.isFinite(sec)) sec = parseTimeTokenToSeconds(elNode.textContent || "");
             if (Number.isFinite(sec)) {
               markers.push({ tokStart: tokens.length, sec: Math.max(0, sec) });
             }

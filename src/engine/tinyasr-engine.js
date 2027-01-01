@@ -29,6 +29,8 @@ export class TinyAsrEngine {
     this.pendingTimer = null;
     /** @type {string | null} */
     this.loadedModelKey = null;
+    /** @type {string[]} */
+    this.loadedLangs = [];
     this.isLivePushing = false;
     /** @type {Float32Array[]} */
     this.liveQueue = [];
@@ -55,8 +57,10 @@ export class TinyAsrEngine {
     this.worker = new Worker(this.workerUrl);
 
     this.worker.onmessage = (ev) => {
-      const data = /** @type {{ type?: string; events?: AvakEngineEvent[]; event?: AvakEngineEvent; ack?: boolean; message?: string }} */ (ev.data);
+      const rawData = /** @type {unknown} */ (ev.data);
+      const data = /** @type {{ type?: string; events?: AvakEngineEvent[]; event?: AvakEngineEvent; ack?: boolean; message?: string; langs?: string[] }} */ (rawData);
       if (data.type === "loaded") {
+        this.loadedLangs = Array.isArray(data.langs) ? data.langs : [];
         this._state = "ready";
         this.resolvePending();
       } else if (data.type === "started") {
@@ -133,7 +137,10 @@ export class TinyAsrEngine {
   async startStream(language) {
     if (this._state !== "ready") throw new Error("TinyASR engine is not loaded.");
     this.clearLiveQueue();
-    const langParam = language === "en-fa" ? "fa,en" : language;
+    // tinyasr v10 accepts exactly ONE language code per session: a list such as
+    // "fa,en" makes tinyasr_session_new fail. The bilingual "en-fa" option uses
+    // the Persian model, which handles English words inside Persian speech.
+    const langParam = language === "en-fa" ? "fa" : language;
     await this.sendAndWait({ type: "start", lang: langParam });
   }
 
@@ -249,6 +256,7 @@ export class TinyAsrEngine {
     }
     this.listeners.clear();
     this.loadedModelKey = null;
+    this.loadedLangs = [];
     this._state = "unloaded";
   }
 

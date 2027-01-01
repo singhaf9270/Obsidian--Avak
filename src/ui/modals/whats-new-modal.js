@@ -62,6 +62,7 @@ export function parseChangelogSections(bodyMd) {
   const lines = String(bodyMd || "").split(/\r?\n/);
   /** @type {AvakChangelogSection[]} */
   const sections = [];
+  /** @type {AvakChangelogSection | null} */
   let current = null;
   let hasStructured = false;
 

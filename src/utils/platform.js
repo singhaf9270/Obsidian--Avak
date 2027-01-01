@@ -116,6 +116,7 @@ export function attachMobileKeyboardWatcher(app, onSync) {
     window.visualViewport.addEventListener("scroll", onResize);
   }
 
+  /** @type {MutationObserver | null} */
   let observer = null;
   if (typeof MutationObserver !== "undefined" && document.body) {
     observer = new MutationObserver(() => {
