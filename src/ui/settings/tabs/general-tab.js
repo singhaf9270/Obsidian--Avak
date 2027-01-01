@@ -4,52 +4,6 @@ import { LANGUAGE_LABELS, LANGUAGE_OPTIONS } from "../../../constants/languages.
 import { avakNotice } from "../../../utils/notice.js";
 
 export function renderGeneralTab(panel, t, fa) {
-  const updateSetting = new Setting(panel)
-    .setName(fa ? "به‌روزرسانی آواک" : "Avak updates")
-    .setDesc(fa
-      ? "در صورت انتشار نسخه جدید، اعلان دریافت می‌کنید. بررسی دستی و دسترسی به صفحه نصب نسخه جدید نیز از همین‌جا انجام می‌شود."
-      : "Get notified when a new version is released. Check manually and open the release installer from here.");
-  updateSetting.addToggle((toggle) =>
-    toggle.setValue(this.plugin.settings.enablePluginUpdateNotifications !== false).onChange(async (value) => {
-      this.plugin.settings.enablePluginUpdateNotifications = value;
-      await this.plugin.saveSettings();
-    })
-  );
-  let installUpdateButton = null;
-  updateSetting.addButton((button) => button
-    .setButtonText(fa ? "بررسی آپدیت" : "Check updates")
-    .setTooltip(fa ? "بررسی آخرین نسخه منتشرشده" : "Check the latest release")
-    .onClick(async () => {
-      button.setDisabled(true);
-      button.setButtonText(fa ? "در حال بررسی..." : "Checking...");
-      const result = await this.plugin.checkAvakPluginUpdates(false);
-      button.setDisabled(false);
-      button.setButtonText(fa ? "بررسی آپدیت" : "Check updates");
-      if (installUpdateButton) installUpdateButton.setDisabled(!result?.available);
-      if (result?.available) {
-        avakNotice(fa
-          ? `نسخه ${result.latestVersion} آماده است. برای نصب، دکمه «نصب آپدیت» را بزنید.`
-          : `Version ${result.latestVersion} is available. Select Install update to continue.`,
-          { type: "success", duration: 6500 });
-      } else if (result && !result.error) {
-        avakNotice(fa ? "آواک به‌روز است؛ نسخه جدیدی پیدا نشد." : "Avak is up to date.", { type: "success" });
-      }
-    })
-  );
-  updateSetting.addButton((button) => {
-    installUpdateButton = button;
-    return button
-      .setButtonText(fa ? "نصب آپدیت" : "Install update")
-      .setTooltip(fa ? "باز کردن صفحه نصب نسخه جدید در گیت‌هاب" : "Open the latest release page")
-      .setDisabled(!this.plugin._avakLatestRelease?.available)
-      .onClick(() => {
-        const release = this.plugin._avakLatestRelease;
-        if (release?.available) {
-          this.plugin.app.openExternal(release.html_url || "https://github.com/singhaf9270/Obsidian--Avak/releases/latest");
-        }
-      });
-  });
-
   new Setting(panel).setName(t.uiLanguage).addDropdown((dropdown) =>
     dropdown.addOption("fa", "فارسی").addOption("en", "English")
       .setValue(this.plugin.settings.uiLanguage)
