@@ -1,4 +1,10 @@
 # Avak Plugin — Changelog
+## [1.2.3] - 2027-01-01
+
+### 🐛 Fixes
+- Fixed offline language-model downloads on mobile: `downloadAndStore()` in `src/engine/model-manager.js` now streams model files with `fetch()` and `response.body.getReader()`, reporting real chunk-by-chunk progress instead of buffering the whole file through Capacitor/WebView IPC in a single `requestUrl()` call. If `fetch()` throws (CORS/network quirk), it falls back to `requestUrl()` cleanly.
+- The cancel (`×`) button in the recording bar is now moved to the opposite end from the pause/stop buttons and asks for confirmation before discarding: a bilingual modal («لغو و پاک کردن این ضبط؟» / "Discard this recording?") with a safe primary «ادامه ضبط» / "Keep recording" button and a destructive `mod-warning` «لغو و پاک کردن» / "Discard" button. Rapid double-taps cannot open duplicate modals.
+
 ## [1.2.2] - 2027-01-01
 
 ### 🛠 Type Cleanup & Remaining Review Warnings

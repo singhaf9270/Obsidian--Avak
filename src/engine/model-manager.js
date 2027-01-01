@@ -208,6 +208,95 @@ export class ModelManager {
       });
     }
 
+    /** @type {Uint8Array} */
+    let rawBytes;
+    try {
+      // Streaming fetch keeps native progress updates and avoids buffering
+      // large binary models through the Capacitor/WebView IPC on mobile.
+      rawBytes = await this.downloadWithFetch(descriptor, onProgress);
+    } catch {
+      // Some mobile WebViews/network configurations refuse direct fetch;
+      // fall back to Obsidian's requestUrl so the download still succeeds.
+      rawBytes = await this.downloadWithRequestUrl(descriptor, onProgress);
+    }
+
+    const finalBuffer = descriptor.gzipped ? await this.gunzip(rawBytes) : rawBytes.buffer;
+
+    await this.saveRecord({
+      id: descriptor.id,
+      sizeBytes: finalBuffer.byteLength,
+      savedAt: Date.now(),
+      sourceSha,
+      data: finalBuffer,
+    });
+
+    return finalBuffer;
+  }
+
+  /** @param {AvakAssetDescriptor} descriptor
+   * @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @returns {Promise<Uint8Array>} */
+  async downloadWithFetch(descriptor, onProgress) {
+    const response = await fetch(descriptor.url);
+    if (!response.ok) {
+      throw new Error(`Failed to download ${descriptor.label} (HTTP ${response.status}).`);
+    }
+
+    if (!response.body) {
+      const buffer = await response.arrayBuffer();
+      const fallbackBytes = new Uint8Array(buffer);
+      if (onProgress) {
+        onProgress({
+          assetLabel: descriptor.label,
+          loadedBytes: fallbackBytes.byteLength,
+          totalBytes: fallbackBytes.byteLength,
+          percent: 100,
+        });
+      }
+      return fallbackBytes;
+    }
+
+    const totalHeader = response.headers.get("content-length");
+    const totalBytes = totalHeader ? parseInt(totalHeader, 10) : Number(descriptor.approxBytes) || 0;
+    const reader = response.body.getReader();
+    /** @type {Uint8Array[]} */
+    const chunks = [];
+    let loadedBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value);
+      loadedBytes += value.byteLength;
+      if (onProgress) {
+        const percent = totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
+        onProgress({ assetLabel: descriptor.label, loadedBytes, totalBytes, percent });
+      }
+    }
+
+    const rawBytes = new Uint8Array(loadedBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      rawBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    if (onProgress) {
+      onProgress({
+        assetLabel: descriptor.label,
+        loadedBytes,
+        totalBytes: loadedBytes,
+        percent: 100,
+      });
+    }
+    return rawBytes;
+  }
+
+  /** @param {AvakAssetDescriptor} descriptor
+   * @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @returns {Promise<Uint8Array>} */
+  async downloadWithRequestUrl(descriptor, onProgress) {
     const response = await requestUrl({
       url: descriptor.url,
       method: "GET",
@@ -226,18 +315,7 @@ export class ModelManager {
         percent: 100,
       });
     }
-
-    const finalBuffer = descriptor.gzipped ? await this.gunzip(rawBytes) : rawBytes.buffer;
-
-    await this.saveRecord({
-      id: descriptor.id,
-      sizeBytes: finalBuffer.byteLength,
-      savedAt: Date.now(),
-      sourceSha,
-      data: finalBuffer,
-    });
-
-    return finalBuffer;
+    return rawBytes;
   }
 
   /** @param {Uint8Array} compressed

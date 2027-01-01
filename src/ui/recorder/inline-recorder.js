@@ -1,4 +1,4 @@
-import { setIcon } from "obsidian";
+import { Modal, setIcon } from "obsidian";
 import { getUiText } from "../../constants/i18n.js";
 import { TINYASR_ASSETS } from "../../constants/languages.js";
 import { clampEditorPos } from "../../editor/cursor-utils.js";
@@ -8,6 +8,69 @@ import { avakNotice } from "../../utils/notice.js";
 import { getMobileSafeRect, isMobilePlatform, syncAvakFloatingStack } from "../../utils/platform.js";
 import { stripFeedTrailingPeriods } from "../../utils/text.js";
 import { isRtlText } from "../../utils/time.js";
+
+class ConfirmDiscardModal extends Modal {
+  /** @param {ObsidianApp} app
+   * @param {boolean} fa
+   * @param {() => void} onConfirm
+   * @param {() => void} onClosed */
+  constructor(app, fa, onConfirm, onClosed) {
+    super(app);
+    this.fa = fa;
+    this.onConfirm = onConfirm;
+    this.onClosed = onClosed;
+  }
+
+  onOpen() {
+    const fa = this.fa;
+    const { contentEl, modalEl } = this;
+    modalEl.addClass("vt-confirm-shell");
+    modalEl.setAttribute("dir", fa ? "rtl" : "ltr");
+    contentEl.empty();
+    contentEl.addClass("vt-confirm-container");
+    contentEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+    const top = contentEl.createDiv({ cls: "vt-confirm-top" });
+    const iconBadge = top.createDiv({ cls: "vt-confirm-icon" });
+    setIcon(iconBadge, "alert-triangle");
+    const headText = top.createDiv({ cls: "vt-confirm-head-text" });
+    headText.createEl("div", {
+      text: fa ? "لغو و پاک کردن این ضبط؟" : "Discard this recording?",
+      cls: "vt-confirm-title",
+    });
+
+    contentEl.createEl("p", {
+      text: fa
+        ? "متن و صدای این ضبط پاک می‌شود و قابل بازگردانی نیست."
+        : "The recorded audio and text from this session will be discarded.",
+      cls: "vt-confirm-desc",
+    });
+
+    const footer = contentEl.createDiv({ cls: "vt-confirm-footer" });
+    const keepBtn = footer.createEl("button", {
+      type: "button",
+      text: fa ? "ادامه ضبط" : "Keep recording",
+      cls: "mod-cta vt-confirm-btn-keep",
+    });
+    keepBtn.addEventListener("click", () => this.close());
+
+    const discardBtn = footer.createEl("button", {
+      type: "button",
+      text: fa ? "لغو و پاک کردن" : "Discard",
+      cls: "mod-warning vt-confirm-btn-discard",
+    });
+    discardBtn.addEventListener("click", () => {
+      this.close();
+      this.onConfirm();
+    });
+  }
+
+  onClose() {
+    this.modalEl.removeClass("vt-confirm-shell");
+    this.contentEl.empty();
+    this.onClosed();
+  }
+}
 
 export class InlineRecorderUI {
   /** @param {ObsidianApp} app
@@ -58,6 +121,9 @@ export class InlineRecorderUI {
     this.statusEl = null;
     /** @type {HTMLDivElement | null} */
     this.downloadBar = null;
+    /** @type {ConfirmDiscardModal | null} */
+    this.discardModal = null;
+    this.discardModalOpen = false;
     this.didDownloadAssets = false;
     /** @type {number | null} */
     this.rafId = null;
@@ -623,7 +689,10 @@ export class InlineRecorderUI {
     cancelBtn.setAttribute("aria-label", cancelBtn.title);
     setIcon(cancelBtn, "x");
     cancelBtn.addEventListener("mousedown", (e) => e.preventDefault());
-    cancelBtn.addEventListener("click", (e) => { e.stopPropagation(); this.cancelRecording(); });
+    cancelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.promptCancelRecording();
+    });
 
     const stopBtn = document.createElement("button");
     stopBtn.type = "button";
@@ -634,7 +703,9 @@ export class InlineRecorderUI {
     stopBtn.addEventListener("mousedown", (e) => e.preventDefault());
     stopBtn.addEventListener("click", (e) => { e.stopPropagation(); this.confirmRecording(); });
 
-    bar.append(dot, timer, pauseBtn, cancelBtn, stopBtn);
+    // Keep the destructive cancel button on the opposite end of the bar from
+    // pause/stop so an accidental tap on stop never discards a recording.
+    bar.append(cancelBtn, dot, timer, pauseBtn, stopBtn);
     document.body.appendChild(bar);
 
     this.directBar = bar;
@@ -910,10 +981,10 @@ export class InlineRecorderUI {
     cancel.addEventListener("mousedown", (e) => e.preventDefault());
     confirm.addEventListener("mousedown", (e) => e.preventDefault());
     pauseBtn.addEventListener("click", () => this.togglePause());
-    cancel.addEventListener("click", () => this.cancelRecording());
+    cancel.addEventListener("click", () => this.promptCancelRecording());
     confirm.addEventListener("click", () => this.confirmRecording());
 
-    bar.append(status, timer, pauseBtn, cancel, confirm);
+    bar.append(cancel, status, timer, pauseBtn, confirm);
     document.body.appendChild(bar);
 
     this.toolbar = bar;
@@ -1130,6 +1201,23 @@ export class InlineRecorderUI {
     }
   }
 
+  /** @returns {boolean} */
+  promptCancelRecording() {
+    if (this.discardModalOpen) return false;
+    this.discardModalOpen = true;
+    this.discardModal = new ConfirmDiscardModal(
+      this.app,
+      this.fa,
+      () => { void this.cancelRecording(); },
+      () => {
+        this.discardModalOpen = false;
+        this.discardModal = null;
+      }
+    );
+    this.discardModal.open();
+    return true;
+  }
+
   async cancelRecording() {
     if (this.isBusy) return;
     this.isBusy = true;
@@ -1160,6 +1248,11 @@ export class InlineRecorderUI {
   }
 
   close() {
+    if (this.discardModal) {
+      this.discardModal.close();
+      this.discardModal = null;
+    }
+    this.discardModalOpen = false;
     if (this.longPressTimer !== null) {
       window.clearTimeout(this.longPressTimer);
       this.longPressTimer = null;
