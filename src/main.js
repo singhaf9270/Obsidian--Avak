@@ -122,18 +122,7 @@ export default class AvakPlugin extends Plugin {
     this.syncRecognitionConfig();
 
     // Protocol handler for legacy clickable OneNote-style timestamps: obsidian://avak-play?t=84&file=...
-    this.registerObsidianProtocolHandler("avak-play", (params) => {
-      const notePath = this.app?.workspace?.getActiveFile?.()?.path || "";
-      if (notePath && !this.guardFolderAllowed(notePath, true)) return;
-      const sec = Math.max(0, parseFloat(params?.t || "0") || 0);
-      this.miniPlayer?.openAndPlay({
-        file: params?.file || "",
-        sid: params?.sid || "",
-        time: sec,
-        title: params?.title || "",
-        notePath,
-      });
-    });
+    this.registerAvakPlayProtocolHandler();
 
     // Render clean [01:20] timestamps cleanly with LTR isolation & click-to-play in Reading View
     this.registerMarkdownPostProcessor((el, ctx) => {
@@ -710,6 +699,65 @@ export default class AvakPlugin extends Plugin {
     });
   }
 
+
+  registerAvakPlayProtocolHandler() {
+    const action = "avak-play";
+    const handler = (params) => {
+      const notePath = this.app?.workspace?.getActiveFile?.()?.path || "";
+      if (notePath && !this.guardFolderAllowed(notePath, true)) return;
+      const sec = Math.max(0, parseFloat(params?.t || "0") || 0);
+      this.miniPlayer?.openAndPlay({
+        file: params?.file || "",
+        sid: params?.sid || "",
+        time: sec,
+        title: params?.title || "",
+        notePath,
+      });
+    };
+    this.avakPlayProtocolHandler = handler;
+    this.avakPlayProtocolHandlerRegistered = false;
+    try {
+      this.registerObsidianProtocolHandler(action, handler);
+      this.avakPlayProtocolHandlerRegistered = true;
+      return;
+    } catch (error) {
+      // Obsidian's protocol registry throws when an action name is already registered.
+      // An earlier load of this plugin can leave "avak-play" behind (an interrupted
+      // onload or a hot reload), which would otherwise abort every later onload.
+      console.warn("Avak: avak-play protocol handler was already registered; replacing the stale handler.", error);
+    }
+    this.unregisterAvakPlayProtocolHandler();
+    try {
+      this.registerObsidianProtocolHandler(action, handler);
+      this.avakPlayProtocolHandlerRegistered = true;
+    } catch (error) {
+      console.warn("Avak: failed to register the avak-play protocol handler.", error);
+    }
+  }
+
+  unregisterAvakPlayProtocolHandler() {
+    const action = "avak-play";
+    const workspace = this.app?.workspace;
+    const protocolHandler = workspace?.protocolHandler;
+    try {
+      if (typeof protocolHandler?.unregister === "function") {
+        protocolHandler.unregister(action);
+        return;
+      }
+    } catch { /* ignored */ }
+    try {
+      if (typeof workspace?.unregisterObsidianProtocolHandler === "function") {
+        workspace.unregisterObsidianProtocolHandler(action);
+        return;
+      }
+    } catch { /* ignored */ }
+    try {
+      const handlers = protocolHandler?.handlers || workspace?.protocolHandlers;
+      if (handlers && typeof handlers.delete === "function") {
+        handlers.delete(action);
+      }
+    } catch { /* ignored */ }
+  }
 
   setupMobileOverlayVisibilityGuard() {
     if (!isMobilePlatform()) return;
@@ -3036,6 +3084,10 @@ export default class AvakPlugin extends Plugin {
   }
 
   async onunload() {
+    if (this.avakPlayProtocolHandlerRegistered) {
+      this.unregisterAvakPlayProtocolHandler();
+      this.avakPlayProtocolHandlerRegistered = false;
+    }
     if (this.mobileToolbarTimer !== null) {
       window.clearTimeout(this.mobileToolbarTimer);
       this.mobileToolbarTimer = null;

@@ -1,4 +1,10 @@
 # Avak Plugin — Changelog
+## [1.1.15] - 2027-01-01
+
+### 🐛 Fixes
+- Fixed the `Action "avak-play" is already registered as a handler.` error that prevented the plugin from loading or updating in Obsidian. The legacy `obsidian://avak-play` timestamp handler is now registered defensively: if a stale `avak-play` handler is still present from an earlier plugin load (for example after an interrupted load or a plugin reload/update), Avak replaces it and retries instead of aborting `onload()`. The handler is also explicitly unregistered in `onunload()`.
+- No functional or user-facing behavior changes.
+
 ## [1.1.14] - 2027-01-01
 
 ### 🛠 Community Plugins Review Fixes
