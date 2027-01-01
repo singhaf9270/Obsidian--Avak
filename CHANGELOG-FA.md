@@ -3,7 +3,7 @@
 ## [1.2.0] - ۱۴۰۵/۱۰/۱۱
 
 ### 🛠 بازبینی افزونه‌های جامعه و ساخت
-- حذف کامل وابستگی‌های Node از `src/engine/recognition-manager.js` — ماژول‌های `fs`، `child_process` (ffmpeg) و پروکسی HTTP محلی — همراه با اصلاحات مرتبط در ۱۶ فایل دیگر. حالا فایل‌های رسانه‌ای برای فایل‌های تا ۲۰۰ مگابایت در دسکتاپ و ۶۰ مگابایت در موبایل با `decodeMediaFileToPcm16k` و `startMediaPcmPump` (خواندن با `vault.readBinary` و Web Audio) و برای فایل‌های بزرگ‌تر با `mediaCapture` (`MediaElementCapture`) پردازش می‌شوند. این تغییر وضعیت `Review: Risks` اسکن ابسیدین و هشدارهای Node/ESLint را برطرف می‌کند.
+- حذف کامل وابستگی‌های Node از `src/engine/recognition-manager.js` — ماژول‌های `fs`، `child_process` (ffmpeg) و پروکسی HTTP محلی — همراه با اصلاحات مرتبط در ۱۶ فایل دیگر. حالا فایل‌های رسانه‌ای برای فایل‌های تا ۲۰۰ مگابایت در دسکتاپ و ۶۰ مگابایت در موبایل با `decodeMediaFileToPcm16k` و `startMediaPcmPump` (خواندن با `vault.readBinary` و Web Audio) و برای فایل‌های بزرگ‌تر با `mediaCapture` (`MediaElementCapture`) پردازش می‌شوند. این تغییر هشدارهای دسترسی مستقیم به فایل‌سیستم و اجرای شل (fs/child_process) را از اسکن بازبینی ابسیدین حذف می‌کند؛ یافته‌های باقی‌ماندهٔ بازبینی هشدارهای `no-unsafe-*` مربوط به typescript-eslint در سورس جاوااسکریپت هستند.
 - افزودن `package-lock.json` و تغییر هر سه فایل ورک‌فلوی GitHub Actions به `npm ci --no-audit --no-fund`.
 - ورک‌فلوی انتشار حالا با `actions/attest-build-provenance@v2` و مجوزهای `id-token: write` و `attestations: write` برای `main.js`، `manifest.json` و `styles.css` گواهی اصالت ساخت (Artifact Attestation) تولید می‌کند.
 

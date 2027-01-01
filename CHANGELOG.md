@@ -2,7 +2,7 @@
 ## [1.2.0] - 2027-01-01
 
 ### 🛠 Community Plugin Review & Build
-- Removed every Node-only dependency from `src/engine/recognition-manager.js` — `fs`, `child_process` (ffmpeg), and the local HTTP range proxy — together with the related changes across 16 other files. Media files are now decoded with `decodeMediaFileToPcm16k` + `startMediaPcmPump` (`vault.readBinary` + Web Audio) for files up to 200 MB on desktop / 60 MB on mobile, and with `mediaCapture` (`MediaElementCapture`) for larger files. This clears the Obsidian `Review: Risks` scan and the Node/ESLint warnings.
+- Removed every Node-only dependency from `src/engine/recognition-manager.js` — `fs`, `child_process` (ffmpeg), and the local HTTP range proxy — together with the related changes across 16 other files. Media files are now decoded with `decodeMediaFileToPcm16k` + `startMediaPcmPump` (`vault.readBinary` + Web Audio) for files up to 200 MB on desktop / 60 MB on mobile, and with `mediaCapture` (`MediaElementCapture`) for larger files. This removes the Node filesystem-access and shell-execution warnings from the Obsidian review scan; the remaining review findings are `typescript-eslint` `no-unsafe-*` warnings in the JavaScript source.
 - Added `package-lock.json` and switched all three GitHub Actions workflows to `npm ci --no-audit --no-fund`.
 - The release workflow now generates GitHub Artifact Attestations (build provenance) for `main.js`, `manifest.json`, and `styles.css` with `actions/attest-build-provenance@v2` (`id-token: write`, `attestations: write`).
 ## [1.1.17] - 2027-01-01
