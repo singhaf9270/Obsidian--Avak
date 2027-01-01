@@ -1,4 +1,9 @@
 # Avak Plugin — Changelog
+## [1.1.17] - 2027-01-01
+
+### 🎨 CSS Cleanup
+- Rewrote the CSS fallback declarations that duplicated properties next to `color-mix()` values as `@supports` blocks in `styles.css` (word and sentence highlight colors, and the video subtitle cue background). The legacy fallback colors stay in the base rules for older renderers, browsers that support `color-mix()` get the same appearance as before, and the duplicate-property warnings are gone.
+
 ## [1.1.16] - 2027-01-01
 
 ### 🔒 Security Hardening

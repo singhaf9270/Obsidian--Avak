@@ -2972,15 +2972,29 @@ mark.vt-sync-hl-rv {
 .vt-sync-hl-word,
 mark.vt-sync-hl-rv.vt-sync-hl-word {
   background-color: var(--avak-hl-word-fallback);
-  background-color: color-mix(in srgb, var(--avak-hl-color) 28%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--avak-hl-color) 22%, transparent);
+}
+@supports (background-color: color-mix(in srgb, red 50%, transparent)) {
+  .cm-editor .cm-content .cm-line .vt-sync-hl-word,
+  .markdown-rendered mark.vt-sync-hl-rv.vt-sync-hl-word,
+  .vt-sync-hl-word,
+  mark.vt-sync-hl-rv.vt-sync-hl-word {
+    background-color: color-mix(in srgb, var(--avak-hl-color) 28%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--avak-hl-color) 22%, transparent);
+  }
 }
 .cm-editor .cm-content .cm-line .vt-sync-hl-sentence,
 .markdown-rendered mark.vt-sync-hl-rv.vt-sync-hl-sentence,
 .vt-sync-hl-sentence,
 mark.vt-sync-hl-rv.vt-sync-hl-sentence {
   background-color: var(--avak-hl-sent-fallback);
-  background-color: color-mix(in srgb, var(--avak-hl-color) 16%, transparent);
+}
+@supports (background-color: color-mix(in srgb, red 50%, transparent)) {
+  .cm-editor .cm-content .cm-line .vt-sync-hl-sentence,
+  .markdown-rendered mark.vt-sync-hl-rv.vt-sync-hl-sentence,
+  .vt-sync-hl-sentence,
+  mark.vt-sync-hl-rv.vt-sync-hl-sentence {
+    background-color: color-mix(in srgb, var(--avak-hl-color) 16%, transparent);
+  }
 }
 
 /* MiniPlayer Highlight Group + Quick Color Swatch Button */
@@ -5110,7 +5124,6 @@ input[type="range"].vt-vol-range::-moz-range-thumb {
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px;
   background: var(--vt-sub-bg, rgba(10, 14, 22, 0.78));
-  background: color-mix(in srgb, var(--vt-sub-bg, rgba(10, 14, 22, 0.78)) 92%, transparent);
   color: var(--vt-sub-color, #f8fafc);
   font-family: var(--font-interface), var(--font-text);
   font-size: var(--vt-sub-size, 17px);
@@ -5128,6 +5141,11 @@ input[type="range"].vt-vol-range::-moz-range-thumb {
   -webkit-backdrop-filter: blur(10px);
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34);
   transition: opacity 150ms ease, visibility 150ms ease, transform 150ms ease;
+}
+@supports (background: color-mix(in srgb, red 50%, transparent)) {
+  .vt-video-sub-cue {
+    background: color-mix(in srgb, var(--vt-sub-bg, rgba(10, 14, 22, 0.78)) 92%, transparent);
+  }
 }
 
 .vt-video-sub-cue.is-visible {
