@@ -12,6 +12,7 @@ export function tokenizeMarkdownForSync(docText) {
   const fmMatch = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
   if (fmMatch) scanStart = fmMatch[0].length;
 
+  /** @type {Array<[number, number]>} */
   const skipSpans = [];
   const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\(obsidian:\/\/avak-play\?[^)]+\)\u2069?/g;
   const plainRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?)(?!\]|\()/g;
@@ -25,6 +26,7 @@ export function tokenizeMarkdownForSync(docText) {
   }
   skipSpans.sort((a, b) => a[0] - b[0]);
 
+  /** @type {AvakSyncToken[]} */
   const tokens = [];
   const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
   wordRe.lastIndex = scanStart;
@@ -62,6 +64,7 @@ export function finalizeAlignedSpans(aligned) {
     if (cur.e <= cur.s) cur.e = cur.s + 0.2;
   }
 
+  /** @type {Map<number, { sf: number; st: number; sFirstTok: number; sLastTok: number }>} */
   const sentBounds = new Map();
   for (const item of aligned) {
     const prev = sentBounds.get(item.sid);
@@ -100,6 +103,7 @@ export function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDura
   const fmMatch = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
   if (fmMatch) scanStart = fmMatch[0].length;
 
+  /** @type {Array<{ pos: number; sec: number }>} */
   const markers = [];
   const linkRe = /\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\(obsidian:\/\/avak-play\?([^)]+)\)\u2069?/g;
   const plainRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
@@ -119,11 +123,14 @@ export function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDura
   if (!markers.length) return [];
   markers.sort((a, b) => a.pos - b.pos);
 
+  /** @type {AvakAlignedWord[]} */
+  /** @type {AvakAlignedWord[]} */
   const aligned = [];
   let sentId = 0;
   for (let i = 0; i < markers.length; i++) {
     const mStart = markers[i].pos;
     const mEnd = i + 1 < markers.length ? markers[i + 1].pos : text.length;
+    /** @type {Array<{ tok: AvakSyncToken; tokIdx: number }>} */
     const segTokens = [];
     for (let t = 0; t < docTokens.length; t++) {
       const tok = docTokens[t];
@@ -165,7 +172,9 @@ export function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDura
  * @returns {{ tokens: AvakSyncToken[]; aligned: AvakAlignedWord[] }} */
 export function buildReadingViewAlignedFromPills(previewEl, mediaDurationSec = 0) {
   if (!previewEl) return { tokens: [], aligned: [] };
+  /** @type {AvakSyncToken[]} */
   const tokens = [];
+  /** @type {Array<{ tokStart: number; sec: number }>} */
   const markers = [];
   try {
     const walker = document.createTreeWalker(previewEl, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
@@ -264,6 +273,7 @@ export function alignTimedWordsToTokens(tuples, docTokens) {
   }
 
   // 2) Collect reliable matched anchors across the document (supports edits, deletions, rewrites)
+  /** @type {Array<{ tIdx: number; dIdx: number }>} */
   const anchors = [];
   const LOOKAHEAD_DOC = 32;
   const LOOKAHEAD_TIMED = 20;
@@ -357,7 +367,13 @@ export function alignTimedWordsToTokens(tuples, docTokens) {
   if (!anchors.length) return [];
 
   // 3) Smart Anchor Interpolation: distribute time smoothly across any edited/rewritten words between anchors!
+  /** @type {AvakAlignedWord[]} */
   const aligned = [];
+  /** @param {number} startTok
+   * @param {number} endTok
+   * @param {number} startSec
+   * @param {number} endSec
+   * @param {number} baseSid */
   const pushInterpolatedRange = (startTok, endTok, startSec, endSec, baseSid) => {
     if (endTok < startTok) return;
     const count = endTok - startTok + 1;

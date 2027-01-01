@@ -78,12 +78,16 @@ export function createAvakInteractiveSeekbar({
     return lastDuration;
   };
 
+  /** @param {number} clientX
+   * @returns {number} */
   const clientXToRatio = (clientX) => {
     const rect = track.getBoundingClientRect();
     if (!rect || rect.width <= 0) return 0;
     return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   };
 
+  /** @param {number} cur
+   * @param {number} dur */
   const paintVisual = (cur, dur) => {
     const safeDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
     const safeCur = Number.isFinite(cur) && cur > 0 ? cur : 0;
@@ -108,6 +112,7 @@ export function createAvakInteractiveSeekbar({
     }
   };
 
+  /** @param {number} clientX */
   const updateHover = (clientX) => {
     const dur = getDuration();
     if (dur <= 0) {
@@ -121,6 +126,7 @@ export function createAvakInteractiveSeekbar({
     hoverTip.classList.add("is-visible");
   };
 
+  /** @param {number} clientX */
   const seekToClientX = (clientX) => {
     const dur = getDuration();
     if (dur <= 0) return;
@@ -156,6 +162,7 @@ export function createAvakInteractiveSeekbar({
     }
   });
 
+  /** @param {PointerEvent} e */
   const endDrag = (e) => {
     if (!isDragging) return;
     isDragging = false;

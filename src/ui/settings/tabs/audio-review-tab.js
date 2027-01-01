@@ -87,10 +87,12 @@ export function renderAudioReviewTab(panel, t, fa) {
 
     const controlsWrap = colorSetting.controlEl.createDiv({ cls: "vt-hl-picker-wrap" });
          const swatchesWrap = controlsWrap.createDiv({ cls: "vt-hl-swatches" });
-    const swatchBtns = [];
+    /** @type {Array<{ id: string; btn: HTMLButtonElement }>} */
+  const swatchBtns = [];
     const curColor = this.plugin.settings.playbackHighlightColor || "accent";
 
-    const syncSwatches = (activeId) => {
+    /** @param {string} activeId */
+  const syncSwatches = (activeId) => {
       for (const { id, btn } of swatchBtns) {
         const isSel = id === activeId;
         btn.classList.toggle("is-selected", isSel);

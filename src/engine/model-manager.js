@@ -157,6 +157,7 @@ export class ModelManager {
   async checkForUpdates(language) {
     const tree = await this.getRemoteTree();
     const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
+    /** @type {AvakUpdateInfo[]} */
     const updates = [];
     for (const descriptor of descriptors) {
       const assetPath = this.getAssetRepoPath(descriptor);

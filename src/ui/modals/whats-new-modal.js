@@ -23,6 +23,7 @@ export function parseChangelogMarkdown(rawMd) {
   if (!cleaned) return [];
 
   const lines = cleaned.split(/\r?\n/);
+  /** @type {AvakChangelogEntry[]} */
   const entries = [];
   let current = null;
 
@@ -59,6 +60,7 @@ export function parseChangelogMarkdown(rawMd) {
  * @returns {AvakChangelogSection[] | null} */
 export function parseChangelogSections(bodyMd) {
   const lines = String(bodyMd || "").split(/\r?\n/);
+  /** @type {AvakChangelogSection[]} */
   const sections = [];
   let current = null;
   let hasStructured = false;
@@ -137,6 +139,8 @@ export async function fetchAvakChangelog(uiLanguage = "fa", forceRefresh = false
   const fallbackUrl = isFa ? AVAK_CHANGELOG_RAW_EN : AVAK_CHANGELOG_RAW_FA;
   const cacheBust = forceRefresh ? `?t=${Date.now()}` : "";
 
+  /** @param {string} url
+   * @returns {Promise<string>} */
   const fetchText = async (url) => {
     const res = await requestUrl({ url: url + cacheBust, method: "GET", throw: false });
     if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
@@ -266,6 +270,7 @@ export class AvakWhatsNewModal extends Modal {
     this.loadChangelog(false);
   }
 
+  /** @param {boolean} [forceRefresh] */
   async loadChangelog(forceRefresh = false) {
     const fa = this.fa;
     const currentVer = this.plugin.manifest?.version || "";

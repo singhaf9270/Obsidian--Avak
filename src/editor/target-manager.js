@@ -273,9 +273,10 @@ export async function insertIntoPinnedTarget(app, target, rawText, options = {})
       }
     }
 
-    const tfile = app.vault?.getAbstractFileByPath?.(target.filePath);
+    const tfile = /** @type {ObsidianTFile | null} */ (app.vault?.getAbstractFileByPath?.(target.filePath) || null);
     if (tfile) {
       try {
+        /** @param {string} content */
         const updater = (content) =>
           appendToEnd
             ? appendTextToMarkdownString(content, text, { newBlock: Boolean(options?.newBlock) })

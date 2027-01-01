@@ -1,4 +1,10 @@
 # Avak Plugin — Changelog
+## [1.2.2] - 2027-01-01
+
+### 🛠 Type Cleanup & Remaining Review Warnings
+- Completed the JSDoc type annotations across the JavaScript source (`/** @type ... */`, `@param`, `@returns`, `@typedef` and narrowed types in `src/types.d.ts`) and enabled `strictNullChecks` in `jsconfig.json`, to clear the remaining `typescript-eslint` `no-unsafe-*` warnings from the community plugin review.
+- Replaced unsafe `any` access with typed narrowings in folder/file lookups (`"children" in file`, typed `vault` lookups), API error handling, and sync tuple parsing (`src/sync/subtitle-formats.js`). No functional changes.
+
 ## [1.2.1] - 2027-01-01
 
 ### 🛠 JavaScript Type-Checking Prep & Large-Video Live Subtitles

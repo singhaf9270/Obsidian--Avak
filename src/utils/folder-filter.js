@@ -15,7 +15,9 @@ export function normalizeFolderRule(raw) {
  * @returns {string[]} */
 export function parseFolderFilterList(rawText) {
   const lines = String(rawText || "").split(/\r?\n/);
+  /** @type {Set<string>} */
   const seen = new Set();
+  /** @type {string[]} */
   const out = [];
   for (const line of lines) {
     const rule = normalizeFolderRule(line);
@@ -64,6 +66,7 @@ export function isNotePathAllowedByFolderFilter(notePath, settings) {
 /** @param {ObsidianApp | null | undefined} app
  * @returns {string[]} */
 export function getAllVaultFolderPaths(app) {
+  /** @type {string[]} */
   const folders = [];
   try {
     const all = app?.vault?.getAllLoadedFiles?.() || [];

@@ -77,6 +77,7 @@ export function createMediaFileItem({
 
   body.appendChild(titleRow);
 
+  /** @type {string[]} */
   const metaParts = [];
   if (durationSec > 0) metaParts.push({ text: formatSecondsClock(durationSec), ltr: true });
   if (sizeBytes > 0) metaParts.push({ text: `${(sizeBytes / 1048576).toFixed(1)} MB`, ltr: true });
@@ -133,6 +134,7 @@ export function createMediaFileItem({
     item.appendChild(delBtn);
   }
 
+  /** @param {Event} e */
   const triggerSelect = (e) => {
     if (e.target?.closest?.(".vt-media-item-del")) return;
     onSelect?.(e);

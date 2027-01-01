@@ -14,6 +14,8 @@ import { normalizeSyncWordToken } from "./word-timings.js";
 import { safeNormalizePath } from "../utils/folder-filter.js";
 import { parseTimeTokenToSeconds } from "../utils/time.js";
 
+/** @param {string} [title]
+ * @returns {string} */
 function normalizeHighlightSectionKey(title = "") {
   let s = String(title || "").trim();
   if (!s) return "";
@@ -22,10 +24,15 @@ function normalizeHighlightSectionKey(title = "") {
   return s.replace(/[*_`~]/g, "").trim().toLowerCase();
 }
 
+/** @param {string} [key]
+ * @returns {string} */
 function stripMediaExtKey(key = "") {
   return String(key || "").replace(MEDIA_EXTENSIONS_RE, "").trim();
 }
 
+/** @param {string} fullText
+ * @param {string} sectionKey
+ * @returns {{ start: number; end: number } | null} */
 function findSectionRangeInMarkdown(fullText, sectionKey) {
   const text = String(fullText || "");
   const key = normalizeHighlightSectionKey(sectionKey);
@@ -69,6 +76,9 @@ function findSectionRangeInMarkdown(fullText, sectionKey) {
   return { start: secStart, end: secEnd };
 }
 
+/** @param {HTMLElement} previewEl
+ * @param {string} sectionKey
+ * @returns {Element[] | null} */
 function collectReadingViewSectionBlocks(previewEl, sectionKey) {
   const key = normalizeHighlightSectionKey(sectionKey);
   if (!previewEl || !key) return null;
@@ -95,6 +105,7 @@ function collectReadingViewSectionBlocks(previewEl, sectionKey) {
   }
   if (!block || block.parentElement !== sizer) return null;
 
+  /** @type {Element[]} */
   const blocks = [];
   let cur = block.nextElementSibling;
   while (cur) {
@@ -111,8 +122,13 @@ function collectReadingViewSectionBlocks(previewEl, sectionKey) {
   return blocks.length ? blocks : null;
 }
 
+/** @param {Element[]} rootEls
+ * @param {boolean} [includeMarkers]
+ * @returns {{ tokens: AvakSyncToken[]; markers: Array<{ tokStart: number; sec: number }> }} */
 function buildReadingViewTokensAndMarkers(rootEls, includeMarkers = false) {
+  /** @type {AvakSyncToken[]} */
   const tokens = [];
+  /** @type {Array<{ tokStart: number; sec: number }>} */
   const markers = [];
   const wordRe = /[\p{L}\p{N}\p{M}]+(?:['’\u200C][\p{L}\p{N}\p{M}]+)*/gu;
   const filter = includeMarkers
@@ -161,10 +177,14 @@ function buildReadingViewTokensAndMarkers(rootEls, includeMarkers = false) {
   return { tokens, markers };
 }
 
+/** @param {Element[]} rootEls
+ * @param {number} [mediaDurationSec]
+ * @returns {{ tokens: AvakSyncToken[]; aligned: AvakAlignedWord[] }} */
 function buildSectionReadingViewAlignedFromPills(rootEls, mediaDurationSec = 0) {
   const { tokens, markers } = buildReadingViewTokensAndMarkers(rootEls, true);
   if (!markers.length || !tokens.length) return { tokens, aligned: [] };
 
+  /** @type {AvakAlignedWord[]} */
   const aligned = [];
   let sentId = 0;
   for (let i = 0; i < markers.length; i++) {
@@ -198,6 +218,7 @@ function buildSectionReadingViewAlignedFromPills(rootEls, mediaDurationSec = 0) 
   return { tokens, aligned: finalizeAlignedSpans(aligned) };
 }
 
+/** @param {string} [colorId] */
 export function applyAvakHighlightColorToDom(colorId = "accent") {
   try {
     if (!document?.body) return;
@@ -295,6 +316,7 @@ export class AvakPlaybackHighlighter {
     this.cachedTimingsByNote = new Map();
   }
 
+  /** @param {string} [notePath] */
   invalidateNote(notePath = "") {
     const clean = safeNormalizePath(notePath || "");
     if (clean) {
@@ -325,6 +347,7 @@ export class AvakPlaybackHighlighter {
 
   clearReadingViewMarks() {
     if (!this.activeRvMarks.length) return;
+    /** @type {Set<Node>} */
     const parentsToNormalize = new Set();
     for (const mark of this.activeRvMarks) {
       try {
@@ -395,7 +418,9 @@ export class AvakPlaybackHighlighter {
     const sectionBlocks = cleanSec ? collectReadingViewSectionBlocks(previewEl, cleanSec) : null;
     const roots = sectionBlocks || [previewEl];
 
+    /** @type {AvakSyncToken[]} */
     let tokens = [];
+    /** @type {AvakAlignedWord[]} */
     let aligned = [];
 
     if (Array.isArray(tuples) && tuples.length) {
@@ -435,6 +460,7 @@ export class AvakPlaybackHighlighter {
       ? "vt-sync-hl vt-sync-hl-sentence vt-sync-hl-rv"
       : "vt-sync-hl vt-sync-hl-word vt-sync-hl-rv";
 
+    /** @type {Map<Text, { from: number; to: number }>} */
     const perNode = new Map();
     for (let i = startTokIdx; i <= endTokIdx; i++) {
       const tok = tokens[i];
@@ -534,8 +560,8 @@ export class AvakPlaybackHighlighter {
         }
         this.activeCmView = null;
       }
-      const previewEl = view.previewMode?.containerEl?.querySelector?.(".markdown-preview-view")
-        || view.containerEl?.querySelector?.(".markdown-preview-view");
+      const previewEl = /** @type {HTMLElement | null} */ (view.previewMode?.containerEl?.querySelector?.(".markdown-preview-view")
+        || view.containerEl?.querySelector?.(".markdown-preview-view") || null);
       if (!previewEl) return;
 
       if ((this.cacheRvEl !== previewEl || this.cacheRvSectionKey !== cleanSec) && this.activeRvMarks.length) {
@@ -597,6 +623,7 @@ export class AvakPlaybackHighlighter {
     ) {
       const fullText = cm.state.doc.toString();
       const secRange = cleanSec ? findSectionRangeInMarkdown(fullText, cleanSec) : null;
+      /** @type {AvakAlignedWord[]} */
       let aligned = [];
 
       if (secRange) {

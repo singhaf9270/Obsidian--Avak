@@ -81,6 +81,7 @@ export function attachMobileKeyboardWatcher(app, onSync) {
   if (!isMobilePlatform() || typeof onSync !== "function") {
     return { sync: () => {}, dispose: () => {} };
   }
+  /** @type {number[]} */
   const timers = [];
   let lastSig = "";
 
@@ -92,6 +93,7 @@ export function attachMobileKeyboardWatcher(app, onSync) {
     try { onSync(getMobileSafeRect()); } catch { /* ignored */ }
   };
 
+  /** @param {boolean} [multiPass] */
   const schedule = (multiPass = false) => {
     clearTimers();
     const delays = multiPass ? [30, 120, 260, 460] : [40, 180, 360];
@@ -172,7 +174,9 @@ export function syncAvakFloatingStack(bounds = null) {
       const fileEl = document.querySelector(".vt-file-quickbar");
       const dlEl = document.querySelector(".vt-download-bar");
 
-      const isVisible = (el) => {
+      /** @param {HTMLElement | null} el
+   * @returns {el is HTMLElement} */
+  const isVisible = (el) => {
         if (!el || !el.isConnected) return false;
         const st = window.getComputedStyle(el);
         return st.display !== "none";

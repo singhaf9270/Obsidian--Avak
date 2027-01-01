@@ -176,6 +176,7 @@ export class TinyAsrEngine {
 
   flushLiveQueue() {
     if (this._state !== "listening" || !this.worker || this.isLivePushing || this.liveQueue.length === 0) return;
+    /** @type {Float32Array} */
     let merged;
     if (this.liveQueue.length === 1) {
       merged = this.liveQueue.shift();
@@ -204,6 +205,7 @@ export class TinyAsrEngine {
     );
   }
 
+  /** @param {number} [timeoutMs] */
   async stopStream(timeoutMs = 2500) {
     this.clearLiveQueue();
     if (!this.worker) {

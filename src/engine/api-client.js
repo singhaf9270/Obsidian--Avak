@@ -26,6 +26,7 @@ export function mapLanguageForWhisperApi(langCode) {
 export function buildMultipartFormData(fields, filePart) {
   const boundary = `----AvakBoundary${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const enc = new TextEncoder();
+  /** @type {Uint8Array[]} */
   const chunks = [];
 
   for (const [name, value] of Object.entries(fields || {})) {
@@ -101,6 +102,9 @@ export class ApiTranscriptionClient {
       throw new Error("API endpoint URL is not configured.");
     }
 
+    /** @param {string} respFormat
+     * @param {boolean} [withWordGranularity]
+     * @returns {Promise<{ status: number; text: string; json: Record<string, unknown> | null }>} */
     const doRequest = async (respFormat, withWordGranularity = false) => {
       const fields = {
         model: profile.model || "whisper-1",
@@ -159,7 +163,8 @@ export class ApiTranscriptionClient {
 
     if (res.status < 200 || res.status >= 300) {
       let errDetail = res.text || `HTTP ${res.status}`;
-      if (res.json?.error?.message) errDetail = res.json.error.message;
+      const errObj = /** @type {{ error?: { message?: string } } | null} */ (res.json);
+      if (errObj?.error?.message) errDetail = errObj.error.message;
       throw new Error(`API Error (${res.status}): ${String(errDetail).slice(0, 240)}`);
     }
 
@@ -167,9 +172,12 @@ export class ApiTranscriptionClient {
       return { text: String(res.text || "").trim(), segments: [], words: [] };
     }
 
-    let data = /** @type {Record<string, unknown> | null} */ (res.json);
+    /** @typedef {{ word?: string; text?: string; start?: number; end?: number }} RawApiWord */
+    /** @typedef {{ start?: number; end?: number; text?: string; words?: RawApiWord[] }} RawApiSegment */
+    /** @typedef {{ text?: string; segments?: RawApiSegment[]; words?: RawApiWord[] }} RawApiResp */
+    let data = /** @type {RawApiResp | null} */ (res.json);
     if (!data && res.text) {
-      try { data = /** @type {Record<string, unknown>} */ (JSON.parse(res.text)); } catch {
+      try { data = /** @type {RawApiResp} */ (JSON.parse(res.text)); } catch {
         return { text: String(res.text).trim(), segments: [], words: [] };
       }
     }
@@ -193,6 +201,7 @@ export class ApiTranscriptionClient {
           .filter((s) => s.text)
       : [];
 
+    /** @type {AvakApiWord[]} */
     let words = [];
     if (Array.isArray(data?.words) && data.words.length) {
       words = data.words

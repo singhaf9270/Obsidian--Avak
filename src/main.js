@@ -157,6 +157,7 @@ export default class AvakPlugin extends Plugin {
       const sourcePath = ctx?.sourcePath || "";
       const tsRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      /** @type {Text[]} */
       const textNodes = [];
       let n;
       while ((n = walker.nextNode())) {
@@ -280,6 +281,7 @@ export default class AvakPlugin extends Plugin {
     );
 
     // Track latest active editor cursor so mobile MiniPlayer stamp button always inserts at exact spot
+    /** @param {Event} ev */
     const trackEditorCursor = (ev) => {
       const t = ev?.target;
       if (t && t.closest?.(".vt-mini-player, .vt-ts-pill, .vt-ts-link")) return;
@@ -615,8 +617,8 @@ export default class AvakPlugin extends Plugin {
           });
           return;
         }
-        if (this.settings?.showTranscribeInContextMenu !== false && Array.isArray(file.children)) {
-          const folderMedia = this.collectMediaFilesFromFolder(file, true);
+        if (this.settings?.showTranscribeInContextMenu !== false && "children" in file && Array.isArray(/** @type {ObsidianTFolder} */ (file).children)) {
+          const folderMedia = this.collectMediaFilesFromFolder(/** @type {ObsidianTFolder} */ (file), true);
           if (folderMedia.length > 0) {
             const fa = this.settings.uiLanguage === "fa";
             menu.addItem((item) => {
@@ -627,7 +629,7 @@ export default class AvakPlugin extends Plugin {
                     : `Transcribe folder audio with Avak (${folderMedia.length})`
                 )
                 .setIcon("folder-audio")
-                .onClick(() => this.openVaultFolderInTranscriber(file, true));
+                .onClick(() => this.openVaultFolderInTranscriber(/** @type {ObsidianTFolder} */ (file), true));
             });
           }
         }
@@ -720,6 +722,7 @@ export default class AvakPlugin extends Plugin {
 
   registerAvakPlayProtocolHandler() {
     const action = "avak-play";
+    /** @param {Record<string, string>} params */
     const handler = (params) => {
       const notePath = this.app?.workspace?.getActiveFile?.()?.path || "";
       if (notePath && !this.guardFolderAllowed(notePath, true)) return;
@@ -780,6 +783,7 @@ export default class AvakPlugin extends Plugin {
   setupMobileOverlayVisibilityGuard() {
     if (!isMobilePlatform()) return;
 
+    /** @param {number} [delay] */
     const scheduleCheck = (delay = 35) => {
       if (this.mobileOverlayGuardTimer !== null) {
         window.clearTimeout(this.mobileOverlayGuardTimer);
@@ -836,6 +840,8 @@ export default class AvakPlugin extends Plugin {
   shouldHideMobileOverlays() {
     if (!isMobilePlatform()) return false;
 
+    /** @param {Element | null} el
+     * @returns {boolean} */
     const isVisibleEl = (el) => {
       if (!el || !el.isConnected) return false;
       const st = window.getComputedStyle(el);
@@ -898,7 +904,7 @@ export default class AvakPlugin extends Plugin {
   getExistingMobileToolbarOptions() {
     const vaultCfg = this.app?.vault?.getConfig?.("mobileToolbarOptions");
     if (Array.isArray(vaultCfg) && vaultCfg.length > 0) {
-      return vaultCfg.slice();
+      return /** @type {string[]} */ (vaultCfg).slice();
     }
     const commandsMap = this.app?.commands?.commands || {};
     const candidates = [this.app?.mobileToolbar, this.app?.workspace?.mobileToolbar];
@@ -918,12 +924,14 @@ export default class AvakPlugin extends Plugin {
         }
       }
     }
+    /** @type {Map<string, string>} */
     const nameToId = new Map();
     for (const [id, cmd] of Object.entries(commandsMap)) {
       if (cmd?.name) nameToId.set(String(cmd.name).trim(), id);
     }
     const domOpts = document.querySelectorAll(".mobile-toolbar .mobile-toolbar-option, .mobile-toolbar .clickable-icon");
     if (domOpts.length >= 3) {
+      /** @type {string[]} */
       const matched = [];
       domOpts.forEach((el) => {
         const lbl = (el.getAttribute("aria-label") || el.querySelector?.("[aria-label]")?.getAttribute("aria-label") || "").trim();
@@ -975,14 +983,17 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {boolean} enable
+   * @returns {boolean} */
   syncNativeMobileToolbarOption(enable) {
     if (!this.app?.vault?.setConfig || !this.app?.vault?.getConfig) return false;
     const cmdId = this.getAvakMobileToolbarCommandId();
     if (!cmdId) return false;
     try {
       const current = this.app.vault.getConfig("mobileToolbarOptions");
+      const curList = Array.isArray(current) ? /** @type {string[]} */ (current) : null;
       if (enable) {
-        if (Array.isArray(current) && current.includes(cmdId)) {
+        if (curList && curList.includes(cmdId)) {
           return true;
         }
         const baseList = this.getExistingMobileToolbarOptions();
@@ -992,8 +1003,8 @@ export default class AvakPlugin extends Plugin {
         this.refreshNativeMobileToolbar();
         return true;
       } else {
-        if (Array.isArray(current) && current.includes(cmdId)) {
-          const next = current.filter((id) => id !== cmdId);
+        if (curList && curList.includes(cmdId)) {
+          const next = curList.filter((id) => id !== cmdId);
           this.app.vault.setConfig("mobileToolbarOptions", next);
           this.refreshNativeMobileToolbar();
         }
@@ -1008,7 +1019,7 @@ export default class AvakPlugin extends Plugin {
     try {
       const cfg = this.app?.vault?.getConfig?.("mobileToolbarOptions");
       const cmdId = this.getAvakMobileToolbarCommandId();
-      return Boolean(Array.isArray(cfg) && cmdId && cfg.includes(cmdId));
+      return Boolean(Array.isArray(cfg) && cmdId && /** @type {string[]} */ (cfg).includes(cmdId));
     } catch {
       return false;
     }
@@ -1053,6 +1064,7 @@ export default class AvakPlugin extends Plugin {
     } catch { /* ignored */ }
   }
 
+  /** @param {boolean} isRecording */
   updateMobileToolbarRecordingVisual(isRecording) {
     try {
       const rec = Boolean(isRecording);
@@ -1075,6 +1087,8 @@ export default class AvakPlugin extends Plugin {
     } catch { /* ignored */ }
   }
 
+  /** @param {string} [notePath]
+   * @returns {boolean} */
   isPathAllowed(notePath = "") {
     return isNotePathAllowedByFolderFilter(notePath, this.settings);
   }
@@ -1085,6 +1099,9 @@ export default class AvakPlugin extends Plugin {
     return this.isPathAllowed(activePath);
   }
 
+  /** @param {string} [notePath]
+   * @param {boolean} [notify]
+   * @returns {boolean} */
   guardFolderAllowed(notePath = "", notify = true) {
     const targetPath = notePath || this.app?.workspace?.getActiveFile?.()?.path || "";
     if (!targetPath || this.isPathAllowed(targetPath)) return true;
@@ -1105,6 +1122,7 @@ export default class AvakPlugin extends Plugin {
     this.embeddedAudioManager?.syncState?.();
   }
 
+  /** @param {boolean} [forceRebuildMedia] */
   refreshFolderFilterState(forceRebuildMedia = false) {
     this._folderFilterVersion = (this._folderFilterVersion || 0) + 1;
     if (forceRebuildMedia) {
@@ -1133,6 +1151,7 @@ export default class AvakPlugin extends Plugin {
     } catch { /* ignored */ }
   }
 
+  /** @param {boolean} [syncNativeConfig] */
   syncMobileToolbarButton(syncNativeConfig = false) {
     if (!isMobilePlatform()) return;
     // Always ensure stale navbar buttons are removed
@@ -1202,6 +1221,8 @@ export default class AvakPlugin extends Plugin {
     this.updateMobileToolbarRecordingVisual(isRec);
   }
 
+  /** @param {boolean} [showNotice]
+   * @returns {Promise<AvakUpdateCheckResult>} */
   async checkTinyAsrUpdates(showNotice = true) {
     if ((this.settings?.engineMode || "offline") !== "offline") return { available: false };
     try {
@@ -1238,6 +1259,8 @@ export default class AvakPlugin extends Plugin {
     }, 900);
   }
 
+  /** @param {Element | null | undefined} el
+   * @returns {boolean} */
   isCoreObsidianInput(el) {
     if (!el || el.nodeType !== 1) return false;
     return Boolean(
@@ -1247,12 +1270,15 @@ export default class AvakPlugin extends Plugin {
     );
   }
 
+  /** @param {Element | null | undefined} el */
   markApiContainer(el) {
     if (!el || el.nodeType !== 1) return;
     const container = el.closest?.(".modal, .workspace-leaf-content");
     if (container) this.apiManagedContainers.add(container);
   }
 
+  /** @param {Element | null | undefined} el
+   * @returns {boolean} */
   isElementInApiManagedContext(el) {
     if (!el || el.nodeType !== 1) return false;
     if (el.dataset?.avakApiInput === "1") return true;
@@ -1289,6 +1315,12 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {File | null} file
+   * @param {AvakFileRange | null} [selectedRange]
+   * @param {boolean} [includeTimestamps]
+   * @param {boolean} [addAudioToFrontmatter]
+   * @param {boolean} [copyFileToVault]
+   * @returns {AvakLastAudioSession | null} */
   rememberAudioSession(file, selectedRange = undefined, includeTimestamps = undefined, addAudioToFrontmatter = undefined, copyFileToVault = undefined) {
     if (!file) return this.lastAudioSession;
     const sameFile =
@@ -1333,6 +1365,9 @@ export default class AvakPlugin extends Plugin {
     return this.lastAudioSession;
   }
 
+  /** @param {File | null} file
+   * @param {{ vaultPath?: string; localPath?: string; duration?: number; lastRange?: AvakFileRange | null; notePath?: string }} [extra]
+   * @returns {AvakHistoryEntry | null} */
   recordFileHistory(file, extra = {}) {
     if (!file) return null;
     if (!Array.isArray(this.settings.fileHistory)) {
@@ -1379,6 +1414,8 @@ export default class AvakPlugin extends Plugin {
     return entry;
   }
 
+  /** @param {AvakHistoryEntry | null | undefined} entry
+   * @returns {Promise<File | null>} */
   async loadFileFromHistoryEntry(entry) {
     if (!entry) return null;
     // 1) Instant in-memory File object from current session
@@ -1386,7 +1423,7 @@ export default class AvakPlugin extends Plugin {
       return this.historyFileMap.get(entry.id);
     }
     // 2) Vault file (works across restarts on both Desktop and Mobile)
-    let vaultTFile = entry.vaultPath ? this.app?.vault?.getAbstractFileByPath?.(normalizePath(entry.vaultPath)) : null;
+    let vaultTFile = /** @type {ObsidianTFile | null} */ (entry.vaultPath ? this.app?.vault?.getAbstractFileByPath?.(normalizePath(entry.vaultPath)) : null);
     if (!vaultTFile && entry.name && this.app?.vault?.getFiles) {
       const lower = entry.name.toLowerCase();
       const matches = this.app.vault.getFiles().filter((f) => (f.name || "").toLowerCase() === lower);
@@ -1416,6 +1453,7 @@ export default class AvakPlugin extends Plugin {
     return null;
   }
 
+  /** @param {string} id */
   async removeFileHistoryItem(id) {
     if (!Array.isArray(this.settings.fileHistory)) return;
     this.settings.fileHistory = this.settings.fileHistory.filter((item) => item.id !== id);
@@ -1429,6 +1467,8 @@ export default class AvakPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
+  /** @param {string} notePath
+   * @param {AvakMediaMeta} [meta] */
   setManualAudioForNote(notePath, meta = {}) {
     const cleanPath = safeNormalizePath(notePath || "");
     if (!cleanPath) return;
@@ -1441,12 +1481,17 @@ export default class AvakPlugin extends Plugin {
     this.bindAudioToNote(cleanPath, meta);
   }
 
+  /** @param {string} notePath
+   * @param {AvakWordTuple[]} tuples
+   * @param {{ merge?: boolean; sectionKey?: string; writeExternal?: boolean; updateExistingExternal?: boolean }} [options] */
   async saveWordTimingsForNote(notePath, tuples, options = {}) {
     if (!notePath || !Array.isArray(tuples) || !tuples.length || !this.timingStore) return;
     await this.timingStore.saveForNote(notePath, tuples, options);
     this.playbackHighlighter?.invalidateNote?.(notePath);
   }
 
+  /** @param {string} [notePath]
+   * @returns {Promise<{ notePath: string; text: string }>} */
   async readNoteMarkdownText(notePath) {
     const cleanPath = safeNormalizePath(notePath || this.app?.workspace?.getActiveFile?.()?.path || "");
     if (!cleanPath) return { notePath: "", text: "" };
@@ -1457,7 +1502,7 @@ export default class AvakPlugin extends Plugin {
         return { notePath: cleanPath, text: leaf.view.editor.getValue() || "" };
       }
     }
-    const tfile = this.app?.vault?.getAbstractFileByPath?.(cleanPath);
+    const tfile = /** @type {ObsidianTFile | null} */ (this.app?.vault?.getAbstractFileByPath?.(cleanPath) || null);
     if (tfile && typeof this.app.vault.read === "function") {
       try {
         const text = await this.app.vault.read(tfile);
@@ -1467,6 +1512,9 @@ export default class AvakPlugin extends Plugin {
     return { notePath: cleanPath, text: "" };
   }
 
+  /** @param {string} [notePath]
+   * @param {number} [mediaDurationSec]
+   * @returns {Promise<{ notePath: string; tuples: AvakWordTuple[] }>} */
   async computeAlignedTuplesForNote(notePath = "", mediaDurationSec = 0) {
     const { notePath: cleanPath, text: docText } = await this.readNoteMarkdownText(notePath);
     if (!cleanPath || !docText.trim()) return { notePath: cleanPath, tuples: [] };
@@ -1497,6 +1545,9 @@ export default class AvakPlugin extends Plugin {
     return { notePath: cleanPath, tuples: freshTuples };
   }
 
+  /** @param {string} [notePath]
+   * @param {number} [mediaDurationSec]
+   * @returns {Promise<boolean>} */
   async resyncTimingsForNote(notePath = "", mediaDurationSec = 0) {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const dur = mediaDurationSec || (this.miniPlayer?.mediaEl && Number.isFinite(this.miniPlayer.mediaEl.duration) ? this.miniPlayer.mediaEl.duration : 0);
@@ -1528,6 +1579,10 @@ export default class AvakPlugin extends Plugin {
     return true;
   }
 
+  /** @param {string} [notePath]
+   * @param {string} [format]
+   * @param {number} [mediaDurationSec]
+   * @returns {Promise<string>} */
   async exportSyncFileForNote(notePath = "", format = "srt", mediaDurationSec = 0) {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const dur = mediaDurationSec || (this.miniPlayer?.mediaEl && Number.isFinite(this.miniPlayer.mediaEl.duration) ? this.miniPlayer.mediaEl.duration : 0);
@@ -1564,6 +1619,7 @@ export default class AvakPlugin extends Plugin {
     return "";
   }
 
+  /** @param {string} [notePath] */
   importSyncFileForNote(notePath = "") {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const cleanPath = safeNormalizePath(notePath || this.app?.workspace?.getActiveFile?.()?.path || "");
@@ -1612,6 +1668,9 @@ export default class AvakPlugin extends Plugin {
     input.click();
   }
 
+  /** @param {MouseEvent | Event | null} evt
+   * @param {string} [notePath]
+   * @param {number} [mediaDurationSec] */
   openSyncFileMenu(evt, notePath = "", mediaDurationSec = 0) {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const cleanPath = safeNormalizePath(notePath || this.app?.workspace?.getActiveFile?.()?.path || "");
@@ -1672,6 +1731,8 @@ export default class AvakPlugin extends Plugin {
   }
 
 
+  /** @param {string} notePath
+   * @param {AvakMediaMeta} [meta] */
   bindAudioToNote(notePath, meta = {}) {
     const cleanPath = safeNormalizePath(notePath || "");
     if (!cleanPath) return;
@@ -1703,6 +1764,8 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {string} notePath
+   * @returns {AvakMediaMeta | null} */
   resolveFrontmatterAudioForNote(notePath) {
     const rawTarget = readAudioPathFromNoteFrontmatter(
       this.app,
@@ -1719,7 +1782,7 @@ export default class AvakPlugin extends Plugin {
       }
     }
     const cleanRawVault = safeNormalizePath(rawTarget);
-    const directVault = cleanRawVault ? this.app?.vault?.getAbstractFileByPath?.(cleanRawVault) : null;
+    const directVault = /** @type {ObsidianTFile | null} */ (cleanRawVault ? this.app?.vault?.getAbstractFileByPath?.(cleanRawVault) : null);
     if (directVault) {
       return { vaultPath: directVault.path, title: directVault.name, fromFrontmatter: true };
     }
@@ -1750,6 +1813,8 @@ export default class AvakPlugin extends Plugin {
     return { vaultPath: rawTarget, title: targetBase, fromFrontmatter: true };
   }
 
+  /** @param {string} [notePath]
+   * @returns {AvakMediaMeta | null} */
   resolveMediaForNote(notePath = "") {
     const cleanPath = safeNormalizePath(notePath || "");
 
@@ -1789,6 +1854,8 @@ export default class AvakPlugin extends Plugin {
     return null;
   }
 
+  /** @param {string} [title]
+   * @returns {string} */
   normalizeSectionKey(title = "") {
     let s = String(title || "").trim();
     if (!s) return "";
@@ -1797,6 +1864,8 @@ export default class AvakPlugin extends Plugin {
     return s.replace(/[*_`~]/g, "").trim().toLowerCase();
   }
 
+  /** @param {HTMLElement | null} pillEl
+   * @returns {AvakSectionContext | null} */
   extractReadingViewSectionContext(pillEl) {
     try {
       if (!pillEl) return null;
@@ -1836,6 +1905,9 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {string} notePath
+   * @param {string} sectionTitle
+   * @param {AvakMediaMeta} [meta] */
   bindSectionAudioToNote(notePath, sectionTitle, meta = {}) {
     const cleanPath = safeNormalizePath(notePath || "");
     const key = this.normalizeSectionKey(sectionTitle);
@@ -1875,6 +1947,9 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {string} [notePath]
+   * @param {AvakSectionContext | null} [context]
+   * @returns {AvakMediaMeta | null} */
   resolveSectionMediaForNote(notePath = "", context = null) {
     if (!context) return null;
     const cleanPath = safeNormalizePath(notePath || "");
@@ -1886,7 +1961,7 @@ export default class AvakPlugin extends Plugin {
         if (linked) return { vaultPath: linked.path, title: linked.name };
       }
       const normLink = safeNormalizePath(rawLink);
-      const direct = normLink ? this.app?.vault?.getAbstractFileByPath?.(normLink) : null;
+      const direct = /** @type {ObsidianTFile | null} */ (normLink ? this.app?.vault?.getAbstractFileByPath?.(normLink) : null);
       if (direct) return { vaultPath: direct.path, title: direct.name };
       const base = rawLink.split(/[\\/]/).pop()?.toLowerCase() || "";
       if (base && this.app?.vault?.getFiles) {
@@ -1950,6 +2025,9 @@ export default class AvakPlugin extends Plugin {
     return null;
   }
 
+  /** @param {number} seconds
+   * @param {string} [notePath]
+   * @param {AvakSectionContext | null} [context] */
   playTimestampFromNote(seconds, notePath = "", context = null) {
     if (notePath && !this.guardFolderAllowed(notePath, true)) return;
     preserveScrollPositions(this.app);
@@ -1973,6 +2051,7 @@ export default class AvakPlugin extends Plugin {
     });
   }
 
+  /** @param {{ notePath?: string; time?: number; autoPlay?: boolean; openChooser?: boolean }} [options] */
   openAudioReviewPlayer(options = {}) {
     const notePath = options.notePath || this.app?.workspace?.getActiveFile?.()?.path || "";
     if (notePath && !this.guardFolderAllowed(notePath, true)) return;
@@ -1992,6 +2071,10 @@ export default class AvakPlugin extends Plugin {
     });
   }
 
+  /** @param {number} seconds
+   * @param {ObsidianEditor | null} [explicitEditor]
+   * @param {string} [optionalLabel]
+   * @returns {boolean} */
   insertTimestampAtCursor(seconds, explicitEditor = null, optionalLabel = "") {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const view = resolveActiveMarkdownView(this.app);
@@ -2045,6 +2128,8 @@ export default class AvakPlugin extends Plugin {
     return true;
   }
 
+  /** @param {ObsidianEditor | null} [explicitEditor]
+   * @returns {boolean} */
   stampCurrentPlayerTime(explicitEditor = null) {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     if (!this.miniPlayer?.isOpen || !this.miniPlayer?.hasLoadedMedia?.()) {
@@ -2055,6 +2140,9 @@ export default class AvakPlugin extends Plugin {
     return this.insertTimestampAtCursor(this.miniPlayer.getCurrentSeconds(), explicitEditor);
   }
 
+  /** @param {number} deltaSec
+   * @param {ObsidianEditor | null} [explicitEditor]
+   * @returns {number} */
   shiftTimestampsInActiveNote(deltaSec, explicitEditor = null) {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const editor = explicitEditor || resolveActiveMarkdownEditor(this.app);
@@ -2125,6 +2213,8 @@ export default class AvakPlugin extends Plugin {
     return updated;
   }
 
+  /** @param {File | null} file
+   * @returns {string} */
   registerSessionMedia(file) {
     if (!file) return "";
     const sid = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -2146,10 +2236,15 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {string} filePath
+   * @param {number} [seconds]
+   * @param {string} [title] */
   openAudioPlayerAt(filePath, seconds = 0, title = "") {
     this.miniPlayer?.openAndPlay({ file: filePath, time: seconds, title });
   }
 
+  /** @param {ObsidianEditor | null} [explicitEditor]
+   * @returns {number} */
   stripTimestampsInActiveNote(explicitEditor = null) {
     const fa = (this.settings?.uiLanguage || "fa") === "fa";
     const editor = explicitEditor || resolveActiveMarkdownEditor(this.app);
@@ -2209,6 +2304,7 @@ export default class AvakPlugin extends Plugin {
     return removed;
   }
 
+  /** @param {AvakWhatsNewOptions} [options] */
   openWhatsNewModal(options = {}) {
     new AvakWhatsNewModal(this.app, this, options).open();
   }
@@ -2251,6 +2347,7 @@ export default class AvakPlugin extends Plugin {
     return null;
   }
 
+  /** @param {string} [fromVault] */
   async handleRemoteStopRequest(fromVault = "") {
     const active = this.getActiveTaskKind();
     if (!active) {
@@ -2276,6 +2373,8 @@ export default class AvakPlugin extends Plugin {
     );
   }
 
+  /** @param {string} [nextKind]
+   * @returns {Promise<boolean>} */
   async confirmStopActiveTask(nextKind = "live") {
     const localActive = this.getActiveTaskKind();
     const remoteLock = !localActive ? this.coordinator?.readRemoteLock() : null;
@@ -2341,6 +2440,9 @@ export default class AvakPlugin extends Plugin {
     return true;
   }
 
+  /** @param {AvakEditorTarget | null} a
+   * @param {AvakEditorTarget | null} b
+   * @returns {boolean} */
   isDifferentTarget(a, b) {
     if (!a || !b) return false;
     if (a.type !== b.type) return true;
@@ -2352,6 +2454,7 @@ export default class AvakPlugin extends Plugin {
     return false;
   }
 
+  /** @param {AvakEditorTarget} target */
   openFloatingMicForTarget(target) {
     this.syncRecognitionConfig();
     if (this.inlineRecorder) return;
@@ -2383,6 +2486,7 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {{ directMode?: boolean; language?: string; recordAudio?: boolean; sourceStream?: MediaStream | null; micPosition?: string; autoStart?: boolean }} [options] */
   async toggleOrOpenRecorder(options = {}) {
     this.syncRecognitionConfig();
     const workEverywhere = this.settings.workEverywhere !== false;
@@ -2439,23 +2543,31 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {ObsidianTFolder | null | undefined} folder
+   * @param {boolean} [recursive]
+   * @returns {ObsidianTFile[]} */
   collectMediaFilesFromFolder(folder, recursive = true) {
     if (!folder || !Array.isArray(folder.children)) return [];
+    /** @type {ObsidianTFile[]} */
     const out = [];
+    /** @param {ObsidianTAbstractFile | null | undefined} node */
     const visit = (node) => {
       if (!node) return;
-      if (Array.isArray(node.children)) {
+      if ("children" in node && Array.isArray(/** @type {ObsidianTFolder} */ (node).children)) {
         if (!recursive && node !== folder) return;
-        const sorted = node.children.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+        const sorted = /** @type {ObsidianTFolder} */ (node).children.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
         for (const child of sorted) visit(child);
       } else if (isVaultMediaFile(node)) {
-        out.push(node);
+        out.push(/** @type {ObsidianTFile} */ (node));
       }
     };
     visit(folder);
     return out;
   }
 
+  /** @param {ObsidianTFolder} folder
+   * @param {boolean} [recursive]
+   * @param {Record<string, unknown>} [options] */
   async openVaultFolderInTranscriber(folder, recursive = true, options = {}) {
     const uiText = getUiText(this.settings.uiLanguage);
     const mediaFiles = this.collectMediaFilesFromFolder(folder, recursive);
@@ -2463,6 +2575,7 @@ export default class AvakPlugin extends Plugin {
       avakNotice(uiText.noMediaInFolder, { type: "warning" });
       return;
     }
+    /** @type {File[]} */
     const loaded = [];
     for (const tfile of mediaFiles) {
       try {
@@ -2477,6 +2590,8 @@ export default class AvakPlugin extends Plugin {
     await this.openFileTranscriber({ ...options, preselectedFiles: loaded });
   }
 
+  /** @param {ObsidianTFile | null} tfile
+   * @param {Record<string, unknown>} [options] */
   async openVaultFileInTranscriber(tfile, options = {}) {
     if (!tfile) return;
     const uiText = getUiText(this.settings.uiLanguage);
@@ -2492,6 +2607,7 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {{ language?: string; preselectedFile?: File | null; preselectedFiles?: File[] | null; autoOpenPicker?: boolean }} [options] */
   async openFileTranscriber(options = {}) {
     this.syncRecognitionConfig();
     if (this.getActiveTaskKind() || this.coordinator?.readRemoteLock()) {
@@ -2549,6 +2665,11 @@ export default class AvakPlugin extends Plugin {
     syncAvakFloatingStack();
   }
 
+  /** @param {File} file
+   * @param {string} language
+   * @param {AvakFileRange | null} range
+   * @param {AvakEditorTarget | null} target
+   * @param {{ includeTimestamps?: boolean; addAudioToFrontmatter?: boolean; copyFileToVault?: boolean; preloadedBuffer?: ArrayBuffer | null }} [extraOpts] */
   async startBackgroundFileTranscription(file, language, range, target, extraOpts = {}) {
     this.removeFileProgressBar();
     const fa = this.settings.uiLanguage === "fa";
@@ -2645,6 +2766,7 @@ export default class AvakPlugin extends Plugin {
     if (target) target.appendToEnd = true;
     let queuedAnyInsert = false;
 
+    /** @param {string} chunkText */
     const enqueueLiveInsert = (chunkText) => {
       const clean = stripFeedTrailingPeriods(chunkText);
       if (!clean) return;
@@ -2781,6 +2903,10 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @param {Iterable<File>} files
+   * @param {string} language
+   * @param {AvakEditorTarget | null} target
+   * @param {{ batchOutputMode?: string; includeTimestamps?: boolean; addAudioToFrontmatter?: boolean; copyFileToVault?: boolean; preloadedBuffers?: Array<ArrayBuffer | null> }} [extraOpts] */
   async startBackgroundBatchTranscription(files, language, target, extraOpts = {}) {
     const fileList = Array.from(files || []).filter(Boolean);
     if (!fileList.length) return;
@@ -2893,6 +3019,8 @@ export default class AvakPlugin extends Plugin {
 
     if (target) target.appendToEnd = true;
 
+    /** @param {string} chunkText
+     * @param {boolean} [isNewBlock] */
     const enqueueInsert = (chunkText, isNewBlock = false) => {
       if (!insertIntoActiveNote || !chunkText) return;
       insertQueue = insertQueue
@@ -3032,6 +3160,7 @@ export default class AvakPlugin extends Plugin {
       }
 
       await insertQueue;
+      /** @type {string[]} */
       const summaryParts = [];
       if (batchCancelled) {
         summaryParts.push(

@@ -13,7 +13,7 @@ export class AudioCapture {
     this.workletNode = null;
     /** @type {GainNode | null} */
     this.silentGain = null;
-    /** @type {ScriptProcessorNode | null} */
+    /** @type {AvakFallbackAudioNode | null} */
     this.fallbackNode = null;
     /** @type {string | null} */
     this.workletUrl = null;

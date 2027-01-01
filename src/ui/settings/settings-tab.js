@@ -138,6 +138,7 @@ export class AvakSettingTab extends PluginSettingTab {
     const panel = this.panelEl;
 
     // پیدا کردن کانتینر اسکرول‌دار واقعی (در دسکتاپ معمولاً containerEl و در موبایل والد آن)
+    /** @type {Array<{ el: HTMLElement; top: number }>} */
     const scrollTargets = [];
     if (preserveScroll) {
       let cur = this.containerEl;

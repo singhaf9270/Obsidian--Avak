@@ -136,6 +136,7 @@ export class AvakMiniPlayer {
     else syncAvakFloatingStack();
   }
 
+  /** @param {AvakMiniPlayerOpenOptions} [opts] */
   async openAndPlay({
     file = "",
     localPath = "",
@@ -247,6 +248,7 @@ export class AvakMiniPlayer {
     bar.className = "vt-mini-player";
     bar.setAttribute("dir", fa ? "rtl" : "ltr");
 
+    /** @param {HTMLElement} btn */
     const keepEditorFocus = (btn) => {
       btn.addEventListener("mousedown", (e) => e.preventDefault());
       btn.addEventListener("pointerdown", (e) => {
@@ -598,6 +600,7 @@ export class AvakMiniPlayer {
     return Boolean(ok);
   }
 
+  /** @param {string} title */
   showEmptyReviewState(title) {
     this.disposeMedia();
     if (this.titleEl) this.titleEl.textContent = title;
@@ -823,6 +826,7 @@ export class AvakMiniPlayer {
       const list = document.createElement("div");
       list.className = "vt-media-list is-compact";
 
+      /** @param {string} [q] */
       const renderVaultList = (q = "") => {
         list.empty();
         const needle = q.trim().toLowerCase();
@@ -947,6 +951,9 @@ export class AvakMiniPlayer {
     else syncAvakFloatingStack();
   }
 
+  /** @param {string} label
+   * @param {number} targetSec
+   * @param {string} sid */
   showMissingSourceState(label, targetSec, sid) {
     const fa = this.fa;
     this.titleEl.textContent = label;
@@ -1121,6 +1128,7 @@ export class AvakMiniPlayer {
     else this.mediaEl.pause();
   }
 
+  /** @param {number} deltaSec */
   seekRelative(deltaSec) {
     if (!this.mediaEl) return;
     const dur = Number.isFinite(this.mediaEl.duration) ? this.mediaEl.duration : Infinity;
@@ -1130,6 +1138,7 @@ export class AvakMiniPlayer {
 
   startHighlightTicker() {
     this.stopHighlightTicker();
+    /** @param {number} ts */
     const tick = (ts) => {
       if (!this.mediaEl || this.mediaEl.paused || this.mediaEl.ended) {
         this.hlTickerRaf = null;

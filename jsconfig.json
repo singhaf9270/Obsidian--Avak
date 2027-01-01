@@ -5,7 +5,8 @@
     "moduleResolution": "bundler",
     "baseUrl": ".",
     "allowJs": true,
-    "checkJs": false
+    "checkJs": false,
+    "strictNullChecks": true
   },
   "include": [
     "src/**/*.js",

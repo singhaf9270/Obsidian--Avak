@@ -13,6 +13,7 @@ export function parseVoiceCommands(rawText) {
   const key = String(rawText ?? DEFAULT_VOICE_COMMANDS_TEXT);
   if (key === _cachedVoiceCommandsKey) return _cachedVoiceCommandsRules;
   const lines = key.split(/\r?\n/);
+  /** @type {AvakVoiceCommandRule[]} */
   const rules = [];
   for (const line of lines) {
     const trimmed = line.trim();

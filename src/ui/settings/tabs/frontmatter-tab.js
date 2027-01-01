@@ -67,6 +67,7 @@ export function renderFrontmatterTab(panel, t, fa) {
     });
 
     const presetSeg = topBar.createDiv({ cls: "vt-fm-seg" });
+    /** @type {Array<{ preset: { id: string; template: string }; btn: HTMLButtonElement }>} */
     const presetBtns = [];
     let fmTextarea = null;
 
@@ -131,6 +132,7 @@ export function renderFrontmatterTab(panel, t, fa) {
 
     // Clean Flat Variable Strip (Quick Essential Tokens + Expandable More Drawer)
     const varsBar = studio.createDiv({ cls: "vt-fm-vars-bar" });
+    /** @param {string} token */
     const insertToken = async (token) => {
       if (!fmTextarea) return;
       const start = fmTextarea.selectionStart ?? fmTextarea.value.length;

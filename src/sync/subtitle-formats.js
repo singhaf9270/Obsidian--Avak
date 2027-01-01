@@ -31,6 +31,7 @@ export function parseSubtitleTimestamp(raw) {
  * @returns {AvakSyncCue[]} */
 export function groupTuplesIntoSyncCues(tuples, maxWordsPerCue = 14, maxCueDurationSec = 7) {
   if (!Array.isArray(tuples) || !tuples.length) return [];
+  /** @type {AvakSyncCue[]} */
   const cues = [];
   let cur = null;
 
@@ -111,6 +112,7 @@ export function parseSrtOrVttToTuples(rawText) {
   const text = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   if (!text.trim()) return [];
   const blocks = text.split(/\n{2,}/);
+  /** @type {AvakWordTuple[]} */
   const out = [];
   const sentState = { id: 0 };
 
@@ -150,28 +152,40 @@ export function parseSrtOrVttToTuples(rawText) {
 /** @param {string} rawText
  * @returns {AvakWordTuple[]} */
 export function parseSyncJsonToTuples(rawText) {
+  /** @type {AvakSyncJsonFile | unknown[] | null} */
   let parsed = null;
   try {
-    parsed = /** @type {Record<string, unknown>} */ (JSON.parse(String(rawText || "").replace(/^\uFEFF/, "")));
+    parsed = /** @type {AvakSyncJsonFile | unknown[]} */ (JSON.parse(String(rawText || "").replace(/^\uFEFF/, "")));
   } catch {
     return [];
   }
   if (!parsed) return [];
 
-  // Raw tuple array: [["word", startCs, endCs, sid], ...]
-  if (Array.isArray(parsed)) {
-    return parsed
-      .filter((t) => Array.isArray(t) && t.length >= 3 && String(t[0] || "").trim())
-      .map((t) => [
+  /** @param {unknown[]} arr
+   * @returns {AvakWordTuple[]} */
+  const normalizeTupleList = (arr) => {
+    /** @type {AvakWordTuple[]} */
+    const res = [];
+    for (const item of arr) {
+      if (!Array.isArray(item)) continue;
+      const t = /** @type {unknown[]} */ (item);
+      if (t.length < 3 || !String(t[0] || "").trim()) continue;
+      res.push([
         String(t[0]).trim(),
         Math.max(0, Math.round(Number(t[1]) || 0)),
         Math.max(0, Math.round(Number(t[2]) || 0)),
         Math.max(0, Math.round(Number(t[3]) || 0)),
       ]);
+    }
+    return res;
+  };
+
+  if (Array.isArray(parsed)) {
+    return normalizeTupleList(parsed);
   }
 
-  // Structured avak-sync JSON with cues (supports user editing cue.text directly!)
   if (Array.isArray(parsed.cues)) {
+    /** @type {AvakWordTuple[]} */
     const out = [];
     const sentState = { id: 0 };
     for (const cue of parsed.cues) {
@@ -181,10 +195,12 @@ export function parseSyncJsonToTuples(rawText) {
       const cueText = String(cue.text || "").trim();
       const cueWords = Array.isArray(cue.words) ? cue.words : null;
 
-      // Check if cue.text still matches cue.words; if user edited cue.text, re-distribute timing cleanly!
       let useExactWords = false;
       if (cueWords && cueWords.length && cueText) {
-        const wordsNorm = cueWords.map((w) => normalizeSyncWordToken(Array.isArray(w) ? w[0] : "")).filter(Boolean).join(" ");
+        const wordsNorm = cueWords
+          .map((w) => normalizeSyncWordToken(Array.isArray(w) ? /** @type {unknown[]} */ (w)[0] : ""))
+          .filter(Boolean)
+          .join(" ");
         const textNorm = cueText.split(/\s+/).map(normalizeSyncWordToken).filter(Boolean).join(" ");
         if (wordsNorm && wordsNorm === textNorm) {
           useExactWords = true;
@@ -193,10 +209,12 @@ export function parseSyncJsonToTuples(rawText) {
         useExactWords = true;
       }
 
-      if (useExactWords) {
+      if (useExactWords && cueWords) {
         const sid = sentState.id++;
-        for (const w of cueWords) {
-          if (!Array.isArray(w) || !String(w[0] || "").trim()) continue;
+        for (const rawW of cueWords) {
+          if (!Array.isArray(rawW)) continue;
+          const w = /** @type {unknown[]} */ (rawW);
+          if (!String(w[0] || "").trim()) continue;
           const sCs = Math.max(0, Math.round(Number(w[1]) || 0));
           const eCs = Math.max(sCs + 5, Math.round(Number(w[2]) || sCs + 20));
           out.push([String(w[0]).trim(), sCs, eCs, sid]);
@@ -210,7 +228,7 @@ export function parseSyncJsonToTuples(rawText) {
   }
 
   if (Array.isArray(parsed.w)) {
-    return parseSyncJsonToTuples(JSON.stringify(parsed.w));
+    return normalizeTupleList(parsed.w);
   }
   return [];
 }

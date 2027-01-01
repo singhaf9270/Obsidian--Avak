@@ -178,6 +178,7 @@ export function buildFrontmatterBlock(app, settings, meta = {}) {
   };
 
   const AUDIO_KEYS = new Set(["audio", "audio_link", "audio_path", "audio_name"]);
+  /** @type {string[]} */
   const outLines = [];
   for (const line of template.split(/\r?\n/)) {
     // If line references an audio token and no audio link exists for this note, cleanly omit that YAML line

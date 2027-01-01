@@ -5,6 +5,8 @@ import { ensureFolderExists, safeNormalizePath } from "../utils/folder-filter.js
 import { MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import { parseFrontmatterAudioValue } from "../utils/media.js";
 
+/** @param {string} [title]
+ * @returns {string} */
 function normalizeSyncSectionKey(title = "") {
   let s = String(title || "").trim();
   if (!s) return "";
@@ -13,6 +15,8 @@ function normalizeSyncSectionKey(title = "") {
   return s.replace(/[*_`~]/g, "").trim().toLowerCase();
 }
 
+/** @param {string} [key]
+ * @returns {string} */
 function stripMediaExtKey(key = "") {
   return String(key || "").replace(MEDIA_EXTENSIONS_RE, "").trim();
 }
@@ -49,13 +53,15 @@ export class AvakWordTimingStore {
     return normalizePath(`${this.getDataFolderPath()}/${encodeURIComponent(clean)}.json`);
   }
 
+  /** @returns {Promise<Record<string, AvakTimingNoteEntry>>} */
   async readLegacyData() {
+    /** @type {Record<string, AvakTimingNoteEntry>} */
     let legacy = {};
     const legacyPath = this.getLegacyStorageFilePath();
     try {
       if (legacyPath && await this.app.vault.adapter.exists(legacyPath)) {
         const parsed = /** @type {unknown} */ (JSON.parse(await this.app.vault.adapter.read(legacyPath) || "{}"));
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) legacy = parsed;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) legacy = /** @type {Record<string, AvakTimingNoteEntry>} */ (parsed);
       }
     } catch { /* Keep the original file if it cannot be read safely. */ }
     try {
@@ -63,7 +69,7 @@ export class AvakWordTimingStore {
         const raw = this.app.loadLocalStorage(AVAK_SYNC_TIMINGS_LS_KEY);
         const parsed = typeof raw === "string" ? /** @type {unknown} */ (JSON.parse(raw)) : raw;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          legacy = { ...parsed, ...legacy };
+          legacy = { .../** @type {Record<string, AvakTimingNoteEntry>} */ (parsed), ...legacy };
         }
       }
     } catch { /* ignored */ }
@@ -83,11 +89,11 @@ export class AvakWordTimingStore {
           for (const filePath of listing?.files || []) {
             if (!filePath.toLowerCase().endsWith(".json")) continue;
             try {
-              const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(await adapter.read(filePath)));
+              const parsed = /** @type {Partial<AvakTimingNoteEntry> & { notePath?: string }} */ (JSON.parse(await adapter.read(filePath)));
               const notePath = safeNormalizePath(parsed?.notePath || decodeURIComponent(filePath.slice(folder.length + 1, -5)));
               if (notePath && parsed && typeof parsed === "object") {
                 const { notePath: _ignored, ...entry } = parsed;
-                this.data[notePath] = entry;
+                this.data[notePath] = /** @type {AvakTimingNoteEntry} */ (entry);
               }
             } catch { /* Ignore one damaged file without blocking other notes. */ }
           }
@@ -169,6 +175,7 @@ export class AvakWordTimingStore {
     if (next === previous) return true;
     await ensureFolderExists(this.app.vault, next);
     const adapter = this.app.vault.adapter;
+    /** @type {string[]} */
     const written = [];
     for (const [notePath, entry] of Object.entries(this.data)) {
       const target = normalizePath(`${next}/${encodeURIComponent(notePath)}.json`);
@@ -219,7 +226,7 @@ export class AvakWordTimingStore {
 
     // 1) Explicit frontmatter `sync` property if user linked one
     try {
-      const tfile = this.app.vault.getAbstractFileByPath(cleanNote);
+      const tfile = /** @type {ObsidianTFile | null} */ (this.app.vault.getAbstractFileByPath(cleanNote));
       const fm = tfile ? this.app.metadataCache?.getFileCache?.(tfile)?.frontmatter : null;
       if (fm && fm.sync) {
         const rawSync = parseFrontmatterAudioValue(fm.sync);
@@ -227,7 +234,7 @@ export class AvakWordTimingStore {
           const linked = this.app.metadataCache?.getFirstLinkpathDest?.(rawSync, cleanNote);
           if (linked) return linked;
           const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(rawSync));
-          if (direct && !Array.isArray(direct.children)) return direct;
+          if (direct && !("children" in direct)) return /** @type {ObsidianTFile} */ (direct);
         }
       }
     } catch { /* ignored */ }
@@ -245,7 +252,7 @@ export class AvakWordTimingStore {
       for (const ext of exts) {
         const candidate = folder ? normalizePath(`${folder}/${baseName}${ext}`) : normalizePath(`${baseName}${ext}`);
         const f = this.app.vault.getAbstractFileByPath(candidate);
-        if (f && !Array.isArray(f.children)) return f;
+        if (f && !("children" in f)) return /** @type {ObsidianTFile} */ (f);
       }
     }
     return null;
@@ -270,7 +277,7 @@ export class AvakWordTimingStore {
       await ensureFolderExists(this.app.vault, folder);
     }
 
-    const existing = this.app.vault.getAbstractFileByPath(targetPath);
+    const existing = /** @type {ObsidianTFile | null} */ (this.app.vault.getAbstractFileByPath(targetPath));
     if (existing && typeof this.app.vault.modify === "function") {
       await this.app.vault.modify(existing, content);
     } else if (typeof this.app.vault.create === "function") {

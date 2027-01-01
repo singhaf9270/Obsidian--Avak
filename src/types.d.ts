@@ -1,9 +1,7 @@
 import type {
   App,
-  DataAdapter,
   Editor,
   EditorPosition,
-  EventRef,
   FuzzyMatch,
   MarkdownView,
   Notice,
@@ -14,7 +12,6 @@ import type {
   TFile,
   TFolder,
   Vault,
-  Workspace,
 } from "obsidian";
 import type { DecorationSet, EditorView } from "@codemirror/view";
 import type { StateEffectType, StateField } from "@codemirror/state";
@@ -88,6 +85,90 @@ declare global {
   type ObsidianNotice = Notice;
   type ObsidianFuzzyMatch<T> = FuzzyMatch<T>;
   type CmEditorView = EditorView;
+
+  interface AvakFallbackAudioEvent {
+    inputBuffer: AudioBuffer;
+    outputBuffer: AudioBuffer;
+  }
+
+  interface AvakFallbackAudioNode extends AudioNode {
+    onaudioprocess: ((ev: AvakFallbackAudioEvent) => void) | null;
+  }
+
+  interface AvakSyncJsonCue {
+    start?: number;
+    end?: number;
+    text?: string;
+    words?: unknown[];
+  }
+
+  interface AvakSyncJsonFile {
+    cues?: AvakSyncJsonCue[];
+    w?: unknown[];
+  }
+
+  interface AvakTimingNoteEntry {
+    t: number;
+    w: AvakWordTuple[];
+    sections?: Record<string, { t: number; w: AvakWordTuple[] }>;
+  }
+
+  interface AvakApiStartOptions {
+    language?: string;
+    liveInsert?: boolean;
+    recordAudio?: boolean;
+    stripFeedPeriods?: boolean;
+    onStatus?(status: string): void;
+    onDownloadProgress?(progress: AvakDownloadProgress | null): void;
+    onStateChange?(state: string): void;
+    onVolume?(rms: number): void;
+    onDurationTick?(sec: number): void;
+    onTranscript?(text: string, detail: { committed: string; partial: string }): void;
+    onError?(msg: string): void;
+  }
+
+  interface AvakApiStopOptions {
+    saveToVault?: boolean;
+    skipAutoSave?: boolean;
+    audioFolder?: string;
+  }
+
+  interface AvakApiFileOptions {
+    language?: string;
+    range?: AvakFileRange | null;
+    vaultFilePath?: string;
+    includeTimestamps?: boolean;
+    saveToVault?: boolean;
+    skipAutoSave?: boolean;
+    onStatus?(status: string): void;
+    onDownloadProgress?(progress: AvakDownloadProgress | null): void;
+    onProgress?(progress: AvakFileProgress): void;
+    onTranscript?(text: string, detail: { committed: string; partial: string }): void;
+    onError?(msg: string): void;
+  }
+
+  interface AvakApiBatchFileOptions {
+    language?: string;
+    includeTimestamps?: boolean;
+    saveToVault?: boolean;
+    skipAutoSave?: boolean;
+    stopOnError?: boolean;
+    onFileStart?(info: { index: number; total: number; file: File; name: string }): void;
+    onStatus?(status: string, ctx: { index: number; total: number; file: File }): void;
+    onDownloadProgress?(progress: AvakDownloadProgress | null): void;
+    onFileProgress?(progress: AvakFileProgress & { index: number; total: number; file: File }): void;
+    onTranscript?(text: string, detail: { committed: string; partial: string; index: number; total: number; file: File }): void;
+    onFileError?(msg: string, ctx: { index: number; total: number; file: File; info?: AvakCrashInfo }): void;
+    onFileComplete?(entry: { index: number; name: string; baseName: string; text: string; error: string | null }): void;
+  }
+
+  interface AvakQueueDragState {
+    mode: string;
+    pointerId: number;
+    startX: number;
+    initStart: number;
+    initEnd: number;
+  }
 
   interface Window {
     AvakAPI?: AvakPublicApi;
@@ -788,7 +869,7 @@ declare global {
     proxySource: MediaElementAudioSourceNode | null;
     proxySilentGain: GainNode | null;
     proxyWorklet: AudioWorkletNode | null;
-    proxyFallback: ScriptProcessorNode | null;
+    proxyFallback: AvakFallbackAudioNode | null;
     proxySyncTimer: number | null;
     cursorSample: number;
     pcm: Float32Array | null;
@@ -1041,20 +1122,20 @@ declare global {
       getDateTokens(date?: Date, opts?: { calendarType?: string; usePersianNumbers?: boolean; hijriBasis?: string }): AvakDateTokens;
       buildFrontmatter(meta?: Record<string, unknown>): string;
     };
-    startRecording(options?: Record<string, unknown>): Promise<void>;
-    stopRecording(options?: Record<string, unknown>): Promise<AvakStopResult | null>;
+    startRecording(options?: AvakApiStartOptions): Promise<void>;
+    stopRecording(options?: AvakApiStopOptions): Promise<AvakStopResult | null>;
     cancelRecording(): Promise<void>;
-    toggleRecording(options?: Record<string, unknown>): Promise<AvakStopResult | null>;
+    toggleRecording(options?: AvakApiStartOptions & AvakApiStopOptions): Promise<AvakStopResult | null>;
     dictate(options?: AvakDictationOptions): Promise<string | null>;
     attachToInput(inputEl: HTMLElement, options?: AvakAttachInputOptions): AvakAttachInputController;
     openRecorder(options?: Record<string, unknown>): void;
     closeRecorder(): Promise<void>;
     openFileTranscriber(): void;
-    transcribeFile(file: File, options?: Record<string, unknown>): Promise<string>;
-    transcribeVaultFile(fileOrPath: TFile | string, options?: Record<string, unknown>): Promise<string>;
+    transcribeFile(file: File, options?: AvakApiFileOptions): Promise<string>;
+    transcribeVaultFile(fileOrPath: TFile | string, options?: AvakApiFileOptions): Promise<string>;
     openBatchTranscriber(options?: Record<string, unknown>): void;
-    transcribeFiles(files: Iterable<File>, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
-    transcribeVaultFiles(filesOrPaths: Iterable<TFile | string>, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+    transcribeFiles(files: Iterable<File>, options?: AvakApiBatchFileOptions): Promise<Record<string, unknown>>;
+    transcribeVaultFiles(filesOrPaths: Iterable<TFile | string>, options?: AvakApiBatchFileOptions): Promise<Record<string, unknown>>;
     cancelFileTranscription(): void;
     on(eventName: string, callback: (...args: unknown[]) => unknown): () => void;
     playAudioAt(filePath: string, seconds?: number, title?: string): void;

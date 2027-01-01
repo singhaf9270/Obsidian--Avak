@@ -263,6 +263,7 @@ export class RecognitionManager {
     const streamNowAbs = this.mapStreamRelSecToMediaSec(state, pushedSec);
     const rawWordsInput = Array.isArray(event?.words) ? event.words : null;
 
+    /** @type {Array<{ text: string; startSec: number | null; endSec: number | null }>} */
     let absWords = [];
     if (rawWordsInput && rawWordsInput.length > 0) {
       for (const w of rawWordsInput) {
@@ -315,6 +316,7 @@ export class RecognitionManager {
       }
     } else {
       // Fill any gaps in word-level timestamps smoothly via interpolation
+      /** @type {number[]} */
       const known = [];
       for (let i = 0; i < absWords.length; i++) {
         if (absWords[i].startSec !== null) known.push(i);
@@ -380,7 +382,9 @@ export class RecognitionManager {
     }
 
     // Split long utterances into readable, complete subtitle phrases (max ~12 words)
+    /** @type {AvakSubtitleCue[]} */
     const cues = [];
+    /** @type {Array<{ text: string; startSec: number; endSec: number }>} */
     let bucket = [];
     const flushBucket = () => {
       if (!bucket.length) return;
@@ -528,6 +532,7 @@ export class RecognitionManager {
 
     return new Promise((resolve) => {
       let settled = false;
+      /** @param {File | null} file */
       const done = (file) => {
         if (settled) return;
         settled = true;
@@ -805,6 +810,9 @@ export class RecognitionManager {
 
     let updateProxyBackpressure = () => {};
 
+    /** @param {number} sampleSec
+     * @param {number} mediaSec
+     * @param {boolean} [force] */
     const recordTimeAnchor = (sampleSec, mediaSec, force = false) => {
       if (!Number.isFinite(sampleSec) || !Number.isFinite(mediaSec)) return;
       const clampedMedia = state.timeMap.length > 0
@@ -823,6 +831,7 @@ export class RecognitionManager {
       }
     };
 
+    /** @param {Float32Array} pcm */
     const enqueueCapturedPcm = (pcm) => {
       if (state.disposed || this.mediaSubState !== state || !state.proxyCaptureActive) return;
       if (hiddenEl.paused || hiddenEl.seeking || hiddenEl.ended || hiddenEl.readyState < 2) return;
@@ -854,6 +863,8 @@ export class RecognitionManager {
       updateProxyBackpressure();
     };
 
+    /** @param {number} count
+     * @returns {Float32Array} */
     const readQueuedSamples = (count) => {
       const out = new Float32Array(count);
       let written = 0;
@@ -889,7 +900,7 @@ export class RecognitionManager {
         processorOptions: { sampleRatio, chunkSize: 1024 },
       });
       workletNode.port.onmessage = (ev) => {
-        const d = ev.data;
+        const d = /** @type {{ type?: string; pcm?: Float32Array } | null} */ (ev.data);
         if (d?.type === "pcm" && d.pcm instanceof Float32Array) {
           enqueueCapturedPcm(d.pcm);
         }
@@ -944,6 +955,8 @@ export class RecognitionManager {
     // 1) Wait for metadata before seeking/setting playbackRate
     await new Promise((resolve, reject) => {
       let settled = false;
+      /** @param {boolean} ok
+       * @param {Error | null} [err] */
       const done = (ok, err) => {
         if (settled) return;
         settled = true;
@@ -1016,6 +1029,7 @@ export class RecognitionManager {
     };
     applyProxyRate();
 
+    /** @param {boolean} enabled */
     const setWorkletCapture = (enabled) => {
       const next = Boolean(enabled);
       if (state.proxyCaptureActive === next) return;
@@ -1027,6 +1041,7 @@ export class RecognitionManager {
       try { state.proxyWorklet?.port.postMessage({ type: "setCaptureEnabled", enabled: next }); } catch { /* ignored */ }
     };
 
+    /** @param {boolean} shouldRun */
     const setProxyRunning = (shouldRun) => {
       if (state.disposed || this.mediaSubState !== state) return;
       state.proxyWantRunning = Boolean(shouldRun);
@@ -1476,6 +1491,7 @@ export class RecognitionManager {
         return false;
       }
 
+      /** @param {AvakEngineEvent} ev */
       const emitCuesFromEvent = (ev) => {
         const cues = this.buildSubtitleCuesFromCommitEvent(ev, state);
         if (!cues.length) return;
@@ -1551,6 +1567,7 @@ export class RecognitionManager {
       if (!started) {
         state.mode = "capture";
         state.lookaheadSec = 0;
+        /** @param {Float32Array} pcm */
         const pushCapPcm = (pcm) => {
           state.streamPushedSamples += pcm.length;
           this.engine.pushAudioChunk(pcm);
@@ -1579,6 +1596,8 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {string | null} [newLanguage]
+   * @returns {Promise<boolean>} */
   async resetMediaLiveSubtitlesStream(newLanguage = null) {
     const state = this.mediaSubState;
     if (!state) return false;
@@ -1611,6 +1630,7 @@ export class RecognitionManager {
     this.mediaCapture.resume();
   }
 
+  /** @param {{ keepSeq?: boolean; keepBlobCache?: boolean }} [opts] */
   async stopMediaLiveSubtitles({ keepSeq = false, keepBlobCache = false } = {}) {
     if (!keepSeq) this._mediaSubSeq++;
     if (this._mediaStopPromise) return this._mediaStopPromise;
@@ -1704,12 +1724,14 @@ export class RecognitionManager {
     return this.filePaused;
   }
 
+  /** @param {{ cancelled: boolean } | null | undefined} abort */
   async waitIfFilePaused(abort) {
     while (this.filePaused && !abort?.cancelled) {
       await new Promise((resolve) => this._filePauseResolvers.push(resolve));
     }
   }
 
+  /** @param {AvakEditorTarget | ObsidianEditor | HTMLElement | null | undefined} targetOrEditor */
   applyLiveTarget(targetOrEditor) {
     if (!targetOrEditor) return;
     if (targetOrEditor.type === "dom" && targetOrEditor.domEl && targetOrEditor.domEl.isConnected) {
@@ -1727,6 +1749,7 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {AvakEditorTarget | ObsidianEditor | HTMLElement | null} [preferredTarget] */
   syncLiveTargetToCurrent(preferredTarget = null) {
     if (!this.liveInsertInEditor) return;
 
@@ -1797,6 +1820,7 @@ export class RecognitionManager {
     this.callbacks?.onPauseChange?.(true);
   }
 
+  /** @param {AvakEditorTarget | ObsidianEditor | HTMLElement | null} [newTarget] */
   async resumeRecording(newTarget = null) {
     if (!this.isRecording || !this.isPaused) return;
 
@@ -1849,6 +1873,8 @@ export class RecognitionManager {
     this.callbacks?.onPauseChange?.(false);
   }
 
+  /** @param {AvakEditorTarget | ObsidianEditor | HTMLElement | null} [newTarget]
+   * @returns {Promise<boolean>} */
   async togglePauseRecording(newTarget = null) {
     if (this.isPaused) await this.resumeRecording(newTarget);
     else await this.pauseRecording();
@@ -1873,6 +1899,7 @@ export class RecognitionManager {
     this.pendingPartialFn = null;
   }
 
+  /** @param {() => void} fn */
   schedulePartialUiWork(fn) {
     this.pendingPartialFn = fn;
     if (this.pendingPartialRaf !== null) return;
@@ -1893,6 +1920,11 @@ export class RecognitionManager {
     this.recordedSampleCount = 0;
   }
 
+  /** @param {string} text
+   * @param {string} [sourceLabel]
+   * @param {string} [language]
+   * @param {{ audioFrontmatterValue?: string; addAudioToFrontmatter?: boolean }} [extraMeta]
+   * @returns {Promise<string | null>} */
   async saveTranscriptToVault(text, sourceLabel = "voice", language = "", extraMeta = {}) {
     const cleanText = String(text || "").trim();
     if (!cleanText || !this.autoSaveTranscripts || !this.app?.vault) return null;
@@ -1947,6 +1979,8 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {string} folderPath
+   * @param {string} [keepFilePath] */
   async pruneOldTranscriptNotes(folderPath, keepFilePath = "") {
     const limit = Math.max(0, parseInt(this.settings?.maxSavedTranscripts ?? 0, 10) || 0);
     if (!limit || !this.app?.vault || typeof this.app.vault.getMarkdownFiles !== "function") return;
@@ -1987,11 +2021,14 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {string} language
+   * @param {AvakRecognitionCallbacks | AvakTranscribeCallbacks | AvakMediaSubCallbacks | null | undefined} callbacks */
   async ensureEngineReady(language, callbacks) {
     const ui = getUiText(this.uiLanguage || "fa");
     const modelDescriptor = this.modelManager.getModelDescriptor(language);
     if (this.engine.state !== "ready" || this.engine.loadedModelKey !== modelDescriptor.id) {
       callbacks?.onStatus?.(ui.checking);
+      /** @param {AvakDownloadProgress} progress */
       const progressHandler = (progress) => {
         const asset = Object.values(TINYASR_ASSETS).find((item) => item.label === progress.assetLabel);
         const assetLabel = this.uiLanguage === "fa" && asset?.labelFa ? asset.labelFa : progress.assetLabel;
@@ -2006,6 +2043,8 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {boolean} enabled
+   * @param {string} [audioFolder] */
   setRecordAudioEnabled(enabled, audioFolder = "") {
     const next = Boolean(enabled);
     this.recordAudioEnabled = next;
@@ -2029,6 +2068,8 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {boolean} hasAudioSource
+   * @returns {boolean} */
   shouldEmitTimestamps(hasAudioSource) {
     const mode = this.settings?.timestampMode || "auto";
     if (mode === "off") return false;
@@ -2062,6 +2103,7 @@ export class RecognitionManager {
     return this.committedTextCache;
   }
 
+  /** @param {string} piece */
   appendToCommittedChunks(piece) {
     if (!piece) return;
     this.committedChunks.push(piece);
@@ -2087,6 +2129,11 @@ export class RecognitionManager {
     this.committedTextCache = "";
   }
 
+  /** @param {string} rawText
+   * @param {AvakRecognitionCallbacks | null | undefined} callbacks
+   * @param {number | null} [timestampSec]
+   * @param {AvakMediaMeta | null} [sourceMeta]
+   * @returns {boolean | undefined} */
   handleCommittedSpeechPiece(rawText, callbacks, timestampSec = null, sourceMeta = null) {
     if (this.liveInsertInEditor) {
       this.syncLiveTargetToCurrent();
@@ -2170,6 +2217,10 @@ export class RecognitionManager {
     return emittedTimestampNow;
   }
 
+  /** @param {ApiProfile} profile
+   * @param {string} language
+   * @param {AvakRecognitionCallbacks | null | undefined} callbacks
+   * @param {AvakMediaMeta | null} sourceMeta */
   async flushApiLiveBuffer(profile, language, callbacks, sourceMeta) {
     if (!this.apiLivePcmChunks.length || this.apiLiveSamples < Math.floor(TARGET_SAMPLE_RATE * 0.25)) {
       this.apiLivePcmChunks = [];
@@ -2524,6 +2575,8 @@ export class RecognitionManager {
     callbacks?.onStateChange?.(true);
   }
 
+  /** @param {string} [folderPath]
+   * @returns {Promise<{ mode: string; path: string } | null>} */
   async saveRecordedAudioIfNeeded(folderPath = "Avak/Audio") {
     if (!this.recordAudioEnabled || !this.recordedPcmChunks.length) {
       this.recordedPcmChunks = [];
@@ -2726,6 +2779,8 @@ export class RecognitionManager {
     let lastPositionSec = effectiveRangeStartSec;
     let lastPercent = 0;
 
+    /** @param {string} status
+     * @param {Partial<AvakFileCheckpoint>} [extra] */
     const persistCheckpoint = (status, extra = {}) => {
       const combined = stripFeedTrailingPeriods([transcriptSoFar, currentSegCommitted, partialText].filter(Boolean).join(" ").trim());
       saveFileCheckpoint({
@@ -2752,6 +2807,7 @@ export class RecognitionManager {
       : this.shouldEmitTimestamps(true);
     const tsInterval = Math.max(0, Number(this.settings?.timestampIntervalSec ?? 30));
     let lastStampedFileSec = -9999;
+    /** @type {AvakWordTuple[]} */
     const collectedWordTimings = [];
     const timingSentState = { id: 0 };
 
@@ -2816,6 +2872,9 @@ export class RecognitionManager {
       }
     }
 
+    /** @param {string} cleanText
+     * @param {number} posSec
+     * @returns {string} */
     const decorateChunkWithTimestamp = (cleanText, posSec) => {
       if (!cleanText || !includeTimestamps) return cleanText;
       const sec = Math.max(0, Math.floor(Number(posSec) || 0));
@@ -2847,6 +2906,7 @@ export class RecognitionManager {
       persistCheckpoint("in_progress");
       callbacks?.onStatus?.(fa ? "در حال دیکود و آماده‌سازی صوت…" : "Decoding audio…");
 
+      /** @type {AudioBuffer | null} */
       let decoded;
       try {
         const res = await decodeAudioBufferSafe(bytes, isMobileEnv);
@@ -3169,6 +3229,7 @@ export class RecognitionManager {
         let currentChunkStartSec = segStartExactSec;
         let currentChunkEndSec = segStartExactSec;
         let segLastEmittedSec = segStartExactSec;
+        /** @type {number[]} */
         let partialWordTimes = [];
 
         currentSegCommitted = "";
@@ -3176,6 +3237,7 @@ export class RecognitionManager {
         let segCommitCount = 0;
         let segPartialCount = 0;
 
+        /** @param {string} decorated */
         const appendCommitPiece = (decorated) => {
           if (!decorated) return;
           currentSegCommitted = currentSegCommitted
@@ -3184,6 +3246,10 @@ export class RecognitionManager {
           callbacks?.onCommitChunk?.(decorated);
         };
 
+        /** @param {string} cleanCommit
+         * @param {AvakTimedWord[] | null | undefined} timedWords
+         * @param {number} fallbackStartSec
+         * @param {number | null} [fallbackEndSec] */
         const emitTimedWordsOrChunk = (cleanCommit, timedWords, fallbackStartSec, fallbackEndSec = null) => {
           if (!cleanCommit) return;
           const approxEnd = Number.isFinite(fallbackEndSec) && fallbackEndSec > fallbackStartSec
@@ -3209,6 +3275,7 @@ export class RecognitionManager {
           }
 
           if (includeTimestamps && Array.isArray(timedWords) && timedWords.length > 0) {
+            /** @type {string[]} */
             let groupWords = [];
             let groupStartSec = null;
             const flushGroup = () => {

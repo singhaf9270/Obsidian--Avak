@@ -85,20 +85,28 @@ export class AudioFileTranscriptionModal extends Modal {
     this.fileDuration = 0;
     this.rangeStart = 0;
     this.rangeEnd = 0;
+    /** @type {HTMLAudioElement | null} */
     this.previewAudio = null;
+    /** @type {string | null} */
     this.previewUrl = null;
     this.isPreviewPlaying = false;
+    /** @type {AvakQueueDragState | null} */
     this.dragState = null;
+    /** @type {AvakFileCheckpoint | null} */
     this.activeCheckpoint = null;
+    /** @type {number | null} */
     this.crashPositionSec = null;
     this.plugin = options.plugin || recognition?.plugin || null;
+    /** @type {AvakFileRange | null} */
     this.pendingRestoredRange = null;
     this.includeTimestamps = (recognition?.settings?.timestampMode || "auto") !== "off";
     this.addAudioToFrontmatter = this.plugin?.settings?.addAudioPathToFrontmatter !== false;
     this.copyFileToVault = Boolean(this.plugin?.settings?.copyAudioToVaultByDefault);
     this.historyDrawerOpen = false;
     this.vaultPickerOpen = false;
+    /** @type {AvakMobileKeyboardWatcher | null} */
     this.mobileKbWatcher = null;
+    /** @type {AvakBatchQueueItem[]} */
     this.fileQueue = [];
     this.batchOutputMode = this.plugin?.settings?.batchOutputMode || "note-and-save";
     this.batchCancelled = false;
@@ -106,26 +114,41 @@ export class AudioFileTranscriptionModal extends Modal {
     this.hasOnlyRestoredFile = false;
     this.vaultSearchQuery = "";
     this.vaultFilter = "all";
+    /** @type {Set<string>} */
     this._pendingVaultPaths = new Set();
+    /** @type {Set<string>} */
     this._pendingVaultFolders = new Set();
+    /** @type {HTMLDivElement | null} */
     this._vaultItemsWrap = null;
+    /** @type {HTMLSpanElement | null} */
     this._vaultCountBadge = null;
+    /** @type {HTMLSpanElement | null} */
     this._vaultSelectedBadge = null;
+    /** @type {HTMLButtonElement | null} */
     this._vaultFilterFolderBtn = null;
+    /** @type {HTMLButtonElement | null} */
     this._vaultFilterFileBtn = null;
+    /** @type {ObsidianTFile[]} */
     this._vaultAllMedia = [];
     this.activeTab = "main";
     this.queueSortBy = "manual";
     this.queueSortDir = "asc";
+    /** @type {Map<string, number>} */
     this._durationCache = new Map();
     this._probeActiveCount = 0;
     this._modalClosed = false;
     this._lastProbeRenderAt = 0;
+    /** @type {HTMLButtonElement | null} */
     this._mainTabBtn = null;
+    /** @type {HTMLButtonElement | null} */
     this._queueTabBtn = null;
+    /** @type {HTMLSpanElement | null} */
     this._queueTabBadge = null;
+    /** @type {HTMLDivElement | null} */
     this._mainTabEl = null;
+    /** @type {HTMLDivElement | null} */
     this._queueTabEl = null;
+    /** @type {HTMLSpanElement | null} */
     this._singleEstimateEl = null;
   }
 
@@ -329,6 +352,7 @@ export class AudioFileTranscriptionModal extends Modal {
     this.vaultPickerEl = bodyScroll.createDiv({ cls: "vt-history-drawer" });
     this.vaultPickerEl.hide();
 
+    /** @param {boolean} on */
     const setDragover = (on) => picker.classList.toggle("is-dragover", on);
     picker.addEventListener("dragover", (e) => { e.preventDefault(); setDragover(true); });
     picker.addEventListener("dragleave", () => setDragover(false));
@@ -458,6 +482,7 @@ export class AudioFileTranscriptionModal extends Modal {
     });
 
     const onInputCommit = () => this.syncRangeFromInputs(false);
+    /** @param {KeyboardEvent} e */
     const onInputKeydown = (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -595,6 +620,7 @@ export class AudioFileTranscriptionModal extends Modal {
       cls: "vt-mini-player-shift-group",
       attr: { dir: "ltr" },
     });
+    /** @type {HTMLButtonElement[]} */
     this.previewShiftBtns = [];
     for (const [lbl, d] of [["-5s", -5], ["-1s", -1], ["+1s", 1], ["+5s", 5]]) {
       const b = previewShiftWrap.createEl("button", {
@@ -889,6 +915,8 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  /** @param {ObsidianTFile | null | undefined} tfile
+   * @returns {AvakBatchQueueItem | null} */
   findVaultQueueItem(tfile) {
     if (!tfile) return null;
     const normPath = safeNormalizePath(tfile.path || "");
@@ -919,9 +947,11 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   buildVaultFolderEntries() {
+    /** @type {Map<string, AvakFolderEntry>} */
     const folderMap = new Map();
     for (const tfile of this._vaultAllMedia) {
       const parts = String(tfile.path || "").split("/");
+      /** @type {string[]} */
       const folderKeys = [];
       if (parts.length <= 1) {
         folderKeys.push("/");
@@ -966,6 +996,7 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  /** @param {AvakFolderEntry} folderEntry */
   async toggleVaultFolderSelection(folderEntry) {
     if (!folderEntry || this.isBusy || this._pendingVaultFolders.has(folderEntry.path)) return;
     const fa = this.uiLanguage === "fa";
@@ -989,6 +1020,7 @@ export class AudioFileTranscriptionModal extends Modal {
 
     this._pendingVaultFolders.add(folderEntry.path);
     try {
+      /** @type {File[]} */
       const toAdd = [];
       for (const tfile of files) {
         if (this.findVaultQueueItem(tfile)) continue;
@@ -1208,6 +1240,9 @@ export class AudioFileTranscriptionModal extends Modal {
     searchInput.value = this.vaultSearchQuery || "";
 
     const filterRow = this.vaultPickerEl.createDiv({ cls: "vt-vault-filter-row" });
+    /** @param {string} id
+     * @param {string} label
+     * @returns {HTMLButtonElement} */
     const makeFilterBtn = (id, label) => {
       const b = filterRow.createEl("button", {
         type: "button",
@@ -1250,6 +1285,7 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  /** @param {number} deltaSec */
   shiftTimestampsInPreview(deltaSec) {
     const fa = this.uiLanguage === "fa";
     const val = this.transcriptInput?.value || "";
@@ -1265,11 +1301,15 @@ export class AudioFileTranscriptionModal extends Modal {
     );
   }
 
+  /** @param {AvakFileCheckpoint | null} cp
+   * @param {File | null} file
+   * @returns {boolean} */
   isCheckpointMatchingFile(cp, file) {
     if (!cp || !file) return false;
     return cp.fileName === file.name && (!cp.fileSize || cp.fileSize === file.size);
   }
 
+  /** @param {AvakFileCheckpoint | null} cp */
   renderCheckpointBanner(cp) {
     if (!this.checkpointBannerEl) return;
     if (!cp) {
@@ -1372,6 +1412,8 @@ export class AudioFileTranscriptionModal extends Modal {
     this.checkpointBannerEl.show();
   }
 
+  /** @param {number} posSec
+   * @param {number} [endSec] */
   applyResumeFromPosition(posSec, endSec = 0) {
     const fa = this.uiLanguage === "fa";
     const dur = this.fileDuration;
@@ -1405,6 +1447,8 @@ export class AudioFileTranscriptionModal extends Modal {
   }
 
   bindSliderEvents() {
+    /** @param {number} clientX
+     * @returns {number} */
     const clientXToSeconds = (clientX) => {
       const rect = this.sliderTrack.getBoundingClientRect();
       if (!rect.width || this.fileDuration <= 0) return 0;
@@ -1412,6 +1456,8 @@ export class AudioFileTranscriptionModal extends Modal {
       return Math.round(ratio * this.fileDuration);
     };
 
+    /** @param {string} mode
+     * @param {PointerEvent} e */
     const startDrag = (mode, e) => {
       if (this.fileDuration <= 0 || this.isBusy) return;
       if (e.button !== undefined && e.button !== 0) return;
@@ -1444,6 +1490,7 @@ export class AudioFileTranscriptionModal extends Modal {
       applyDrag(e.clientX);
     };
 
+    /** @param {number} clientX */
     const applyDrag = (clientX) => {
       if (!this.dragState || this.fileDuration <= 0) return;
       const sec = clientXToSeconds(clientX);
@@ -1470,6 +1517,7 @@ export class AudioFileTranscriptionModal extends Modal {
       this.updateRangeUI(true);
     };
 
+    /** @param {PointerEvent} e */
     const endDrag = (e) => {
       if (!this.dragState) return;
       try {
@@ -1500,6 +1548,8 @@ export class AudioFileTranscriptionModal extends Modal {
     this.sliderTrackWrap.addEventListener("pointercancel", endDrag);
 
     // پشتیبانی از کلیدهای جهت‌نما برای تنظیم دقیق ثانیه‌به‌ثانیه
+    /** @param {string} which
+     * @param {KeyboardEvent} e */
     const onHandleKeydown = (which, e) => {
       if (this.fileDuration <= 0 || this.isBusy) return;
       const step = e.shiftKey ? 10 : 1;
@@ -1577,6 +1627,7 @@ export class AudioFileTranscriptionModal extends Modal {
     });
   }
 
+  /** @param {File} file */
   loadAudioMetadata(file) {
     this.cleanupPreviewAudio();
     this.fileDuration = 0;
@@ -1678,6 +1729,7 @@ export class AudioFileTranscriptionModal extends Modal {
     });
   }
 
+  /** @param {boolean} [syncInputs] */
   updateRangeUI(syncInputs = true) {
     const fa = this.uiLanguage === "fa";
     const dur = this.fileDuration;
@@ -1753,6 +1805,7 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  /** @param {boolean} [showError] */
   syncRangeFromInputs(showError = false) {
     const fa = this.uiLanguage === "fa";
     const startRaw = this.rangeStartInput.value.trim();
@@ -1804,6 +1857,8 @@ export class AudioFileTranscriptionModal extends Modal {
     }
   }
 
+  /** @param {File} file
+   * @param {{ restored?: boolean; restoredRange?: AvakFileRange | null; keepQueue?: boolean }} [opts] */
   setSelectedFile(file, opts = {}) {
     if (!file) {
       this.clearFileQueue();
@@ -1816,11 +1871,15 @@ export class AudioFileTranscriptionModal extends Modal {
     });
   }
 
+  /** @param {File | null | undefined} file
+   * @returns {string} */
   getQueueItemCacheKey(file) {
     if (!file) return "";
     return `${file._avakVaultPath || file.webkitRelativePath || file.name || ""}|${file.size || 0}|${file.lastModified || 0}`;
   }
 
+  /** @param {File | null | undefined} file
+   * @returns {number} */
   lookupHistoryDuration(file) {
     const list = Array.isArray(this.plugin?.settings?.fileHistory) ? this.plugin.settings.fileHistory : [];
     const vp = file?._avakVaultPath ? safeNormalizePath(file._avakVaultPath) : "";
@@ -1855,6 +1914,8 @@ export class AudioFileTranscriptionModal extends Modal {
     return { rtf: mobile ? 1.15 : 0.65, overheadSec: 2, fromBenchmark: false };
   }
 
+  /** @param {File | null | undefined} file
+   * @returns {number} */
   estimateDurationFallbackFromSize(file) {
     if (!file || !(file.size > 0)) return 0;
     const mb = file.size / 1048576;
@@ -1865,6 +1926,8 @@ export class AudioFileTranscriptionModal extends Modal {
     return Math.max(2, Math.round(mb * 60));
   }
 
+  /** @param {AvakBatchQueueItem | null | undefined} item
+   * @returns {{ durationSec: number; exact: boolean }} */
   getItemDurationInfo(item) {
     if (!item) return { durationSec: 0, isApproxDur: false };
     if (item.durationSec > 0) return { durationSec: item.durationSec, isApproxDur: false };
@@ -1877,6 +1940,9 @@ export class AudioFileTranscriptionModal extends Modal {
     return { durationSec: approx, isApproxDur: true };
   }
 
+  /** @param {AvakBatchQueueItem | null | undefined} item
+   * @param {boolean} [useRangeIfSingle]
+   * @returns {{ estSec: number; exact: boolean }} */
   getItemEstimateInfo(item, useRangeIfSingle = false) {
     const cfg = this.getEstimatedRtfConfig();
     let { durationSec, isApproxDur } = this.getItemDurationInfo(item);
@@ -1931,12 +1997,15 @@ export class AudioFileTranscriptionModal extends Modal {
     };
   }
 
+  /** @param {File} file
+   * @returns {Promise<number>} */
   probeSingleFileDuration(file) {
     return new Promise((resolve) => {
       if (!file || this._modalClosed) return resolve(0);
       let url = "";
       let el = null;
       let done = false;
+      /** @param {number} sec */
       const finish = (sec) => {
         if (done) return;
         done = true;
@@ -2009,10 +2078,13 @@ export class AudioFileTranscriptionModal extends Modal {
     pump();
   }
 
+  /** @param {File | null | undefined} file
+   * @returns {string} */
   getFileSortPath(file) {
     return String(file?._avakVaultPath || file?.webkitRelativePath || file?.name || "");
   }
 
+  /** @param {boolean} [rerender] */
   sortQueueItems(rerender = true) {
     if (this.queueSortBy === "manual" || this.fileQueue.length < 2) {
       if (rerender) this.renderBatchQueuePanel();
@@ -2169,6 +2241,8 @@ export class AudioFileTranscriptionModal extends Modal {
     this.refreshVaultPickerList();
   }
 
+  /** @param {Iterable<File>} files
+   * @param {{ append?: boolean; autoTab?: boolean; skipSingleCheck?: boolean }} [opts] */
   addFilesToQueue(files, opts = {}) {
     const incoming = Array.from(files || []).filter(Boolean);
     if (opts.replace) {
@@ -2255,6 +2329,8 @@ export class AudioFileTranscriptionModal extends Modal {
     this.afterQueueMutated();
   }
 
+  /** @param {number} index
+   * @param {number} delta */
   moveQueueItem(index, delta) {
     if (this.isBusy) return;
     const nextIdx = index + delta;
@@ -2266,6 +2342,7 @@ export class AudioFileTranscriptionModal extends Modal {
     this.renderBatchQueuePanel();
   }
 
+  /** @param {string} id */
   removeQueueItem(id) {
     const targetItem = this.fileQueue.find((it) => it.id === id);
     if (!targetItem) return;
@@ -2308,6 +2385,9 @@ export class AudioFileTranscriptionModal extends Modal {
     const summaryCard = this.batchPanelEl.createDiv({ cls: "vt-queue-summary-card" });
     const statsWrap = summaryCard.createDiv({ cls: "vt-queue-stats" });
 
+    /** @param {string} label
+     * @param {string} val
+     * @param {string} [title] */
     const addStat = (label, val, title = "") => {
       const s = statsWrap.createDiv({ cls: "vt-queue-stat", attr: title ? { title } : {} });
       s.createSpan({ text: label, cls: "vt-queue-stat-label" });
@@ -2749,6 +2829,7 @@ export class AudioFileTranscriptionModal extends Modal {
 
     let succeeded = 0;
     let failed = 0;
+    /** @type {Array<{ title: string; text: string }>} */
     const completedSections = [];
 
     try {

@@ -37,17 +37,24 @@ export class InlineRecorderUI {
     this.pauseButton = null;
     /** @type {HTMLDivElement | null} */
     this.directBar = null;
+    /** @type {HTMLSpanElement | null} */
     this.directTimerEl = null;
+    /** @type {HTMLButtonElement | null} */
     this.directPauseBtn = null;
+    /** @type {HTMLButtonElement | null} */
     this.directStopBtn = null;
     /** @type {HTMLDivElement | null} */
     this.toolbar = null;
+    /** @type {HTMLButtonElement | null} */
     this.toolbarPauseBtn = null;
     this.isPaused = false;
     /** @type {HTMLDivElement | null} */
     this.previewPanel = null;
+    /** @type {HTMLDivElement | null} */
     this.previewTextEl = null;
+    /** @type {HTMLSpanElement | null} */
     this.timerEl = null;
+    /** @type {HTMLSpanElement | null} */
     this.statusEl = null;
     /** @type {HTMLDivElement | null} */
     this.downloadBar = null;
@@ -71,6 +78,7 @@ export class InlineRecorderUI {
     this.pointerStartPos = null;
     this.workEverywhere = options.workEverywhere !== false;
     this.boundReposition = () => this.scheduleReposition();
+    /** @param {FocusEvent} e */
     this.boundFocusIn = (e) => {
       // On mobile: ALWAYS sync mic/bar height above the keyboard on focusin, regardless of workEverywhere!
       if (this.isMobile) {
@@ -102,6 +110,7 @@ export class InlineRecorderUI {
     this.orientationListener = () => {
       this.scheduleMobileKeyboardSync(true);
     };
+    /** @param {PointerEvent} e */
     this.boundOutsidePointerDown = (e) => {
       if (this.isCloseMode && this.micButton && !this.micButton.contains(e.target)) {
         this.exitCloseMode();
@@ -109,6 +118,7 @@ export class InlineRecorderUI {
     };
   }
 
+  /** @param {boolean} hidden */
   setSuppressed(hidden) {
     const next = Boolean(hidden);
     if (this.suppressed === next) return;
@@ -180,6 +190,7 @@ export class InlineRecorderUI {
     this.mobileSyncTimers.length = 0;
   }
 
+  /** @param {boolean} [multiPass] */
   scheduleMobileKeyboardSync(multiPass = false) {
     if (!this.isMobile) return;
     this.clearMobileSyncTimers();
@@ -367,6 +378,9 @@ export class InlineRecorderUI {
     this.options.onDismiss?.();
   }
 
+  /** @param {HTMLButtonElement | null} button
+   * @param {string} state
+   * @param {string} [statusText] */
   updateMicButtonVisual(button, state, statusText = "") {
     if (!button) return;
     button.classList.toggle("is-recording", state === "recording");
@@ -643,6 +657,10 @@ export class InlineRecorderUI {
     }
   }
 
+  /** @param {string} label
+   * @param {number | null} [percent]
+   * @param {number} [loadedBytes]
+   * @param {number} [totalBytes] */
   showDownloadBar(label, percent = null, loadedBytes = 0, totalBytes = 0) {
     if (!this.downloadBar) {
       const bar = document.createElement("div");
@@ -718,6 +736,8 @@ export class InlineRecorderUI {
     this.positionDirectPauseButton();
   }
 
+  /** @param {HTMLButtonElement | null} btn
+   * @param {boolean} paused */
   updateDirectPauseVisual(btn, paused) {
     if (!btn) return;
     btn.classList.toggle("is-paused", paused);
@@ -1069,6 +1089,7 @@ export class InlineRecorderUI {
         ? Boolean(textToInsert)
         : insertAtCapturedTarget(this.target, textToInsert, this.uiLanguage, this.app);
 
+      /** @type {string[]} */
       const notes = [];
       if (inserted && !this.directMode) {
         notes.push(this.fa ? "متن به یادداشت منتقل شد" : "Transferred to note");

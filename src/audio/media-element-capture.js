@@ -57,7 +57,7 @@ export class MediaElementCapture {
     this.captureMode = null;
     /** @type {AudioWorkletNode | null} */
     this.workletNode = null;
-    /** @type {ScriptProcessorNode | null} */
+    /** @type {AvakFallbackAudioNode | null} */
     this.fallbackNode = null;
     /** @type {GainNode | null} */
     this.silentGain = null;

@@ -258,6 +258,8 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
   const coreAssets = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad];
   const coreReady = coreAssets.every((asset) => cachedIds.has(asset.id));
   const coreSize = coreAssets.reduce((sum, asset) => sum + (assetStatuses.find((item) => item.id === asset.id)?.sizeBytes || 0), 0);
+  /** @param {number} bytes
+   * @returns {string} */
   const formatMb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
 
   new Setting(storageWrap)

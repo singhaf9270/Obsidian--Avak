@@ -267,7 +267,7 @@ export class AvakEmbeddedAudioManager {
           const relRaw = candidate.slice(resourceBase.length + 1);
           const relDecoded = /%[0-9a-f]{2}/i.test(relRaw) ? decodeURIComponent(relRaw) : relRaw;
           const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(relDecoded));
-          if (direct && !Array.isArray(direct.children)) tfile = direct;
+          if (direct && !("children" in direct)) tfile = /** @type {ObsidianTFile} */ (direct);
         } catch { /* ignored */ }
       }
 
@@ -280,7 +280,7 @@ export class AvakEmbeddedAudioManager {
       if (!tfile && this.app?.vault?.getAbstractFileByPath) {
         try {
           const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(candidate));
-          if (direct && !Array.isArray(direct.children)) tfile = direct;
+          if (direct && !("children" in direct)) tfile = /** @type {ObsidianTFile} */ (direct);
         } catch { /* ignored */ }
       }
       if (!tfile && /^(?:app|capacitor):\/\//i.test(candidate) && this.app?.metadataCache?.getFirstLinkpathDest) {
@@ -309,6 +309,7 @@ export class AvakEmbeddedAudioManager {
    * @param {string} [explicitSourcePath] */
   scanContainer(container, explicitSourcePath = "") {
     if (!this.enabled || !container) return;
+    /** @type {Set<HTMLElement>} */
     const candidates = new Set();
 
     if (container.nodeType === 1) {
@@ -395,12 +396,15 @@ export class AvakEmbeddedAudioManager {
       return pref === "auto" ? (this.plugin?.settings?.language || "fa") : pref;
     };
     let selectedSubLang = getDefaultSubLang();
+    /** @param {string} lang
+     * @returns {string} */
     const getCueCacheKey = (lang) => (tfile?.path ? `${tfile.path}::${lang}` : "");
     let activeCues = (isVideo && tfile?.path && this.subtitleCuesCache.get(getCueCacheKey(selectedSubLang))) || [];
     let subLocalEnabled = this.plugin?.settings?.videoSubtitlesEnabled !== false;
 
     let osdEl = null;
     let osdTimer = null;
+    /** @param {string} label */
     const showOsd = (label) => {
       if (!osdEl || !label) return;
       osdEl.textContent = label;
@@ -459,6 +463,7 @@ export class AvakEmbeddedAudioManager {
     player.setAttribute("contenteditable", "false");
     player.setAttribute("dir", "ltr");
 
+    /** @param {Event} e */
     const stopEditorLeak = (e) => {
       e.stopPropagation();
     };
@@ -500,18 +505,21 @@ export class AvakEmbeddedAudioManager {
       } catch { /* ignored */ }
     };
 
+    /** @param {MouseEvent} e */
     const onVideoClick = (e) => {
       e.preventDefault();
       e.stopPropagation();
       focusPlayerHost();
       togglePlay();
     };
+    /** @param {MouseEvent} e */
     const onVideoDblClick = (e) => {
       e.preventDefault();
       e.stopPropagation();
       focusPlayerHost();
       toggleFullscreen();
     };
+    /** @param {MouseEvent} e */
     const onVideoMouseDown = (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -696,11 +704,15 @@ export class AvakEmbeddedAudioManager {
     rightZone.className = "vt-player-zone is-right";
 
     const rates = [0.75, 1, 1.25, 1.5, 2];
+    /** @param {number} r
+     * @returns {number} */
     const findRateIdx = (r) => {
       const idx = rates.indexOf(r);
       return idx >= 0 ? idx : 1;
     };
     let rateIdx = findRateIdx(mediaEl.playbackRate);
+    /** @param {number} idx
+     * @param {boolean} [notifyOsd] */
     const applyRateIdx = (idx, notifyOsd = false) => {
       rateIdx = Math.max(0, Math.min(rates.length - 1, idx));
       const rate = rates[rateIdx];
@@ -732,9 +744,11 @@ export class AvakEmbeddedAudioManager {
     let liveSubStarting = false;
     let subSessionEnabled = false;
     let liveSubGeneration = 0;
+    /** @type {AvakSubtitleCue[]} */
     let bufferedCues = [];
     let subBufferState = null;
     let activeCueId = null;
+    /** @type {HTMLSpanElement[]} */
     let activeCueWordEls = [];
     let activeWordIdx = -1;
     let subRafId = null;
@@ -784,6 +798,7 @@ export class AvakEmbeddedAudioManager {
       startSubHighlightRaf = () => {
         stopSubHighlightRaf();
         if (!subSessionEnabled || mediaEl.paused || mediaEl.ended) return;
+        /** @param {number} ts */
         const tick = (ts) => {
           if (!subSessionEnabled || mediaEl.paused || mediaEl.ended || !embedEl.isConnected) {
             subRafId = null;
@@ -833,7 +848,11 @@ export class AvakEmbeddedAudioManager {
       subLangSelect.setAttribute("aria-label", langWrap.title);
       subLangSelect.dir = fa ? "rtl" : "ltr";
 
+      /** @param {string} code
+       * @returns {string} */
       const getLangDisplayName = (code) => LANGUAGE_LABELS[code]?.[fa ? 0 : 1] || code.toUpperCase();
+      /** @param {string} code
+       * @returns {string} */
       const getCompactLangLabel = (code) => {
         if (code === "en-fa") return fa ? "فا/EN" : "FA/EN";
         return getLangDisplayName(code);
@@ -899,6 +918,7 @@ export class AvakEmbeddedAudioManager {
         }
       };
 
+      /** @param {boolean} on */
       const setSubUiActive = (on) => {
         subCtrlGroup.classList.toggle("is-active", on);
         ccBtn.classList.toggle("is-active", on);
@@ -911,6 +931,7 @@ export class AvakEmbeddedAudioManager {
         updateBufferIndicator();
       };
 
+      /** @param {AvakSubtitleCue} cue */
       const insertBufferedCue = (cue) => {
         if (!cue || !cue.text || !Array.isArray(cue.words) || !cue.words.length) return;
         const curSec = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
@@ -1076,6 +1097,7 @@ export class AvakEmbeddedAudioManager {
     controlsRow.append(leftZone, centerZone, rightZone);
     player.append(seekbarCtrl.el, controlsRow);
 
+    /** @param {number} curSec */
     const syncSubtitle = (curSec) => {
       if (!subCueEl || !subOverlay) return;
       const offset = Number(this.plugin?.settings?.videoSubtitleOffsetSec) || 0;
@@ -1311,6 +1333,7 @@ export class AvakEmbeddedAudioManager {
       mediaEl.addEventListener("pause", clearFsIdle);
     }
 
+    /** @param {number} vol */
     const persistVolumeDebounced = (vol) => {
       if (!this.plugin?.settings) return;
       this.plugin.settings.playerVolume = Number(Math.max(0, Math.min(1, vol)).toFixed(2));
@@ -1321,6 +1344,7 @@ export class AvakEmbeddedAudioManager {
       }, 350);
     };
 
+    /** @param {number} deltaSec */
     const seekBy = (deltaSec) => {
       const dur = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
       const next = Math.max(0, Math.min(dur, (Number(mediaEl.currentTime) || 0) + deltaSec));
@@ -1329,6 +1353,7 @@ export class AvakEmbeddedAudioManager {
       showOsd(deltaSec > 0 ? `+${Math.round(deltaSec)}s` : `${Math.round(deltaSec)}s`);
     };
 
+    /** @param {number} delta */
     const adjustVolume = (delta) => {
       const cur = mediaEl.muted ? 0 : (Number.isFinite(mediaEl.volume) ? mediaEl.volume : 1);
       const next = Math.max(0, Math.min(1, Math.round((cur + delta) * 20) / 20));
@@ -1339,6 +1364,7 @@ export class AvakEmbeddedAudioManager {
       showOsd(next <= 0.001 ? (fa ? "بی‌صدا" : "Muted") : (fa ? `صدا: ${Math.round(next * 100)}٪` : `Volume ${Math.round(next * 100)}%`));
     };
 
+    /** @param {KeyboardEvent} e */
     const handleVideoKeyDown = (e) => {
       if (!isVideo || !embedEl.isConnected) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1428,6 +1454,7 @@ export class AvakEmbeddedAudioManager {
       }
     };
 
+    /** @param {KeyboardEvent} e */
     const onDocFsKeyDown = (e) => {
       const isFs = (document.fullscreenElement || document.webkitFullscreenElement) === embedEl;
       if (!isFs) return;
@@ -1502,6 +1529,9 @@ export class AvakEmbeddedAudioManager {
     const opacity = Math.max(0, Math.min(1, Number(s.videoSubtitleBgOpacity ?? 0.65)));
     const bottom = Math.max(4, Math.min(120, Number(s.videoSubtitleBottomOffset ?? 16)));
 
+    /** @param {string} hex
+     * @param {number} a
+     * @returns {string} */
     const hexToRgba = (hex, a) => {
       const m = String(hex).replace("#", "").match(/^([0-9a-f]{6})$/i);
       if (!m) return `rgba(0, 0, 0, ${a})`;
@@ -1529,8 +1559,10 @@ export class AvakEmbeddedAudioManager {
    * @param {number} [durationSec]
    * @returns {AvakStaticSubtitleCue[]} */
   buildSubtitleCuesFromTimings(tuples = [], fallbackText = "", durationSec = 0) {
+    /** @type {AvakStaticSubtitleCue[]} */
     const cues = [];
     if (Array.isArray(tuples) && tuples.length) {
+      /** @type {string[]} */
       let curWords = [];
       let curStart = 0;
       let curEnd = 0;
