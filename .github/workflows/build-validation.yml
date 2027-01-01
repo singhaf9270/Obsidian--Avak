@@ -31,6 +31,6 @@ jobs:
             console.log("Release metadata is consistent for Avak " + manifest.version);
           '
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Build production bundle
         run: npm run build

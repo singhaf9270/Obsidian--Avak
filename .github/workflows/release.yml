@@ -11,12 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (for example: 1.1.13)"
+        description: "Release tag (for example: 1.1.18)"
         required: true
         type: string
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -69,10 +71,18 @@ jobs:
           git push origin "refs/tags/$RELEASE_TAG" --force
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Build production bundle
         run: npm run build
+
+      - name: Generate artifact attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            main.js
+            styles.css
+            manifest.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
