@@ -348,10 +348,12 @@ export class RecognitionManager {
 
       for (const bin of candidates) {
         if (bin.includes("/") || bin.includes("\\")) {
-          if (fs.existsSync(bin)) {
-            this._ffmpegBinCache = bin;
-            return bin;
-          }
+          try {
+            if (fs.existsSync(bin) && fs.statSync(bin).isFile()) {
+              this._ffmpegBinCache = bin;
+              return bin;
+            }
+          } catch { /* ignored */ }
         } else {
           try {
             const probe = cp.spawnSync(bin, ["-version"], {
@@ -444,7 +446,25 @@ export class RecognitionManager {
   // Once the 20s buffer is finalized, both ffmpeg and TinyASR sit idle until playback advances.
   async startFfmpegRollingStream(state, ffmpegBin, diskPath, startSec) {
     const cp = require("child_process");
+    const fs = require("fs");
+    const pathMod = require("path");
     const fa = (this.uiLanguage || "fa") === "fa";
+
+    let safeDiskPath = "";
+    try {
+      safeDiskPath = pathMod.resolve(String(diskPath || ""));
+    } catch { safeDiskPath = ""; }
+    if (!safeDiskPath) {
+      return { ok: false, error: new Error("Invalid media file path.") };
+    }
+    try {
+      const diskStat = fs.statSync(safeDiskPath);
+      if (!diskStat || !diskStat.isFile()) {
+        return { ok: false, error: new Error("Media path is not a regular file.") };
+      }
+    } catch (error) {
+      return { ok: false, enoent: error?.code === "ENOENT", error };
+    }
 
     const ASR_LOOKAHEAD_SEC = 20;
     const DECODE_BUFFER_AHEAD_SEC = 28;
@@ -477,7 +497,8 @@ export class RecognitionManager {
       args.push("-ss", safeStartSec.toFixed(3));
     }
     args.push(
-      "-i", diskPath,
+      "-protocol_whitelist", "file,pipe",
+      "-i", safeDiskPath,
       "-map", "0:a:0",
       "-vn", "-sn", "-dn",
       "-ac", "1",
@@ -706,12 +727,27 @@ export class RecognitionManager {
     const fs = require("fs");
     let token = "";
     try {
-      token = require("crypto").randomBytes(16).toString("hex");
-    } catch {
-      token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const cryptoMod = require("crypto");
+      if (!cryptoMod || typeof cryptoMod.randomBytes !== "function") {
+        throw new Error("crypto.randomBytes is unavailable");
+      }
+      token = cryptoMod.randomBytes(32).toString("hex");
+    } catch (error) {
+      console.error("[Avak] Refusing to start the local audio proxy without a secure random token.", error);
+      throw new Error("Could not start the local audio stream securely: crypto.randomBytes is unavailable.");
+    }
+    if (!token || token.length < 32) {
+      console.error("[Avak] Refusing to start the local audio proxy: generated token is too short.");
+      throw new Error("Could not start the local audio stream securely: invalid proxy token.");
     }
 
     const expectedPath = `/avak-${token}`;
+    const allowedProxyOrigins = new Set([
+      "app://obsidian.md",
+      "capacitor://localhost",
+      "http://localhost",
+      "https://localhost",
+    ]);
     const mimeType = guessMediaMimeType(diskPath);
     const sockets = new Set();
     state.proxySockets = sockets;
@@ -729,9 +765,20 @@ export class RecognitionManager {
           res.end();
           return;
         }
-        res.setHeader("Access-Control-Allow-Origin", "*");
-        res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Range");
+        if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+          res.writeHead(405, { "Allow": "GET, HEAD, OPTIONS" });
+          res.end();
+          return;
+        }
+        const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+        if (reqOrigin) {
+          res.setHeader("Vary", "Origin");
+          if (allowedProxyOrigins.has(reqOrigin)) {
+            res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+            res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            res.setHeader("Access-Control-Allow-Headers", "Range");
+          }
+        }
         res.setHeader("Accept-Ranges", "bytes");
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Content-Type", mimeType);
@@ -743,6 +790,11 @@ export class RecognitionManager {
         }
 
         const stat = fs.statSync(diskPath);
+        if (!stat.isFile()) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
         const totalSize = stat.size;
         const rangeHeader = req.headers.range;
 

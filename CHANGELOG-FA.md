@@ -1,5 +1,24 @@
 # تغییرات جدید پلاگین آواک
 
+## [1.1.16] - ۱۴۰۵/۱۰/۱۱
+
+### 🔒 امن‌سازی
+- امن‌سازی پروکسی محلی پخش صوت در دسکتاپ (`startRangeProxyStream` در `src/engine/recognition-manager.js`):
+  - هدر `Access-Control-Allow-Origin: *` حذف شد. پروکسی حالا فقط وقتی `Origin` درخواست یکی از مقادیر مجاز باشد (`app://obsidian.md`، `capacitor://localhost`، `http://localhost`، `https://localhost`) همان مقدار را برمی‌گرداند و `Vary: Origin` می‌فرستد؛ درخواست‌های بدون `Origin` هیچ هدر CORS نمی‌گیرند.
+  - جایگزین ضعیف `Math.random()` برای توکن آدرس پروکسی حذف شد. توکن حالا با `crypto.randomBytes(32)` (۶۴ کاراکتر هگز) ساخته می‌شود؛ اگر `crypto` در دسترس نباشد، پروکسی به‌جای توکن قابل‌پیش‌بینی، اصلاً باز نمی‌شود (fail closed).
+  - فقط فایل عادی سرو می‌شود: اگر مسیر رسانه دایرکتوری یا غیرفایل باشد، پاسخ `404` برمی‌گردد.
+  - متدهای HTTP به‌جز `GET`، `HEAD` و `OPTIONS` با کد `405 Method Not Allowed` رد می‌شوند.
+- امن‌سازی دیکودر جریانی جایگزین ffmpeg (`src/engine/recognition-manager.js`):
+  - `findFfmpegBinary` مسیر صریح (`ffmpegPath` / `FFMPEG_PATH` یا مسیرهای سیستمی) را فقط وقتی می‌پذیرد که به یک فایل عادی اشاره کند، نه دایرکتوری.
+  - `startFfmpegRollingStream` مسیر رسانه را با `path.resolve` نرمال می‌کند، از فایل عادی بودنش مطمئن می‌شود و قبل از `-i` گزینهٔ `-protocol_whitelist file,pipe` را به ffmpeg می‌دهد تا فایل رسانه نتواند پروتکل شبکه‌ای باز کند یا به‌عنوان پرچم خط فرمان تفسیر شود.
+- `loadDesktopFileBuffer` (`src/utils/media.js`) حالا پیش از خواندن، فایل عادی بودن مسیر را بررسی می‌کند (فایل‌های عادی بیرون از والـت مثل قبل خوانده می‌شوند).
+
+### 🛡 اعتماد انتشار
+- ورک‌فلوی انتشار حالا برای `main.js`، `manifest.json` و `styles.css` با `actions/attest-build-provenance@v2` و مجوزهای `id-token: write` و `attestations: write`، گواهی اصالت ساخت GitHub (Artifact Attestation) تولید می‌کند.
+
+### ✅ سازگاری
+- هیچ قابلیتی حذف نشده است: دیکود ffmpeg، پروکسی محلی و خواندن فایل‌های دسکتاپ مثل قبل کار می‌کنند.
+
 ## [1.1.15] - ۱۴۰۵/۱۰/۱۱
 
 ### 🐛 رفع خطا

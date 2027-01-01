@@ -413,6 +413,9 @@ export function loadDesktopFileBuffer(localPath) {
   try {
     const fs = require("fs");
     if (!fs || typeof fs.existsSync !== "function" || !fs.existsSync(localPath)) return null;
+    if (typeof fs.statSync !== "function") return null;
+    const stat = fs.statSync(localPath);
+    if (!stat || !stat.isFile()) return null;
     const buf = fs.readFileSync(localPath);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
   } catch (_) {

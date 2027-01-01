@@ -1,4 +1,23 @@
 # Avak Plugin — Changelog
+## [1.1.16] - 2027-01-01
+
+### 🔒 Security Hardening
+- Hardened the local desktop byte-range audio proxy (`startRangeProxyStream` in `src/engine/recognition-manager.js`):
+  - Removed the wildcard `Access-Control-Allow-Origin: *` header. The proxy now echoes only an allowlisted origin (`app://obsidian.md`, `capacitor://localhost`, `http://localhost`, `https://localhost`) and sets `Vary: Origin`; requests without an `Origin` header receive no CORS headers at all.
+  - Removed the weak `Math.random()` fallback for the proxy URL token. The token is now generated with `crypto.randomBytes(32)` (64 hex characters); if `crypto` is unavailable the proxy refuses to start (fail closed) instead of falling back to a predictable token.
+  - Only regular files are served: if the media path is a directory or any other non-file, the proxy now answers `404`.
+  - HTTP methods other than `GET`, `HEAD`, and `OPTIONS` are rejected with `405 Method Not Allowed`.
+- Hardened the ffmpeg fallback stream decoder (`src/engine/recognition-manager.js`):
+  - `findFfmpegBinary` accepts an explicit path (`ffmpegPath` / `FFMPEG_PATH` or system paths) only when it points to a regular file, not a directory.
+  - `startFfmpegRollingStream` normalizes the media path with `path.resolve`, verifies it is a regular file, and passes `-protocol_whitelist file,pipe` to ffmpeg before `-i` so a media file cannot pull in network protocols or be interpreted as a command-line flag.
+- `loadDesktopFileBuffer` (`src/utils/media.js`) now verifies the path is a regular file before reading it (regular files outside the vault are still read as before).
+
+### 🛡 Release Trust
+- The release workflow now generates GitHub Artifact Attestations (build provenance) for `main.js`, `manifest.json`, and `styles.css` using `actions/attest-build-provenance@v2`, with `id-token: write` and `attestations: write` permissions.
+
+### ✅ Compatibility
+- No features were removed: ffmpeg decoding, the local byte-range proxy, and desktop file loading work as before.
+
 ## [1.1.15] - 2027-01-01
 
 ### 🐛 Fixes
