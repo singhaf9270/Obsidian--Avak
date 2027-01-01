@@ -189,8 +189,6 @@ export const DEFAULT_SETTINGS = {
   frontmatterTemplate: DEFAULT_FRONTMATTER_TEMPLATE,
   migratedAvakFolder: true,
   lastSeenVersion: "",
-  enablePluginUpdateNotifications: true,
-  lastPluginUpdateNotified: "",
   engineMode: "offline",
   activeApiProfileId: "groq-whisper",
   apiProfiles: DEFAULT_API_PROFILES.map((p) => ({ ...p })),
