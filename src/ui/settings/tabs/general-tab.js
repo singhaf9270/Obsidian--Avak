@@ -4,6 +4,38 @@ import { LANGUAGE_LABELS, LANGUAGE_OPTIONS } from "../../../constants/languages.
 import { avakNotice } from "../../../utils/notice.js";
 
 export function renderGeneralTab(panel, t, fa) {
+  const updateSetting = new Setting(panel)
+    .setName(fa ? "به‌روزرسانی آواک" : "Avak updates")
+    .setDesc(fa
+      ? "در صورت انتشار نسخه جدید، اعلان دریافت می‌کنید. بررسی دستی و دسترسی به صفحه نصب نسخه جدید نیز از همین‌جا انجام می‌شود."
+      : "Get notified when a new version is released. Check manually and open the release installer from here.");
+  updateSetting.addToggle((toggle) =>
+    toggle.setValue(this.plugin.settings.enablePluginUpdateNotifications !== false).onChange(async (value) => {
+      this.plugin.settings.enablePluginUpdateNotifications = value;
+      await this.plugin.saveSettings();
+    })
+  );
+  updateSetting.addButton((button) => button
+    .setButtonText(fa ? "بررسی آپدیت" : "Check updates")
+    .setTooltip(fa ? "بررسی آخرین نسخه منتشرشده" : "Check the latest release")
+    .onClick(async () => {
+      button.setDisabled(true);
+      button.setButtonText(fa ? "در حال بررسی..." : "Checking...");
+      const result = await this.plugin.checkAvakPluginUpdates(false);
+      button.setDisabled(false);
+      button.setButtonText(fa ? "بررسی آپدیت" : "Check updates");
+      if (result?.available) {
+        avakNotice(fa
+          ? `نسخه ${result.latestVersion} آماده است. برای نصب، صفحه انتشار را باز کنید.`
+          : `Version ${result.latestVersion} is available. Open the release page to install it.`,
+          { type: "success", duration: 6500 });
+        this.plugin.app.openExternal(result.html_url || "https://github.com/singhaf9270/Obsidian--Avak/releases/latest");
+      } else if (result && !result.error) {
+        avakNotice(fa ? "آواک به‌روز است؛ نسخه جدیدی پیدا نشد." : "Avak is up to date.", { type: "success" });
+      }
+    })
+  );
+
   new Setting(panel).setName(t.uiLanguage).addDropdown((dropdown) =>
     dropdown.addOption("fa", "فارسی").addOption("en", "English")
       .setValue(this.plugin.settings.uiLanguage)
