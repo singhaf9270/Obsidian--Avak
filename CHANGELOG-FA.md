@@ -1,5 +1,12 @@
 # تغییرات جدید پلاگین آواک
 
+## [1.2.0] - ۱۴۰۵/۱۰/۱۱
+
+### 🛠 بازبینی افزونه‌های جامعه و ساخت
+- حذف کامل وابستگی‌های Node از `src/engine/recognition-manager.js` — ماژول‌های `fs`، `child_process` (ffmpeg) و پروکسی HTTP محلی — همراه با اصلاحات مرتبط در ۱۶ فایل دیگر. حالا فایل‌های رسانه‌ای برای فایل‌های تا ۲۰۰ مگابایت در دسکتاپ و ۶۰ مگابایت در موبایل با `decodeMediaFileToPcm16k` و `startMediaPcmPump` (خواندن با `vault.readBinary` و Web Audio) و برای فایل‌های بزرگ‌تر با `mediaCapture` (`MediaElementCapture`) پردازش می‌شوند. این تغییر وضعیت `Review: Risks` اسکن ابسیدین و هشدارهای Node/ESLint را برطرف می‌کند.
+- افزودن `package-lock.json` و تغییر هر سه فایل ورک‌فلوی GitHub Actions به `npm ci --no-audit --no-fund`.
+- ورک‌فلوی انتشار حالا با `actions/attest-build-provenance@v2` و مجوزهای `id-token: write` و `attestations: write` برای `main.js`، `manifest.json` و `styles.css` گواهی اصالت ساخت (Artifact Attestation) تولید می‌کند.
+
 ## [1.1.17] - ۱۴۰۵/۱۰/۱۱
 
 ### 🎨 تمیزکاری CSS
