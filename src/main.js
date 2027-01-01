@@ -388,24 +388,24 @@ export default class AvakPlugin extends Plugin {
     });
 
     const avakRecCmd = this.addCommand({
-      id: "open-voice-type-recorder",
+      id: "open-recorder",
       name: ui.command,
       icon: "mic",
       editorCallback: () => this.toggleOrOpenRecorder(),
     });
     this.mobileToolbarCommandId =
       avakRecCmd?.id ||
-      (this.manifest?.id ? `${this.manifest.id}:open-voice-type-recorder` : "avak:open-voice-type-recorder");
+      (this.manifest?.id ? `${this.manifest.id}:open-recorder` : "avak:open-recorder");
     this.mobileToolbarCommandName = avakRecCmd?.name || ui.command;
     this.addCommand({
-      id: "transcribe-voice-type-audio-file",
+      id: "transcribe-audio-file",
       name: this.settings.uiLanguage === "fa" ? "تبدیل فایل صوتی / ویدیویی به متن" : "Transcribe audio / video file",
       icon: "file-audio",
       callback: () => this.openFileTranscriber(),
     });
 
     this.addCommand({
-      id: "batch-transcribe-voice-type-audio-files",
+      id: "batch-transcribe-audio-files",
       name: this.settings.uiLanguage === "fa"
         ? "تبدیل چند فایل صوتی / ویدیویی به متن (دسته‌ای)"
         : "Batch transcribe multiple audio / video files",
@@ -873,7 +873,7 @@ export default class AvakPlugin extends Plugin {
   getAvakMobileToolbarCommandId() {
     return (
       this.mobileToolbarCommandId ||
-      (this.manifest?.id ? `${this.manifest.id}:open-voice-type-recorder` : "avak:open-voice-type-recorder")
+      (this.manifest?.id ? `${this.manifest.id}:open-recorder` : "avak:open-recorder")
     );
   }
 
@@ -981,7 +981,7 @@ export default class AvakPlugin extends Plugin {
         }
         return true;
       }
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -991,7 +991,7 @@ export default class AvakPlugin extends Plugin {
       const cfg = this.app?.vault?.getConfig?.("mobileToolbarOptions");
       const cmdId = this.getAvakMobileToolbarCommandId();
       return Boolean(Array.isArray(cfg) && cmdId && cfg.includes(cmdId));
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -1540,7 +1540,7 @@ export default class AvakPlugin extends Plugin {
         );
         return outPath;
       }
-    } catch (err) {
+    } catch {
       avakNotice(fa ? "خطا در ذخیره فایل تایم‌سینک." : "Failed to save time-sync file.", { type: "error" });
     }
     return "";
@@ -1586,7 +1586,7 @@ export default class AvakPlugin extends Plugin {
           fa ? `فایل تایم‌سینک «${f.name}» وارد شد (${tuples.length} کلمه).` : `Imported time-sync "${f.name}" (${tuples.length} words).`,
           { type: "success" }
         );
-      } catch (err) {
+      } catch {
         avakNotice(fa ? "خواندن فایل تایم‌سینک ناموفق بود." : "Failed to read time-sync file.", { type: "error" });
       }
     });
@@ -2084,7 +2084,7 @@ export default class AvakPlugin extends Plugin {
           selection: { anchor: safeAnchor },
           scrollIntoView: false,
         });
-      } catch (_) {
+      } catch {
         editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
       }
     } else {
@@ -2123,7 +2123,7 @@ export default class AvakPlugin extends Plugin {
         this.sessionMediaMap.delete(oldestKey);
       }
       return sid;
-    } catch (_) {
+    } catch {
       return "";
     }
   }
@@ -2176,7 +2176,7 @@ export default class AvakPlugin extends Plugin {
           selection: { anchor: safeAnchor },
           scrollIntoView: false,
         });
-      } catch (_) {
+      } catch {
         editor.replaceRange(text, { line: 0, ch: 0 }, { line: lastLine, ch: lastCh });
       }
     } else {
@@ -2469,7 +2469,7 @@ export default class AvakPlugin extends Plugin {
         return;
       }
       await this.openFileTranscriber({ ...options, preselectedFile: mediaFile });
-    } catch (_) {
+    } catch {
       avakNotice(uiText.vaultMediaReadError, { type: "error" });
     }
   }
@@ -2717,7 +2717,7 @@ export default class AvakPlugin extends Plugin {
             try {
               await navigator.clipboard.writeText(cleanText);
               notes.push(fa ? "یادداشتی برای درج انتخاب نبود؛ متن کپی شد" : "No target note; copied to clipboard");
-            } catch (_) {
+            } catch {
               notes.push(fa ? "یادداشتی برای درج متن پیدا نشد" : "No target note found");
             }
           }
@@ -2727,7 +2727,7 @@ export default class AvakPlugin extends Plugin {
         }
         avakNotice(notes.join(" · "), 6000);
       }
-    } catch (error) {
+    } catch {
       await insertQueue;
       const partialText = String(lastCrashInfo?.transcript || "").trim();
       const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
@@ -2872,7 +2872,6 @@ export default class AvakPlugin extends Plugin {
     let failed = 0;
     let savedNotesCount = 0;
     let insertQueue = Promise.resolve();
-    let anyHeadingInserted = false;
 
     if (target) target.appendToEnd = true;
 
@@ -2926,7 +2925,6 @@ export default class AvakPlugin extends Plugin {
         const ensureFileHeading = () => {
           if (!insertIntoActiveNote || headingQueued) return;
           headingQueued = true;
-          anyHeadingInserted = true;
           enqueueInsert(`### ${baseName}\n\n`, true);
         };
 

@@ -1,3 +1,4 @@
+import { requestUrl } from "obsidian";
 import {
   DB_NAME,
   DB_VERSION,
@@ -111,9 +112,16 @@ export class ModelManager {
     if (this.remoteTreeCache && Date.now() - this.remoteTreeCachedAt < 600000) return this.remoteTreeCache;
     if (this.remoteTreePromise) return this.remoteTreePromise;
     this.remoteTreePromise = (async () => {
-      const response = await fetch("https://api.github.com/repos/dkaraush/tinyasr/git/trees/main?recursive=1", { cache: "no-store" });
-      if (!response.ok) throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
-      const payload = await response.json();
+      const response = await requestUrl({
+        url: "https://api.github.com/repos/dkaraush/tinyasr/git/trees/main?recursive=1",
+        method: "GET",
+        headers: { "Cache-Control": "no-cache" },
+        throw: false,
+      });
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
+      }
+      const payload = response.json;
       const tree = new Map((payload.tree || []).filter((item) => item.type === "blob").map((item) => [item.path, item.sha]));
       this.remoteTreeCache = tree;
       this.remoteTreeCachedAt = Date.now();
@@ -158,50 +166,33 @@ export class ModelManager {
   }
 
   async downloadAndStore(descriptor, onProgress, sourceSha = null) {
-    const response = await fetch(descriptor.url);
-    if (!response.ok) {
+    const approxTotal = Number(descriptor.approxBytes) || 0;
+    if (onProgress) {
+      onProgress({
+        assetLabel: descriptor.label,
+        loadedBytes: 0,
+        totalBytes: approxTotal,
+        percent: 0,
+      });
+    }
+
+    const response = await requestUrl({
+      url: descriptor.url,
+      method: "GET",
+      throw: false,
+    });
+    if (response.status < 200 || response.status >= 300) {
       throw new Error(`Failed to download ${descriptor.label} (HTTP ${response.status}).`);
     }
 
-    const totalHeader = response.headers.get("content-length");
-    const totalBytes = totalHeader ? parseInt(totalHeader, 10) : descriptor.approxBytes;
-
-    let rawBytes;
-    if (response.body) {
-      const reader = response.body.getReader();
-      const chunks = [];
-      let loadedBytes = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          loadedBytes += value.byteLength;
-          if (onProgress) {
-            const percent =
-              totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
-            onProgress({ assetLabel: descriptor.label, loadedBytes, totalBytes, percent });
-          }
-        }
-      }
-
-      rawBytes = new Uint8Array(loadedBytes);
-      let offset = 0;
-      for (const c of chunks) {
-        rawBytes.set(c, offset);
-        offset += c.byteLength;
-      }
-    } else {
-      rawBytes = new Uint8Array(await response.arrayBuffer());
-      if (onProgress) {
-        onProgress({
-          assetLabel: descriptor.label,
-          loadedBytes: rawBytes.byteLength,
-          totalBytes: rawBytes.byteLength,
-          percent: 100,
-        });
-      }
+    const rawBytes = new Uint8Array(response.arrayBuffer);
+    if (onProgress) {
+      onProgress({
+        assetLabel: descriptor.label,
+        loadedBytes: rawBytes.byteLength,
+        totalBytes: rawBytes.byteLength,
+        percent: 100,
+      });
     }
 
     const finalBuffer = descriptor.gzipped ? await this.gunzip(rawBytes) : rawBytes.buffer;

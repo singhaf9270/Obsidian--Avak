@@ -127,20 +127,15 @@ export async function fetchAvakChangelog(uiLanguage = "fa", forceRefresh = false
   const cacheBust = forceRefresh ? `?t=${Date.now()}` : "";
 
   const fetchText = async (url) => {
-    if (typeof requestUrl === "function") {
-      const res = await requestUrl({ url: url + cacheBust, method: "GET", throw: false });
-      if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
-      return res.text;
-    }
-    const res = await fetch(url + cacheBust);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.text();
+    const res = await requestUrl({ url: url + cacheBust, method: "GET", throw: false });
+    if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+    return res.text;
   };
 
   let markdown = "";
   try {
     markdown = await fetchText(primaryUrl);
-  } catch (_) {
+  } catch {
     markdown = await fetchText(fallbackUrl);
   }
   return parseChangelogMarkdown(markdown);
@@ -313,7 +308,7 @@ export class AvakWhatsNewModal extends Modal {
 
       this.renderVersionTabs();
       await this.renderSelectedEntry();
-    } catch (_) {
+    } catch {
       this.bodyEl.empty();
       const errWrap = this.bodyEl.createDiv({ cls: "vt-wn-state is-error" });
       errWrap.createDiv({
@@ -401,7 +396,7 @@ export class AvakWhatsNewModal extends Modal {
         const card = grid.createDiv({ cls: `vt-wn-sec-card is-${type}` });
 
         if (sec.title) {
-          const cleanTitle = sec.title.replace(/^[✨⚡🛠🚀🐛🔧]+\s*/, "").trim();
+          const cleanTitle = sec.title.replace(/^[✨⚡🛠🚀🐛🔧]+\s*/u, "").trim();
           const secHead = card.createDiv({ cls: "vt-wn-sec-head" });
           const iconEl = secHead.createSpan({ cls: "vt-wn-sec-icon" });
           setIcon(iconEl, icon);

@@ -1,16 +1,13 @@
 import { editorLivePreviewField } from "obsidian";
+import { Decoration, ViewPlugin, WidgetType } from "@codemirror/view";
+import { RangeSetBuilder } from "@codemirror/state";
 import { MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import { preserveScrollPositions } from "../utils/scroll.js";
 import { parseTimeTokenToSeconds } from "../utils/time.js";
 
 export function createAvakTimestampEditorExtension(plugin) {
   try {
-    const cmView = require("@codemirror/view");
-    const cmState = require("@codemirror/state");
-    if (!cmView?.ViewPlugin || !cmView?.Decoration || !cmView?.WidgetType || !cmState?.RangeSetBuilder) return null;
-
-    const { ViewPlugin, Decoration, WidgetType } = cmView;
-    const { RangeSetBuilder } = cmState;
+    if (!ViewPlugin || !Decoration || !WidgetType || !RangeSetBuilder) return null;
     const tsRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
 
     const resolveViewFilePath = (cmViewInst) => {
@@ -218,7 +215,7 @@ export function createAvakTimestampEditorExtension(plugin) {
       },
       { decorations: (v) => v.decorations }
     );
-  } catch (_) {
+  } catch {
     return null;
   }
 }

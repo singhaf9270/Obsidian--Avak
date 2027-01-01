@@ -1,7 +1,17 @@
+import { Platform } from "obsidian";
 import { MEDIA_EXTENSIONS_RE, TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { ensureFolderExists, safeNormalizePath } from "./folder-filter.js";
 import { isMobilePlatform } from "./platform.js";
 import { resolveActiveMarkdownView } from "./scroll.js";
+
+let _electronWebUtils = null;
+if (Platform.isDesktop) {
+  import("electron")
+    .then((mod) => {
+      _electronWebUtils = mod?.webUtils || mod?.default?.webUtils || null;
+    })
+    .catch(() => {});
+}
 
 export function getMediaFileAcceptAttr() {
   // On mobile WebViews (Android/iOS), combining dot extensions with wildcards breaks native MIME pickers
@@ -97,7 +107,7 @@ export async function decodeAudioBufferSafe(bytes, mobile = false) {
     const copy = bytes.slice(0);
     const decoded = await runDecode(ctx, copy);
     return { decoded, ctx };
-  } catch (_) {
+  } catch {
     if (ctx) {
       try { await ctx.close(); } catch { /* ignored */ }
     }
@@ -157,10 +167,9 @@ export function getDesktopFilePath(file) {
   if (!file) return "";
   const direct = String(file._avakLocalPath || file.path || "").trim();
   if (direct) return direct;
-  if (!isMobilePlatform()) {
+  if (Platform.isDesktop && _electronWebUtils?.getPathForFile) {
     try {
-      const electron = require("electron");
-      const p = electron?.webUtils?.getPathForFile?.(file);
+      const p = _electronWebUtils.getPathForFile(file);
       if (p && String(p).trim()) return String(p).trim();
     } catch { /* ignored */ }
   }
@@ -294,7 +303,7 @@ export async function copyMediaFileToVault(app, file, audioFolder = "Avak/Audio"
     }
     file._avakVaultPath = candidate;
     return { vaultPath: candidate, copied: true, alreadyInVault: false };
-  } catch (_) {
+  } catch {
     return { vaultPath: "", copied: false, alreadyInVault: false };
   }
 }
@@ -361,7 +370,7 @@ export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue,
       }
     }
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -408,19 +417,8 @@ export function readAudioPathFromNoteFrontmatter(app, notePath, preferredKey = "
   return "";
 }
 
-export function loadDesktopFileBuffer(localPath) {
-  if (!localPath || isMobilePlatform()) return null;
-  try {
-    const fs = require("fs");
-    if (!fs || typeof fs.existsSync !== "function" || !fs.existsSync(localPath)) return null;
-    if (typeof fs.statSync !== "function") return null;
-    const stat = fs.statSync(localPath);
-    if (!stat || !stat.isFile()) return null;
-    const buf = fs.readFileSync(localPath);
-    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-  } catch (_) {
-    return null;
-  }
+export function loadDesktopFileBuffer() {
+  return null;
 }
 
 export function isVaultMediaFile(file) {

@@ -16,6 +16,11 @@ export class AvakSettingTab extends PluginSettingTab {
     this._panelRenderSeq = 0;
   }
 
+  getSettingDefinitions() {
+    // Return empty array so Obsidian 1.13+ falls back to the custom tabbed display() UI.
+    return [];
+  }
+
   async display() {
     const { containerEl } = this;
     containerEl.empty();

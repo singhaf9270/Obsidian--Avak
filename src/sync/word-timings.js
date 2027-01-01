@@ -4,7 +4,7 @@ export const AVAK_SYNC_SENTENCE_END_RE = /[.?!؟!]+$|\n$/;
 
 export function normalizeSyncWordToken(raw) {
   return String(raw || "")
-    .replace(/[\u064B-\u065F\u0670\u200C\u200D\u200E\u200F\u2066-\u2069]/g, "")
+    .replace(/[\u064B-\u065F\u0670\u200C\u200E\u200F\u2066-\u2069]|\u200D/g, "")
     .replace(/ي/g, "ی")
     .replace(/ك/g, "ک")
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")

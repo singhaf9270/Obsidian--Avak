@@ -1,7 +1,6 @@
 import { normalizePath } from "obsidian";
 import { AudioCapture } from "../audio/audio-capture.js";
 import { MediaElementCapture } from "../audio/media-element-capture.js";
-import { WORKLET_CODE } from "../audio/pcm-worklet.js";
 import { encodeWavFromChunks } from "../audio/wav-encoder.js";
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { getUiText } from "../constants/i18n.js";
@@ -17,13 +16,12 @@ import { ensureFolderExists } from "../utils/folder-filter.js";
 import {
   copyMediaFileToVault,
   decodeAudioBufferSafe,
-  guessMediaMimeType,
   readFileAsArrayBuffer,
   resolveAudioPathInfo,
   writeAudioPathToNoteFrontmatter,
 } from "../utils/media.js";
 import { avakNotice } from "../utils/notice.js";
-import { PerformanceTracker, clearFileCheckpoint, saveFileCheckpoint } from "../utils/perf.js";
+import { PerformanceTracker, clearFileCheckpoint, saveFileCheckpoint, setPerfApp } from "../utils/perf.js";
 import { isMobilePlatform } from "../utils/platform.js";
 import { resolveActiveMarkdownEditor } from "../utils/scroll.js";
 import { applyRevisionWindow, removeLastWordFromString, stripFeedTrailingPeriods } from "../utils/text.js";
@@ -32,6 +30,7 @@ import { formatSecondsClock } from "../utils/time.js";
 export class RecognitionManager {
   constructor(engine, modelManager, app = null) {
     this.app = app;
+    if (app) setPerfApp(app);
     this.engine = engine;
     this.modelManager = modelManager;
     this.audio = new AudioCapture();
@@ -41,7 +40,6 @@ export class RecognitionManager {
     this._mediaSubSeq = 0;
     this._mediaCueSeq = 0;
     this._mediaPcmCache = null;
-    this._ffmpegBinCache = "";
     this.editorIntegration = new EditorIntegration();
     this.domIntegration = new DOMInputIntegration();
     this.timerId = null;
@@ -303,750 +301,14 @@ export class RecognitionManager {
     return sec >= minSec && sec <= processedUntilSec + 0.35;
   }
 
-  resolveVaultFileDiskPath(tfile, mediaEl = null) {
-    if (isMobilePlatform()) return "";
-    try {
-      const fs = require("fs");
-      const pathMod = require("path");
-      if (tfile && this.app?.vault?.adapter) {
-        const adapter = this.app.vault.adapter;
-        let full = "";
-        if (typeof adapter.getFullPath === "function") {
-          full = String(adapter.getFullPath(tfile.path) || "");
-        } else if (typeof adapter.getBasePath === "function") {
-          const base = String(adapter.getBasePath() || "");
-          if (base) full = pathMod.join(base, tfile.path);
-        }
-        if (full && fs.existsSync(full)) return full;
-      }
-      const rawSrc = String(mediaEl?.currentSrc || mediaEl?.src || "").trim();
-      if (/^file:\/\//i.test(rawSrc)) {
-        let local = decodeURIComponent(rawSrc.replace(/^file:\/\//i, "").split(/[?#]/)[0]);
-        if (/^\/[A-Za-z]:\//.test(local)) local = local.slice(1);
-        if (local && fs.existsSync(local)) return local;
-      }
-    } catch { /* ignored */ }
-    return "";
-  }
-
-  findFfmpegBinary() {
-    if (isMobilePlatform()) return "";
-    if (this._ffmpegBinCache) return this._ffmpegBinCache;
-    try {
-      const fs = require("fs");
-      const cp = require("child_process");
-      const envPath = String(this.settings?.ffmpegPath || process?.env?.FFMPEG_PATH || "").trim();
-      const candidates = [
-        envPath,
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-        "/opt/local/bin/ffmpeg",
-        "/usr/bin/ffmpeg",
-        "/snap/bin/ffmpeg",
-        "ffmpeg",
-      ].filter(Boolean);
-
-      for (const bin of candidates) {
-        if (bin.includes("/") || bin.includes("\\")) {
-          try {
-            if (fs.existsSync(bin) && fs.statSync(bin).isFile()) {
-              this._ffmpegBinCache = bin;
-              return bin;
-            }
-          } catch { /* ignored */ }
-        } else {
-          try {
-            const probe = cp.spawnSync(bin, ["-version"], {
-              stdio: "ignore",
-              timeout: 2500,
-              windowsHide: true,
-            });
-            if (probe && probe.status === 0) {
-              this._ffmpegBinCache = bin;
-              return bin;
-            }
-          } catch { /* ignored */ }
-        }
-      }
-    } catch { /* ignored */ }
-    return "";
-  }
-
-  killStateFfmpegProc(state) {
-    if (!state?.proc) return;
-    const proc = state.proc;
-    state.proc = null;
-    try { proc.stdout?.removeAllListeners?.(); } catch { /* ignored */ }
-    try { proc.stderr?.removeAllListeners?.(); } catch { /* ignored */ }
-    try { proc.removeAllListeners?.(); } catch { /* ignored */ }
-    try { proc.stdout?.destroy?.(); } catch { /* ignored */ }
-    try { proc.stderr?.destroy?.(); } catch { /* ignored */ }
-    try { proc.kill("SIGTERM"); } catch { /* ignored */ }
-  }
-
-  async cleanupStateRangeProxy(state) {
-    if (!state) return;
-    if (state.proxySyncTimer !== null && state.proxySyncTimer !== undefined) {
-      window.clearInterval(state.proxySyncTimer);
-      state.proxySyncTimer = null;
-    }
-    if (state.proxyWorklet) {
-      try { state.proxyWorklet.port.postMessage({ type: "clearDirectPort" }); } catch { /* ignored */ }
-      state.proxyWorklet.port.onmessage = null;
-      try { state.proxySource?.disconnect(state.proxyWorklet); } catch { /* ignored */ }
-      try { state.proxyWorklet.disconnect(); } catch { /* ignored */ }
-      state.proxyWorklet = null;
-    }
-    if (state.proxyFallback) {
-      state.proxyFallback.onaudioprocess = null;
-      try { state.proxySource?.disconnect(state.proxyFallback); } catch { /* ignored */ }
-      try { state.proxyFallback.disconnect(); } catch { /* ignored */ }
-      state.proxyFallback = null;
-    }
-    if (state.proxySilentGain) {
-      try { state.proxySilentGain.disconnect(); } catch { /* ignored */ }
-      state.proxySilentGain = null;
-    }
-    if (state.proxySource) {
-      try { state.proxySource.disconnect(); } catch { /* ignored */ }
-      state.proxySource = null;
-    }
-    if (state.proxyEl) {
-      try {
-        state.proxyEl.pause();
-        state.proxyEl.removeAttribute("src");
-        state.proxyEl.load();
-        state.proxyEl.remove();
-      } catch { /* ignored */ }
-      state.proxyEl = null;
-    }
-    if (state.proxyContext) {
-      try { await state.proxyContext.close(); } catch { /* ignored */ }
-      state.proxyContext = null;
-    }
-    if (state.proxySockets) {
-      for (const sock of state.proxySockets) {
-        try { sock.destroy(); } catch { /* ignored */ }
-      }
-      state.proxySockets.clear();
-      state.proxySockets = null;
-    }
-    if (state.proxyServer) {
-      const srv = state.proxyServer;
-      state.proxyServer = null;
-      await new Promise((resolve) => {
-        try { srv.close(() => resolve()); } catch { resolve(); }
-        window.setTimeout(resolve, 150);
-      });
-    }
-  }
-
-  // Rolling-window ffmpeg decoder with 20s look-ahead buffer:
-  // seeks directly via -ss, decodes ~28s ahead (~1.8MB PCM max), and feeds TinyASR strictly up to nowSec + 20s.
-  // Once the 20s buffer is finalized, both ffmpeg and TinyASR sit idle until playback advances.
-  async startFfmpegRollingStream(state, ffmpegBin, diskPath, startSec) {
-    const cp = require("child_process");
-    const fs = require("fs");
-    const pathMod = require("path");
-    const fa = (this.uiLanguage || "fa") === "fa";
-
-    let safeDiskPath = "";
-    try {
-      safeDiskPath = pathMod.resolve(String(diskPath || ""));
-    } catch { safeDiskPath = ""; }
-    if (!safeDiskPath) {
-      return { ok: false, error: new Error("Invalid media file path.") };
-    }
-    try {
-      const diskStat = fs.statSync(safeDiskPath);
-      if (!diskStat || !diskStat.isFile()) {
-        return { ok: false, error: new Error("Media path is not a regular file.") };
-      }
-    } catch (error) {
-      return { ok: false, enoent: error?.code === "ENOENT", error };
-    }
-
-    const ASR_LOOKAHEAD_SEC = 20;
-    const DECODE_BUFFER_AHEAD_SEC = 28;
-    const DECODE_BUFFER_RESUME_SEC = 18;
-    const MAX_CHUNK_SEC = 0.45;
-    const MIN_CHUNK_SAMPLES = Math.floor(0.08 * TARGET_SAMPLE_RATE);
-    const MAX_BACKLOG_SAMPLES = Math.floor(0.95 * TARGET_SAMPLE_RATE);
-
-    state.lookaheadSec = ASR_LOOKAHEAD_SEC;
-    const safeStartSec = Math.max(0, Number(startSec) || 0);
-    state.streamOriginSec = safeStartSec;
-    state.bufferedMinSec = safeStartSec;
-    state.lastCueEndSec = safeStartSec;
-    state.streamPushedSamples = 0;
-    state.bufferStartSample = Math.floor(safeStartSec * TARGET_SAMPLE_RATE);
-    state.bufferEndSample = state.bufferStartSample;
-    state.cursorSample = state.bufferStartSample;
-    state.pcmQueue = [];
-    state.queueHeadOffset = 0;
-    state.byteRemainder = null;
-    state.stdoutPaused = false;
-    state.eof = false;
-    state.streamEnded = false;
-    state.finishingStream = false;
-    state.receivedAnyPcm = false;
-    state.stderrTail = "";
-
-    const args = ["-nostdin", "-hide_banner", "-loglevel", "error"];
-    if (safeStartSec > 0.05) {
-      args.push("-ss", safeStartSec.toFixed(3));
-    }
-    args.push(
-      "-protocol_whitelist", "file,pipe",
-      "-i", safeDiskPath,
-      "-map", "0:a:0",
-      "-vn", "-sn", "-dn",
-      "-ac", "1",
-      "-ar", String(TARGET_SAMPLE_RATE),
-      "-f", "f32le",
-      "pipe:1"
-    );
-
-    const updateBackpressure = () => {
-      if (!state.proc?.stdout || state.eof || state.disposed) return;
-      const nowSec = Math.max(0, Number(state.mediaEl?.currentTime) || 0);
-      const refSample = Math.max(Math.floor(nowSec * TARGET_SAMPLE_RATE), state.cursorSample);
-      const aheadSamples = state.bufferEndSample - refSample;
-      const pauseLimit = Math.floor(DECODE_BUFFER_AHEAD_SEC * TARGET_SAMPLE_RATE);
-      const resumeLimit = Math.floor(DECODE_BUFFER_RESUME_SEC * TARGET_SAMPLE_RATE);
-      if (aheadSamples >= pauseLimit && !state.stdoutPaused) {
-        try {
-          state.proc.stdout.pause();
-          state.stdoutPaused = true;
-        } catch { /* ignored */ }
-      } else if (aheadSamples <= resumeLimit && state.stdoutPaused) {
-        try {
-          state.proc.stdout.resume();
-          state.stdoutPaused = false;
-        } catch { /* ignored */ }
-      }
-    };
-
-    const readSamples = (count) => {
-      const out = new Float32Array(count);
-      let written = 0;
-      while (written < count && state.pcmQueue.length > 0) {
-        const head = state.pcmQueue[0];
-        const avail = head.length - state.queueHeadOffset;
-        const take = Math.min(count - written, avail);
-        out.set(head.subarray(state.queueHeadOffset, state.queueHeadOffset + take), written);
-        written += take;
-        state.queueHeadOffset += take;
-        state.bufferStartSample += take;
-        if (state.queueHeadOffset >= head.length) {
-          state.pcmQueue.shift();
-          state.queueHeadOffset = 0;
-        }
-      }
-      state.cursorSample += written;
-      return written === count ? out : out.subarray(0, written);
-    };
-
-    let proc;
-    try {
-      proc = cp.spawn(ffmpegBin, args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      });
-    } catch (error) {
-      return { ok: false, enoent: error?.code === "ENOENT", error };
-    }
-    state.proc = proc;
-
-    const startupResult = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (res) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        resolve(res);
-      };
-      const timer = window.setTimeout(() => {
-        if (state.disposed) {
-          finish({ ok: false, cancelled: true });
-        } else if (state.receivedAnyPcm) {
-          finish({ ok: true });
-        } else {
-          const detail = state.stderrTail.trim();
-          finish({
-            ok: false,
-            enoent: false,
-            error: new Error(
-              detail || (fa ? "ffmpeg صدایی از فایل استخراج نکرد." : "ffmpeg did not return audio samples in time.")
-            ),
-          });
-        }
-      }, 8000);
-
-      proc.stdout.on("data", (buf) => {
-        if (state.disposed) return;
-        const chunkBytes = buf instanceof Uint8Array
-          ? buf
-          : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-        let merged;
-        if (state.byteRemainder && state.byteRemainder.byteLength > 0) {
-          merged = new Uint8Array(state.byteRemainder.byteLength + chunkBytes.byteLength);
-          merged.set(state.byteRemainder, 0);
-          merged.set(chunkBytes, state.byteRemainder.byteLength);
-        } else {
-          merged = chunkBytes;
-        }
-        const sampleCount = Math.floor(merged.byteLength / 4);
-        const consumedBytes = sampleCount * 4;
-        const remBytes = merged.byteLength - consumedBytes;
-        state.byteRemainder = remBytes > 0 ? merged.slice(consumedBytes) : null;
-
-        if (sampleCount > 0) {
-          const alignedBuf = new ArrayBuffer(consumedBytes);
-          new Uint8Array(alignedBuf).set(merged.subarray(0, consumedBytes));
-          state.pcmQueue.push(new Float32Array(alignedBuf));
-          state.bufferEndSample += sampleCount;
-          if (!state.receivedAnyPcm) {
-            state.receivedAnyPcm = true;
-            finish({ ok: true });
-          }
-          updateBackpressure();
-        }
-      });
-
-      proc.stdout.on("end", () => {
-        state.eof = true;
-      });
-
-      proc.stderr.on("data", (chunk) => {
-        state.stderrTail = (state.stderrTail + String(chunk || "")).slice(-500);
-      });
-
-      proc.on("error", (err) => {
-        state.eof = true;
-        if (err?.code === "ENOENT") {
-          this._ffmpegBinCache = "";
-        }
-        finish({ ok: false, enoent: err?.code === "ENOENT", error: err });
-      });
-
-      proc.on("close", (code) => {
-        state.eof = true;
-        if (state.disposed) {
-          finish({ ok: false, cancelled: true });
-          return;
-        }
-        if (!settled) {
-          if (code === 0) {
-            finish({ ok: true });
-          } else {
-            const detail = state.stderrTail.trim();
-            finish({
-              ok: false,
-              enoent: false,
-              error: new Error(
-                detail || (fa ? "این ویدیو مسیر صوتی ندارد یا کدک آن خوانده نشد." : "Could not extract audio stream from video.")
-              ),
-            });
-          }
-        }
-      });
-    });
-
-    if (!startupResult.ok) {
-      this.killStateFfmpegProc(state);
-      return startupResult;
-    }
-
-    state.updateBackpressure = updateBackpressure;
-
-    const pumpTick = () => {
-      if (this.mediaSubState !== state || state.disposed) return;
-      const m = state.mediaEl;
-      if (!m || !m.isConnected) return;
-
-      const nowSec = Math.max(0, Number(m.currentTime) || 0);
-      state.bufferedMinSec = Math.max(state.streamOriginSec, Math.min(state.bufferedMinSec, nowSec));
-      if (nowSec - 35 > state.bufferedMinSec) {
-        state.bufferedMinSec = nowSec - 35;
-      }
-
-      updateBackpressure();
-      this.emitMediaBufferState(state);
-
-      if (state.streamEnded || state.finishingStream) return;
-      if (this.engine.state !== "listening") return;
-      if ((this.engine.liveQueuedSamples || 0) > MAX_BACKLOG_SAMPLES) return;
-
-      // Always keep processing contiguously up to nowSec + 20s (even when paused, so buffer finishes filling then idles)
-      const targetSample = Math.min(
-        state.bufferEndSample,
-        Math.floor((nowSec + ASR_LOOKAHEAD_SEC) * TARGET_SAMPLE_RATE)
-      );
-      const available = targetSample - state.cursorSample;
-
-      if (available <= 0) {
-        if (state.eof && state.pcmQueue.length === 0 && state.cursorSample >= state.bufferEndSample && (this.engine.liveQueuedSamples || 0) === 0) {
-          state.finishingStream = true;
-          state.streamEnded = true;
-          this.engine.stopStream(3000)
-            .catch(() => {})
-            .finally(() => {
-              state.finishingStream = false;
-              this.emitMediaBufferState(state, true);
-            });
-        }
-        return;
-      }
-
-      if (available < MIN_CHUNK_SAMPLES && !(state.eof && state.cursorSample + available >= state.bufferEndSample)) {
-        return;
-      }
-
-      const maxChunkSamples = Math.floor(MAX_CHUNK_SEC * TARGET_SAMPLE_RATE);
-      const count = Math.min(available, maxChunkSamples);
-      const chunk = readSamples(count);
-      if (chunk.length > 0) {
-        state.streamPushedSamples += chunk.length;
-        this.engine.pushAudioChunk(chunk);
-      }
-      updateBackpressure();
-      this.emitMediaBufferState(state);
-    };
-
-    state.pumpTick = pumpTick;
-    pumpTick();
-    state.pumpTimer = window.setInterval(pumpTick, 50);
-    return { ok: true };
-  }
-
-  // Zero-dependency Desktop fallback: serves HTTP 206 Byte-Ranges on 127.0.0.1 with CORS headers
-  // to a separate hidden <video crossOrigin="anonymous"> routed strictly to a silent GainNode(0).
-  async startRangeProxyStream(state, diskPath, startSec) {
-    const http = require("http");
-    const fs = require("fs");
-    let token = "";
-    try {
-      const cryptoMod = require("crypto");
-      if (!cryptoMod || typeof cryptoMod.randomBytes !== "function") {
-        throw new Error("crypto.randomBytes is unavailable");
-      }
-      token = cryptoMod.randomBytes(32).toString("hex");
-    } catch (error) {
-      console.error("[Avak] Refusing to start the local audio proxy without a secure random token.", error);
-      throw new Error("Could not start the local audio stream securely: crypto.randomBytes is unavailable.");
-    }
-    if (!token || token.length < 32) {
-      console.error("[Avak] Refusing to start the local audio proxy: generated token is too short.");
-      throw new Error("Could not start the local audio stream securely: invalid proxy token.");
-    }
-
-    const expectedPath = `/avak-${token}`;
-    const allowedProxyOrigins = new Set([
-      "app://obsidian.md",
-      "capacitor://localhost",
-      "http://localhost",
-      "https://localhost",
-    ]);
-    const mimeType = guessMediaMimeType(diskPath);
-    const sockets = new Set();
-    state.proxySockets = sockets;
-    state.lookaheadSec = 2;
-    state.streamOriginSec = Math.max(0, Number(startSec) || 0);
-    state.bufferedMinSec = state.streamOriginSec;
-    state.lastCueEndSec = state.streamOriginSec;
-    state.streamPushedSamples = 0;
-
-    const server = http.createServer((req, res) => {
-      try {
-        const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
-        if (reqUrl.pathname !== expectedPath) {
-          res.writeHead(404);
-          res.end();
-          return;
-        }
-        if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
-          res.writeHead(405, { "Allow": "GET, HEAD, OPTIONS" });
-          res.end();
-          return;
-        }
-        const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin : "";
-        if (reqOrigin) {
-          res.setHeader("Vary", "Origin");
-          if (allowedProxyOrigins.has(reqOrigin)) {
-            res.setHeader("Access-Control-Allow-Origin", reqOrigin);
-            res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
-            res.setHeader("Access-Control-Allow-Headers", "Range");
-          }
-        }
-        res.setHeader("Accept-Ranges", "bytes");
-        res.setHeader("Cache-Control", "no-store");
-        res.setHeader("Content-Type", mimeType);
-
-        if (req.method === "OPTIONS") {
-          res.writeHead(204);
-          res.end();
-          return;
-        }
-
-        const stat = fs.statSync(diskPath);
-        if (!stat.isFile()) {
-          res.writeHead(404);
-          res.end();
-          return;
-        }
-        const totalSize = stat.size;
-        const rangeHeader = req.headers.range;
-
-        if (!rangeHeader) {
-          res.writeHead(200, { "Content-Length": totalSize });
-          if (req.method === "HEAD") {
-            res.end();
-            return;
-          }
-          const stream = fs.createReadStream(diskPath);
-          stream.on("error", () => { try { res.end(); } catch { /* ignored */ } });
-          res.on("close", () => { try { stream.destroy(); } catch { /* ignored */ } });
-          stream.pipe(res);
-          return;
-        }
-
-        const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
-        if (!m || totalSize === 0) {
-          res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
-          res.end();
-          return;
-        }
-        let start = m[1] === "" ? NaN : parseInt(m[1], 10);
-        let end = m[2] === "" ? NaN : parseInt(m[2], 10);
-        if (Number.isNaN(start) && !Number.isNaN(end)) {
-          start = Math.max(0, totalSize - end);
-          end = totalSize - 1;
-        } else {
-          if (Number.isNaN(start)) start = 0;
-          if (Number.isNaN(end) || end >= totalSize) end = totalSize - 1;
-        }
-        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start > end || start >= totalSize) {
-          res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
-          res.end();
-          return;
-        }
-
-        res.writeHead(206, {
-          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
-          "Content-Length": end - start + 1,
-        });
-        if (req.method === "HEAD") {
-          res.end();
-          return;
-        }
-        const stream = fs.createReadStream(diskPath, { start, end });
-        stream.on("error", () => { try { res.end(); } catch { /* ignored */ } });
-        res.on("close", () => { try { stream.destroy(); } catch { /* ignored */ } });
-        stream.pipe(res);
-      } catch {
-        try { res.writeHead(500); res.end(); } catch { /* ignored */ }
-      }
-    });
-
-    server.on("connection", (sock) => {
-      sockets.add(sock);
-      sock.on("close", () => sockets.delete(sock));
-    });
-    state.proxyServer = server;
-
-    await new Promise((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.removeListener("error", reject);
-        resolve();
-      });
-    });
-
-    if (state.disposed) {
-      await this.cleanupStateRangeProxy(state);
-      return;
-    }
-
-    const addr = server.address();
-    if (!addr || typeof addr !== "object" || !addr.port) {
-      await this.cleanupStateRangeProxy(state);
-      throw new Error("Could not open local stream port.");
-    }
-    const proxyUrl = `http://127.0.0.1:${addr.port}${expectedPath}`;
-
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) {
-      await this.cleanupStateRangeProxy(state);
-      throw new Error("Web Audio API is not available.");
-    }
-
-    const hiddenEl = document.createElement("video");
-    hiddenEl.crossOrigin = "anonymous";
-    hiddenEl.preload = "auto";
-    hiddenEl.muted = false;
-    hiddenEl.volume = 1;
-    hiddenEl.playbackRate = state.mediaEl.playbackRate || 1;
-    hiddenEl.setAttribute("playsinline", "");
-    hiddenEl.setAttribute("aria-hidden", "true");
-    hiddenEl.setCssStyles({
-      position: "fixed",
-      left: "-9999px",
-      top: "-9999px",
-      width: "1px",
-      height: "1px",
-      opacity: "0",
-      pointerEvents: "none",
-    });
-    document.body.appendChild(hiddenEl);
-    state.proxyEl = hiddenEl;
-
-    const ctx = new AudioCtx({ latencyHint: "interactive" });
-    state.proxyContext = ctx;
-    if (ctx.state === "suspended") await ctx.resume();
-    if (state.disposed) {
-      await this.cleanupStateRangeProxy(state);
-      return;
-    }
-
-    const source = ctx.createMediaElementSource(hiddenEl);
-    const silentGain = ctx.createGain();
-    silentGain.gain.value = 0;
-    silentGain.connect(ctx.destination);
-    state.proxySource = source;
-    state.proxySilentGain = silentGain;
-
-    const pushProxyPcm = (pcm) => {
-      state.streamPushedSamples += pcm.length;
-      this.engine.pushAudioChunk(pcm);
-      this.emitMediaBufferState(state);
-    };
-
-    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
-      const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
-      const workletUrl = URL.createObjectURL(blob);
-      try {
-        await ctx.audioWorklet.addModule(workletUrl);
-      } finally {
-        try { URL.revokeObjectURL(workletUrl); } catch { /* ignored */ }
-      }
-      if (state.disposed) {
-        await this.cleanupStateRangeProxy(state);
-        return;
-      }
-      const workletNode = new AudioWorkletNode(ctx, "vt-pcm-processor", {
-        processorOptions: { targetRate: TARGET_SAMPLE_RATE, chunkSize: 1024 },
-      });
-      workletNode.port.onmessage = (ev) => {
-        if (state.disposed || this.mediaSubState !== state || state.paused) return;
-        const d = ev.data;
-        if (d?.type === "pcm" && d.pcm instanceof Float32Array) {
-          pushProxyPcm(d.pcm);
-        }
-      };
-      workletNode.port.postMessage({ type: "setCaptureEnabled", enabled: !state.paused });
-      source.connect(workletNode);
-      workletNode.connect(silentGain);
-      state.proxyWorklet = workletNode;
-    } else {
-      const fallback = ctx.createScriptProcessor(2048, 1, 1);
-      const ratio = ctx.sampleRate / TARGET_SAMPLE_RATE;
-      let phase = 0;
-      let prev = 0;
-      fallback.onaudioprocess = (ev) => {
-        const input = ev.inputBuffer.getChannelData(0);
-        const output = ev.outputBuffer.getChannelData(0);
-        output.fill(0);
-        if (state.disposed || this.mediaSubState !== state || state.paused) return;
-        if (Math.abs(ratio - 1) < 0.001) {
-          pushProxyPcm(new Float32Array(input));
-          return;
-        }
-        const out = new Float32Array(Math.ceil((input.length + 1) / ratio));
-        let count = 0;
-        for (let pos = phase; pos < input.length; pos += ratio) {
-          const i = Math.floor(pos);
-          const frac = pos - i;
-          const a = i < 0 ? prev : input[i];
-          const b = input[Math.min(i + 1, input.length - 1)];
-          out[count++] = a + (b - a) * frac;
-        }
-        phase = Math.max(0, phase + count * ratio - input.length);
-        prev = input[input.length - 1] || 0;
-        if (count) pushProxyPcm(out.subarray(0, count));
-      };
-      source.connect(fallback);
-      fallback.connect(silentGain);
-      state.proxyFallback = fallback;
-    }
-
-    await new Promise((resolve, reject) => {
-      let settled = false;
-      const done = (ok, err) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        hiddenEl.removeEventListener("loadedmetadata", onLoaded);
-        hiddenEl.removeEventListener("error", onErr);
-        if (ok) resolve();
-        else reject(err || new Error("Proxy video failed to load."));
-      };
-      const onLoaded = () => done(true);
-      const onErr = () => done(false, new Error("Could not load video via local range stream."));
-      const timer = window.setTimeout(() => done(false, new Error("Local range stream timed out.")), 8000);
-      hiddenEl.addEventListener("loadedmetadata", onLoaded, { once: true });
-      hiddenEl.addEventListener("error", onErr, { once: true });
-      hiddenEl.src = proxyUrl;
-    });
-    if (state.disposed) {
-      await this.cleanupStateRangeProxy(state);
-      return;
-    }
-
-    const dur = Number.isFinite(hiddenEl.duration) ? hiddenEl.duration : Infinity;
-    const targetSec = Math.max(0, Math.min(dur > 0.2 ? dur - 0.1 : dur, state.streamOriginSec));
-    try { hiddenEl.currentTime = targetSec; } catch { /* ignored */ }
-    if (!state.paused && !state.mediaEl.paused) {
-      await hiddenEl.play().catch(() => {});
-    }
-
-    state.proxySyncTimer = window.setInterval(() => {
-      if (state.disposed || this.mediaSubState !== state) return;
-      const m = state.mediaEl;
-      if (!m || !m.isConnected || !state.proxyEl) return;
-      const pEl = state.proxyEl;
-      const targetRate = m.playbackRate || 1;
-      if (pEl.playbackRate !== targetRate) {
-        try { pEl.playbackRate = targetRate; } catch { /* ignored */ }
-      }
-      if (state.paused || m.paused || m.ended) {
-        if (!pEl.paused) try { pEl.pause(); } catch { /* ignored */ }
-        return;
-      }
-      if (pEl.paused) {
-        pEl.play().catch(() => {});
-      }
-      this.emitMediaBufferState(state);
-    }, 400);
-  }
-
   async decodeMediaFileToPcm16k(tfile) {
     if (!tfile || typeof this.app?.vault?.readBinary !== "function") return null;
     const fa = (this.uiLanguage || "fa") === "fa";
     const mobile = isMobilePlatform();
-    const maxBytes = mobile ? 60 * 1024 * 1024 : 150 * 1024 * 1024;
+    const maxBytes = mobile ? 60 * 1024 * 1024 : 200 * 1024 * 1024;
     const sizeBytes = Number(tfile.stat?.size) || 0;
     if (sizeBytes > maxBytes) {
-      const maxMb = Math.round(maxBytes / (1024 * 1024));
-      throw new Error(
-        mobile
-          ? (fa
-              ? `حجم فایل برای زیرنویس زنده موبایل بیشتر از ${maxMb} مگابایت است.`
-              : `Video exceeds the mobile live-subtitle decode limit (${maxMb} MB).`)
-          : (fa
-              ? `برای زیرنویس زنده ویدیوهای بزرگ‌تر از ${maxMb} مگابایت، ffmpeg را نصب کنید (مثلاً روی مک: brew install ffmpeg).`
-              : `Install ffmpeg to stream live subtitles for videos larger than ${maxMb} MB (e.g. brew install ffmpeg on macOS).`)
-      );
+      return null;
     }
 
     const key = `${tfile.path}::${tfile.stat?.mtime || 0}::${sizeBytes}`;
@@ -1256,7 +518,6 @@ export class RecognitionManager {
     }
 
     const tfile = callbacks?.tfile || null;
-    const diskPath = this.resolveVaultFileDiskPath(tfile, mediaEl);
     const startSec = Math.max(0, Number(mediaEl.currentTime) || 0);
 
     const state = {
@@ -1264,8 +525,7 @@ export class RecognitionManager {
       language,
       callbacks,
       tfile,
-      diskPath,
-      mode: "none", // "ffmpeg" | "range-proxy" | "pcm" | "capture"
+      mode: "none", // "pcm" | "capture"
       disposed: false,
       paused: Boolean(mediaEl.paused),
       streamOriginSec: startSec,
@@ -1277,27 +537,7 @@ export class RecognitionManager {
       finishingStream: false,
       emittedCueCount: 0,
       lastBufferEmitAt: 0,
-      proc: null,
-      pcmQueue: [],
-      queueHeadOffset: 0,
-      bufferStartSample: 0,
-      bufferEndSample: 0,
       cursorSample: 0,
-      byteRemainder: null,
-      stdoutPaused: false,
-      eof: false,
-      receivedAnyPcm: false,
-      stderrTail: "",
-      updateBackpressure: null,
-      proxyServer: null,
-      proxySockets: null,
-      proxyEl: null,
-      proxyContext: null,
-      proxySource: null,
-      proxySilentGain: null,
-      proxyWorklet: null,
-      proxyFallback: null,
-      proxySyncTimer: null,
       pcm: null,
       totalSamples: 0,
       pumpTimer: null,
@@ -1342,60 +582,28 @@ export class RecognitionManager {
 
       let started = false;
 
-      // Tier 1 (Desktop, ANY size/codec): rolling-window ffmpeg stream with 20s look-ahead buffering
-      if (diskPath) {
-        const ffmpegBin = this.findFfmpegBinary();
-        if (ffmpegBin) {
-          callbacks?.onStatus?.(fa ? "در حال آماده‌سازی بافر پیش‌نگر زیرنویس (ffmpeg)..." : "Starting 20s look-ahead subtitle buffer (ffmpeg)...");
-          const res = await this.startFfmpegRollingStream(state, ffmpegBin, diskPath, startSec);
-          if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
-            await this.stopMediaLiveSubtitles({ keepSeq: true });
-            return false;
-          }
-          if (res.ok) {
-            state.mode = "ffmpeg";
-            started = true;
-          } else if (!res.enoent && !res.cancelled) {
-            console.warn("Avak ffmpeg rolling subtitle failed, trying local range proxy:", res.error);
-          }
-        }
-      }
-
-      // Tier 2 (Desktop without ffmpeg): local HTTP 206 byte-range stream + silent hidden <video>
-      if (!started && diskPath && !isMobilePlatform()) {
+      // Tier 1: Vault audio/video decode + 20s look-ahead PCM pump (Desktop & Mobile)
+      if (tfile && typeof this.app?.vault?.readBinary === "function") {
         try {
-          callbacks?.onStatus?.(fa ? "در حال آماده‌سازی استریم صدا..." : "Starting local audio stream...");
-          await this.startRangeProxyStream(state, diskPath, startSec);
+          callbacks?.onStatus?.(fa ? "در حال استخراج صدای ویدیو..." : "Extracting video audio...");
+          const pcmEntry = await this.decodeMediaFileToPcm16k(tfile);
           if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
             await this.stopMediaLiveSubtitles({ keepSeq: true });
             return false;
           }
-          state.mode = "range-proxy";
-          started = true;
-        } catch (proxyErr) {
-          console.warn("Avak local range proxy failed:", proxyErr);
-          await this.cleanupStateRangeProxy(state);
+          if (pcmEntry) {
+            state.mode = "pcm";
+            state.pcm = pcmEntry.pcm;
+            state.totalSamples = pcmEntry.pcm.length;
+            this.startMediaPcmPump(state);
+            started = true;
+          }
+        } catch (decodeErr) {
+          console.warn("Avak PCM decode failed, falling back to live capture:", decodeErr);
         }
       }
 
-      // Tier 3 (Mobile / fallback for smaller vault files): in-memory decode + 20s look-ahead pump
-      if (!started && tfile && typeof this.app?.vault?.readBinary === "function") {
-        callbacks?.onStatus?.(fa ? "در حال استخراج صدای ویدیو..." : "Extracting video audio...");
-        const pcmEntry = await this.decodeMediaFileToPcm16k(tfile);
-        if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
-          await this.stopMediaLiveSubtitles({ keepSeq: true });
-          return false;
-        }
-        if (pcmEntry) {
-          state.mode = "pcm";
-          state.pcm = pcmEntry.pcm;
-          state.totalSamples = pcmEntry.pcm.length;
-          this.startMediaPcmPump(state);
-          started = true;
-        }
-      }
-
-      // Tier 4 (External remote URL without tfile/diskPath)
+      // Tier 2: Real-time MediaElement capture (large files >200MB or external URLs)
       if (!started) {
         state.mode = "capture";
         state.lookaheadSec = 0;
@@ -1442,13 +650,7 @@ export class RecognitionManager {
     const state = this.mediaSubState;
     if (state) {
       state.paused = true;
-      // Keep ffmpeg / pcm look-ahead pump filling up to nowSec + 20s, then it auto-idles.
-      state.updateBackpressure?.();
       state.pumpTick?.();
-      if (state.proxyEl && !state.proxyEl.paused) {
-        try { state.proxyEl.pause(); } catch { /* ignored */ }
-      }
-      try { state.proxyWorklet?.port.postMessage({ type: "setCaptureEnabled", enabled: false }); } catch { /* ignored */ }
     }
     this.mediaCapture.pause();
   }
@@ -1457,15 +659,7 @@ export class RecognitionManager {
     const state = this.mediaSubState;
     if (state) {
       state.paused = false;
-      state.updateBackpressure?.();
       state.pumpTick?.();
-      if (state.proxyContext?.state === "suspended") {
-        state.proxyContext.resume().catch(() => {});
-      }
-      if (state.proxyEl && state.mediaEl && !state.mediaEl.paused) {
-        state.proxyEl.play().catch(() => {});
-      }
-      try { state.proxyWorklet?.port.postMessage({ type: "setCaptureEnabled", enabled: true }); } catch { /* ignored */ }
     }
     this.mediaCapture.resume();
   }
@@ -1483,10 +677,6 @@ export class RecognitionManager {
         state.pumpTimer = null;
         state.pumpTick = null;
       }
-      state.updateBackpressure = null;
-      this.killStateFfmpegProc(state);
-      state.pcmQueue = [];
-      state.byteRemainder = null;
       if (state.unsubscribe) {
         try { state.unsubscribe(); } catch { /* ignored */ }
         state.unsubscribe = null;
@@ -1494,7 +684,6 @@ export class RecognitionManager {
     }
 
     this._mediaStopPromise = (async () => {
-      await this.cleanupStateRangeProxy(state);
       await this.mediaCapture.stop();
       this.engine.detachDirectAudioPort?.();
       if (state?.channel) {
@@ -1798,12 +987,12 @@ export class RecognitionManager {
       await this.app.vault.create(filePath, content);
       await this.pruneOldTranscriptNotes(folder, filePath);
       return filePath;
-    } catch (_) {
+    } catch {
       try {
         await this.app.vault.adapter.write(filePath, content);
         await this.pruneOldTranscriptNotes(folder, filePath);
         return filePath;
-      } catch (_) {
+      } catch {
         return null;
       }
     }
@@ -1840,7 +1029,7 @@ export class RecognitionManager {
           await this.app.vault.delete(oldFile);
         }
         removed++;
-      } catch (_) {
+      } catch {
         try {
           await this.app.vault.delete(oldFile);
           removed++;
@@ -2309,7 +1498,7 @@ export class RecognitionManager {
           } else {
             try { ch.port1.close(); ch.port2.close(); } catch { /* ignored */ }
           }
-        } catch (_) {
+        } catch {
           directPortForWorklet = null;
         }
       }
@@ -2432,7 +1621,7 @@ export class RecognitionManager {
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
       return { mode: "download", path: a.download };
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -2763,7 +1952,7 @@ export class RecognitionManager {
           const rendered = await offlineCtx.startRendering();
           monoData = new Float32Array(rendered.getChannelData(0));
           perf.meta.resampler = "OfflineAudioContext";
-        } catch (_) {
+        } catch {
           monoData = null;
         }
       }

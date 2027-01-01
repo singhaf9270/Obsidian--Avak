@@ -160,9 +160,12 @@ export class AvakEmbeddedAudioManager {
       document.querySelectorAll(".vt-embed-player").forEach((el) => {
         try { el.remove(); } catch { /* ignored */ }
       });
+      document.querySelectorAll(".cm-embed-block.vt-embed-block").forEach((el) => {
+        el.classList.remove("vt-embed-block");
+      });
       document.querySelectorAll(".internal-embed.vt-embed-enhanced").forEach((embedEl) => {
         embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing", "vt-video-kb-host");
-      embedEl.removeAttribute("tabindex");
+        embedEl.removeAttribute("tabindex");
         try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
       });
       document.querySelectorAll("audio.vt-embed-native-hidden").forEach((a) => {
@@ -195,6 +198,9 @@ export class AvakEmbeddedAudioManager {
     if (embedEl) {
       embedEl.classList.remove("vt-embed-enhanced", "is-video", "is-audio", "is-playing", "vt-video-kb-host");
       embedEl.removeAttribute("tabindex");
+      if (embedEl.parentElement?.classList?.contains("vt-embed-block")) {
+        embedEl.parentElement.classList.remove("vt-embed-block");
+      }
       try { delete embedEl.dataset.avakAudioEnhanced; } catch { /* ignored */ }
     }
   }
@@ -330,6 +336,9 @@ export class AvakEmbeddedAudioManager {
 
     embedEl.classList.add("vt-embed-enhanced", isVideo ? "is-video" : "is-audio");
     embedEl.dataset.avakAudioEnhanced = "1";
+    if (embedEl.parentElement?.classList?.contains("cm-embed-block")) {
+      embedEl.parentElement.classList.add("vt-embed-block");
+    }
 
     let videoStage = null;
     let subOverlay = null;
@@ -588,7 +597,7 @@ export class AvakEmbeddedAudioManager {
           });
           fObj._avakVaultPath = tfile.path;
           this.plugin?.openFileTranscriber?.({ preselectedFile: fObj });
-        } catch (_) {
+        } catch {
           avakNotice(fa ? "خواندن فایل ناموفق بود." : "Could not read media file.", { type: "error" });
         }
       });
@@ -1439,7 +1448,6 @@ export class AvakEmbeddedAudioManager {
 
   applySubtitleSettings() {
     const s = this.plugin?.settings || {};
-    const enabled = s.videoSubtitlesEnabled !== false;
     const fontSize = Math.max(12, Math.min(36, Number(s.videoSubtitleFontSize) || 18));
     const color = s.videoSubtitleColor || "#ffffff";
     const bgHex = s.videoSubtitleBgColor || "#000000";

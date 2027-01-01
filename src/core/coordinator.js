@@ -15,71 +15,76 @@ export class CrossVaultCoordinator {
     this.activeKind = null;
     this.heartbeatId = null;
     this.channel = null;
+    this.remoteLocks = new Map();
 
     try {
       if (typeof BroadcastChannel !== "undefined") {
         this.channel = new BroadcastChannel("avak-vault-sync");
         this.channel.onmessage = (ev) => this.handleMessage(ev?.data);
+        this.channel.postMessage({
+          type: "lock-query",
+          fromInstanceId: this.instanceId,
+        });
       }
-    } catch (_) {
+    } catch {
       this.channel = null;
     }
-
-    this.boundStorage = (ev) => {
-      if (!ev || ev.key !== AVAK_STOP_SIGNAL_KEY || !ev.newValue) return;
-      try {
-        const msg = JSON.parse(ev.newValue);
-        this.handleMessage(msg);
-      } catch { /* ignored */ }
-    };
-    window.addEventListener("storage", this.boundStorage);
   }
 
   handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "stop-request" && msg.targetInstanceId === this.instanceId) {
       this.onRemoteStop?.(msg.fromVault || "");
+      return;
+    }
+    if (msg.type === "lock-active" && msg.instanceId && msg.instanceId !== this.instanceId) {
+      this.remoteLocks.set(msg.instanceId, {
+        instanceId: msg.instanceId,
+        vaultName: msg.vaultName || "Obsidian",
+        kind: msg.kind || "live",
+        updatedAt: Number(msg.updatedAt) || Date.now(),
+      });
+      return;
+    }
+    if (msg.type === "lock-release" && msg.instanceId) {
+      this.remoteLocks.delete(msg.instanceId);
+      return;
+    }
+    if (msg.type === "lock-query" && msg.fromInstanceId !== this.instanceId && this.activeKind) {
+      this.writeLock(this.activeKind);
     }
   }
 
   readRemoteLock() {
-    try {
-      if (typeof localStorage === "undefined") return null;
-      const raw = localStorage.getItem(AVAK_SESSION_LOCK_KEY);
-      if (!raw) return null;
-      const data = JSON.parse(raw);
-      if (!data || !data.instanceId || data.instanceId === this.instanceId) return null;
-      if (Date.now() - (Number(data.updatedAt) || 0) > AVAK_LOCK_TTL_MS) return null;
+    const now = Date.now();
+    for (const [id, data] of this.remoteLocks.entries()) {
+      if (!data || id === this.instanceId || now - (Number(data.updatedAt) || 0) > AVAK_LOCK_TTL_MS) {
+        this.remoteLocks.delete(id);
+        continue;
+      }
       return data;
-    } catch (_) {
-      return null;
     }
+    return null;
   }
 
   writeLock(kind) {
     try {
-      if (typeof localStorage === "undefined") return;
-      localStorage.setItem(
-        AVAK_SESSION_LOCK_KEY,
-        JSON.stringify({
-          instanceId: this.instanceId,
-          vaultName: this.vaultName,
-          kind,
-          updatedAt: Date.now(),
-        })
-      );
+      this.channel?.postMessage({
+        type: "lock-active",
+        instanceId: this.instanceId,
+        vaultName: this.vaultName,
+        kind,
+        updatedAt: Date.now(),
+      });
     } catch { /* ignored */ }
   }
 
   clearLockIfOwned() {
     try {
-      if (typeof localStorage === "undefined") return;
-      const raw = localStorage.getItem(AVAK_SESSION_LOCK_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw);
-      if (data && data.instanceId === this.instanceId) {
-        localStorage.removeItem(AVAK_SESSION_LOCK_KEY);
-      }
+      this.channel?.postMessage({
+        type: "lock-release",
+        instanceId: this.instanceId,
+      });
     } catch { /* ignored */ }
   }
 
@@ -111,11 +116,6 @@ export class CrossVaultCoordinator {
       ts: Date.now(),
     };
     try { this.channel?.postMessage(payload); } catch { /* ignored */ }
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(AVAK_STOP_SIGNAL_KEY, JSON.stringify(payload));
-      }
-    } catch { /* ignored */ }
 
     // Wait up to 900ms for the other vault to release its lock
     for (let i = 0; i < 9; i++) {
@@ -127,7 +127,7 @@ export class CrossVaultCoordinator {
 
   dispose() {
     this.markIdle();
-    window.removeEventListener("storage", this.boundStorage);
+    this.remoteLocks.clear();
     if (this.channel) {
       try { this.channel.close(); } catch { /* ignored */ }
       this.channel = null;

@@ -1,22 +1,37 @@
 export const PERF_BENCHMARK_KEY = "avak:last-benchmark";
 
-export function saveLastBenchmark(report) {
+let _perfApp = null;
+
+export function setPerfApp(app) {
+  _perfApp = app || null;
+}
+
+function saveVaultStorage(key, value, app = _perfApp) {
   try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(PERF_BENCHMARK_KEY, JSON.stringify(report));
+    if (app && typeof app.saveLocalStorage === "function") {
+      app.saveLocalStorage(key, value);
+    }
   } catch { /* ignored */ }
 }
 
-export function loadLastBenchmark() {
+function loadVaultStorage(key, app = _perfApp) {
   try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(PERF_BENCHMARK_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch (_) {
-    return null;
-  }
+    if (app && typeof app.loadLocalStorage === "function") {
+      const raw = app.loadLocalStorage(key);
+      if (raw === null || raw === undefined) return null;
+      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+      return parsed && typeof parsed === "object" ? parsed : null;
+    }
+  } catch { /* ignored */ }
+  return null;
+}
+
+export function saveLastBenchmark(report, app = _perfApp) {
+  saveVaultStorage(PERF_BENCHMARK_KEY, report, app);
+}
+
+export function loadLastBenchmark(app = _perfApp) {
+  return loadVaultStorage(PERF_BENCHMARK_KEY, app);
 }
 
 export class PerformanceTracker {
@@ -97,33 +112,21 @@ export class PerformanceTracker {
 
 export const FILE_CHECKPOINT_KEY = "avak:last-file-checkpoint";
 
-export function saveFileCheckpoint(data) {
+export function saveFileCheckpoint(data, app = _perfApp) {
   try {
-    if (typeof localStorage === "undefined") return;
     const payload = { ...data };
     if (typeof payload.transcript === "string" && payload.transcript.length > 180000) {
       payload.transcript = payload.transcript.slice(-180000);
       payload.transcriptTruncated = true;
     }
-    localStorage.setItem(FILE_CHECKPOINT_KEY, JSON.stringify(payload));
+    saveVaultStorage(FILE_CHECKPOINT_KEY, payload, app);
   } catch { /* ignored */ }
 }
 
-export function loadFileCheckpoint() {
-  try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(FILE_CHECKPOINT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch (_) {
-    return null;
-  }
+export function loadFileCheckpoint(app = _perfApp) {
+  return loadVaultStorage(FILE_CHECKPOINT_KEY, app);
 }
 
-export function clearFileCheckpoint() {
-  try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.removeItem(FILE_CHECKPOINT_KEY);
-  } catch { /* ignored */ }
+export function clearFileCheckpoint(app = _perfApp) {
+  saveVaultStorage(FILE_CHECKPOINT_KEY, null, app);
 }

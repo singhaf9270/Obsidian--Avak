@@ -1,16 +1,15 @@
+import { Decoration, EditorView, WidgetType } from "@codemirror/view";
+import { StateEffect, StateField } from "@codemirror/state";
+
 let _avakLivePartialExt = null;
 
 export function getAvakLivePartialExtension() {
   if (_avakLivePartialExt !== null) return _avakLivePartialExt;
   try {
-    const cmView = require("@codemirror/view");
-    const cmState = require("@codemirror/state");
-    if (!cmView?.EditorView || !cmView?.Decoration || !cmView?.WidgetType || !cmState?.StateEffect || !cmState?.StateField) {
+    if (!EditorView || !Decoration || !WidgetType || !StateEffect || !StateField) {
       _avakLivePartialExt = false;
       return false;
     }
-    const { EditorView, Decoration, WidgetType } = cmView;
-    const { StateEffect, StateField } = cmState;
 
     const setEffect = StateEffect.define();
 
@@ -75,7 +74,7 @@ export function getAvakLivePartialExtension() {
 
     _avakLivePartialExt = { setEffect, field };
     return _avakLivePartialExt;
-  } catch (_) {
+  } catch {
     _avakLivePartialExt = false;
     return false;
   }

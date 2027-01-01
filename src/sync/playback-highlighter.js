@@ -1,4 +1,6 @@
 import { MarkdownView } from "obsidian";
+import { Decoration, EditorView } from "@codemirror/view";
+import { StateEffect, StateField } from "@codemirror/state";
 import { AVAK_HIGHLIGHT_COLORS, MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import {
   alignTimedWordsToTokens,
@@ -213,14 +215,10 @@ let _avakSyncHighlightExt = null;
 export function getAvakSyncHighlightExtension() {
   if (_avakSyncHighlightExt !== null) return _avakSyncHighlightExt;
   try {
-    const cmView = require("@codemirror/view");
-    const cmState = require("@codemirror/state");
-    if (!cmView?.EditorView || !cmView?.Decoration || !cmState?.StateEffect || !cmState?.StateField) {
+    if (!EditorView || !Decoration || !StateEffect || !StateField) {
       _avakSyncHighlightExt = false;
       return false;
     }
-    const { EditorView, Decoration } = cmView;
-    const { StateEffect, StateField } = cmState;
 
     const setHighlight = StateEffect.define();
 
@@ -252,7 +250,7 @@ export function getAvakSyncHighlightExtension() {
 
     _avakSyncHighlightExt = { setHighlight, field };
     return _avakSyncHighlightExt;
-  } catch (_) {
+  } catch {
     _avakSyncHighlightExt = false;
     return false;
   }
@@ -517,7 +515,7 @@ export class AvakPlaybackHighlighter {
       if ((this.cacheRvEl !== previewEl || this.cacheRvSectionKey !== cleanSec) && this.activeRvMarks.length) {
         this.clearReadingViewMarks();
       }
-      const { tokens, aligned } = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec, cleanSec);
+      const { aligned } = this.ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec, cleanSec);
       const hit = findActiveAlignedWord(aligned, currentSec);
       if (!hit) {
         if (this.lastAppliedKey) {

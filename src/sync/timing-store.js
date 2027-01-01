@@ -52,9 +52,9 @@ export class AvakWordTimingStore {
       }
     } catch { /* Keep the original file if it cannot be read safely. */ }
     try {
-      if (typeof localStorage !== "undefined") {
-        const raw = localStorage.getItem(AVAK_SYNC_TIMINGS_LS_KEY);
-        const parsed = raw ? JSON.parse(raw) : null;
+      if (this.app && typeof this.app.loadLocalStorage === "function") {
+        const raw = this.app.loadLocalStorage(AVAK_SYNC_TIMINGS_LS_KEY);
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           legacy = { ...parsed, ...legacy };
         }
@@ -109,7 +109,7 @@ export class AvakWordTimingStore {
           }
           const legacyPath = this.getLegacyStorageFilePath();
           if (legacyPath && await adapter.exists(legacyPath)) await adapter.remove(legacyPath);
-          try { localStorage?.removeItem?.(AVAK_SYNC_TIMINGS_LS_KEY); } catch { /* ignored */ }
+          try { this.app?.saveLocalStorage?.(AVAK_SYNC_TIMINGS_LS_KEY, null); } catch { /* ignored */ }
         } catch {
           // Keep legacy sources intact whenever migration cannot be verified.
         }
@@ -258,7 +258,7 @@ export class AvakWordTimingStore {
     } else if (typeof this.app.vault.create === "function") {
       try {
         await this.app.vault.create(targetPath, content);
-      } catch (_) {
+      } catch {
         await this.app.vault.adapter.write(targetPath, content);
       }
     } else {

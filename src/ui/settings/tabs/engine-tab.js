@@ -1,4 +1,5 @@
 import { Setting } from "obsidian";
+import { AvakConfirmModal } from "../../modals/confirm-modal.js";
 import { DEFAULT_API_PROFILES } from "../../../constants/defaults.js";
 import { TINYASR_ASSETS } from "../../../constants/languages.js";
 import { ApiTranscriptionClient, getActiveApiProfile } from "../../../engine/api-client.js";
@@ -346,9 +347,23 @@ export async function renderEngineTab(panel, t, fa, renderSeq) {
             avakNotice(fa ? "موتور و مدل انتخاب‌شده به‌روز هستند." : "The engine and selected model are up to date.", { type: "success" });
             return;
           }
-          const accepted = window.confirm(fa
-            ? "فایل‌های جدید موتور و مدل گفتار دانلود می‌شوند. نسخه قبلی تا پایان دانلود موفق حفظ خواهد شد. ادامه می‌دهید؟"
-            : "New engine and speech-model files will be downloaded. Previous files remain available until the new downloads complete. Continue?");
+          const accepted = await new Promise((resolve) => {
+            new AvakConfirmModal(
+              this.app || this.plugin.app,
+              {
+                fa,
+                icon: "download",
+                title: fa ? "به‌روزرسانی موتور و مدل گفتار" : "Update engine & speech model",
+                badge: fa ? `${status.updates.length} فایل جدید` : `${status.updates.length} update(s)`,
+                message: fa
+                  ? "فایل‌های جدید موتور و مدل گفتار دانلود می‌شوند. نسخه قبلی تا پایان دانلود موفق حفظ خواهد شد. ادامه می‌دهید؟"
+                  : "New engine and speech-model files will be downloaded. Previous files remain available until the new downloads complete. Continue?",
+                confirmText: fa ? "دانلود و نصب" : "Download & install",
+                cancelText: fa ? "انصراف" : "Cancel",
+              },
+              resolve
+            ).open();
+          });
           if (!accepted) return;
           await this.plugin.engine.dispose();
           avakNotice(fa ? "در حال دانلود و نصب فایل‌های جدید موتور و مدل گفتار…" : "Downloading and installing updated engine and speech-model files…");

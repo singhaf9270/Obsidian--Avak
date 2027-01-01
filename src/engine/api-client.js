@@ -116,28 +116,17 @@ export class ApiTranscriptionClient {
         headers["Authorization"] = `Bearer ${profile.apiKey.trim()}`;
       }
 
-      if (typeof requestUrl === "function") {
-        const res = await requestUrl({
-          url: profile.endpoint.trim(),
-          method: "POST",
-          contentType: form.contentType,
-          headers,
-          body: form.body,
-          throw: false,
-        });
-        return { status: res.status, text: res.text || "", json: res.json };
-      }
-
-      const fetchHeaders = { ...headers, "Content-Type": form.contentType };
-      const res = await fetch(profile.endpoint.trim(), {
+      const res = await requestUrl({
+        url: profile.endpoint.trim(),
         method: "POST",
-        headers: fetchHeaders,
+        contentType: form.contentType,
+        headers,
         body: form.body,
+        throw: false,
       });
-      const text = await res.text();
       let json = null;
-      try { json = JSON.parse(text); } catch { /* ignored */ }
-      return { status: res.status, text, json };
+      try { json = res.json; } catch { /* ignored */ }
+      return { status: res.status, text: res.text || "", json };
     };
 
     let fmt = profile.responseFormat || "verbose_json";
@@ -166,7 +155,7 @@ export class ApiTranscriptionClient {
 
     let data = res.json;
     if (!data && res.text) {
-      try { data = JSON.parse(res.text); } catch (_) {
+      try { data = JSON.parse(res.text); } catch {
         return { text: String(res.text).trim(), segments: [], words: [] };
       }
     }
