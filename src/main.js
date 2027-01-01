@@ -52,6 +52,9 @@ import { stripFeedTrailingPeriods } from "./utils/text.js";
 import { formatSecondsClock, parseTimeTokenToSeconds } from "./utils/time.js";
 
 export default class AvakPlugin extends Plugin {
+  /** @type {AvakSettings} */
+  settings;
+
   /** @param {ObsidianApp} app
    * @param {import("obsidian").PluginManifest} manifest */
   constructor(app, manifest) {
@@ -1433,8 +1436,8 @@ export default class AvakPlugin extends Plugin {
 
     this.historyFileMap.set(id, file);
     if (this.historyFileMap.size > 15) {
-      const oldest = this.historyFileMap.keys().next().value;
-      this.historyFileMap.delete(oldest);
+      const oldest = Array.from(this.historyFileMap.keys())[0];
+      if (oldest !== undefined) this.historyFileMap.delete(oldest);
     }
 
     this.saveData(this.settings).catch(() => {});
@@ -2251,12 +2254,14 @@ export default class AvakPlugin extends Plugin {
       const isVideo = Boolean(file.type?.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name || ""));
       this.sessionMediaMap.set(sid, { url, name: file.name || "audio", isVideo });
       if (this.sessionMediaMap.size > 50) {
-        const oldestKey = this.sessionMediaMap.keys().next().value;
-        const oldest = this.sessionMediaMap.get(oldestKey);
-        if (oldest?.url) {
-          try { URL.revokeObjectURL(oldest.url); } catch { /* ignored */ }
+        const oldestKey = Array.from(this.sessionMediaMap.keys())[0];
+        if (oldestKey !== undefined) {
+          const oldest = this.sessionMediaMap.get(oldestKey);
+          if (oldest?.url) {
+            try { URL.revokeObjectURL(oldest.url); } catch { /* ignored */ }
+          }
+          this.sessionMediaMap.delete(oldestKey);
         }
-        this.sessionMediaMap.delete(oldestKey);
       }
       return sid;
     } catch {
@@ -2365,6 +2370,7 @@ export default class AvakPlugin extends Plugin {
     }
   }
 
+  /** @returns {AvakPublicApi} */
   buildApi() {
     return buildAvakApi(this);
   }
@@ -2899,7 +2905,7 @@ export default class AvakPlugin extends Plugin {
     } catch {
       await insertQueue;
       const partialText = String(lastCrashInfo?.transcript || "").trim();
-      const posClock = formatSecondsClock(lastCrashInfo?.lastPositionSec || 0);
+      const posClock = formatSecondsClock(/** @type {AvakCrashInfo | null} */ (lastCrashInfo)?.lastPositionSec || 0);
       if (liveInsertedAny) {
         const notes = [
           lastInsertedTargetName

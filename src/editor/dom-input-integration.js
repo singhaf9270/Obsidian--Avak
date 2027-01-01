@@ -1,7 +1,7 @@
 import { stripFeedTrailingPeriods } from "../utils/text.js";
 
 /** @param {Element | EventTarget | null | undefined} el
- * @returns {el is HTMLElement} */
+ * @returns {boolean} */
 export function isEditableDomElement(el) {
   if (!el || !(el instanceof HTMLElement)) return false;
   if (el.closest(".vt-modal, .vt-quickbar, .vt-quickbar-preview-panel, .vt-inline-mic, .vt-api-mic-btn")) {

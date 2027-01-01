@@ -303,14 +303,15 @@ export class AvakWordTimingStore {
     if (!cleanPath || !Array.isArray(tuples) || !tuples.length) return;
     await this.ensureLoaded();
 
+    /** @type {AvakWordTuple[]} */
     const sanitized = tuples
       .filter((t) => Array.isArray(t) && t.length >= 3 && String(t[0] || "").trim())
-      .map((t) => [
+      .map((t) => /** @type {AvakWordTuple} */ ([
         String(t[0]).trim(),
         Math.max(0, Math.round(Number(t[1]) || 0)),
         Math.max(0, Math.round(Number(t[2]) || 0)),
         Math.max(0, Math.round(Number(t[3]) || 0)),
-      ]);
+      ]));
     if (!sanitized.length) return;
 
     const rawSecKey = normalizeSyncSectionKey(options.sectionKey || "");
@@ -329,7 +330,7 @@ export class AvakWordTimingStore {
         const newMax = sanitized[sanitized.length - 1][2];
         const kept = prevSec.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
         if (kept.length) {
-          const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
+          const maxOldSent = /** @type {number} */ (kept.reduce((m, item) => Math.max(m, item[3] || 0), 0)) + 1;
           const shiftedNew = sanitized.map(([w, s, e, sid]) => /** @type {AvakWordTuple} */ ([w, s, e, sid + maxOldSent]));
           mergedSec = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
         }
@@ -351,7 +352,7 @@ export class AvakWordTimingStore {
       const newMax = sanitized[sanitized.length - 1][2];
       const kept = existing.filter((item) => item[2] <= newMin - 20 || item[1] >= newMax + 20);
       if (kept.length) {
-        const maxOldSent = kept.reduce((m, item) => Math.max(m, item[3] || 0), 0) + 1;
+        const maxOldSent = /** @type {number} */ (kept.reduce((m, item) => Math.max(m, item[3] || 0), 0)) + 1;
         const shiftedNew = sanitized.map(([w, s, e, sid]) => /** @type {AvakWordTuple} */ ([w, s, e, sid + maxOldSent]));
         merged = [...kept, ...shiftedNew].sort((a, b) => a[1] - b[1]);
       }

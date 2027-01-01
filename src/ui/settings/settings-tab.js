@@ -7,7 +7,18 @@ import { renderFoldersAboutTab } from "./tabs/folders-about-tab.js";
 import { renderFrontmatterTab } from "./tabs/frontmatter-tab.js";
 import { renderGeneralTab } from "./tabs/general-tab.js";
 
-export class AvakSettingTab extends PluginSettingTab {
+/**
+ * Base tab that keeps Avak's custom tabbed settings UI rendering on Obsidian 1.13+:
+ * an empty definition list tells Obsidian to fall back to the custom display() UI.
+ */
+class AvakCustomSettingsTab extends PluginSettingTab {
+  /** @returns {import("obsidian").SettingDefinitionItem[]} */
+  getSettingDefinitions() {
+    return [];
+  }
+}
+
+export class AvakSettingTab extends AvakCustomSettingsTab {
   /** @param {ObsidianApp} app
    * @param {AvakPluginLike} plugin */
   constructor(app, plugin) {
@@ -16,11 +27,6 @@ export class AvakSettingTab extends PluginSettingTab {
     this.activeTab = "general";
     this.fmMoreVarsOpen = false;
     this._panelRenderSeq = 0;
-  }
-
-  getSettingDefinitions() {
-    // Return empty array so Obsidian 1.13+ falls back to the custom tabbed display() UI.
-    return [];
   }
 
   async display() {

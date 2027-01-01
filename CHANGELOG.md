@@ -1,4 +1,14 @@
 # Avak Plugin — Changelog
+## [1.2.5] - 2027-01-01
+
+### 🛠 Final Review Warnings Cleanup
+- Cleared all remaining `@typescript-eslint/no-unsafe-*` warnings from the community plugin review (`125` total issues in 1.2.4). The root cause was the inherited `Plugin.settings` type shadowing the plugin's own settings: `AvakPlugin` now declares `settings` as `AvakSettings`, which makes every settings access type-safe across `src/main.js`.
+- Corrected the `isEditableDomElement()` JSDoc return type from a type guard to `boolean` (a non-editable element can still be an `HTMLElement`), removing the last unsafe call warnings in `src/main.js` and `src/ui/recorder/inline-recorder.js`.
+- Typed the word-timing sanitization tuples in `src/sync/timing-store.js` as `AvakWordTuple[]` and typed file-history/session-media cleanup values, removing the remaining unsafe return/assignment warnings.
+- Removed the deprecated `display()` settings-tab warning by moving the empty `getSettingDefinitions()` override into a small base class (`AvakCustomSettingsTab`), so Obsidian 1.13+ keeps rendering Avak's custom tabbed settings UI without triggering the deprecated-`display()` rule.
+- No functional changes: TinyASR v10 language handling (`fa`, `en`, bilingual option), the discard-confirmation modal, and the `avak-play` protocol handler are unchanged and regression-tested.
+- The streaming model download (`fetch()` + `response.body.getReader()` with `requestUrl()` fallback) is intentionally kept so large offline models keep downloading on mobile; the single remaining `obsidianmd` `fetch` suggestion in `src/engine/model-manager.js` is a deliberate trade-off.
+
 ## [1.2.4] - 2027-01-01
 
 ### 🐛 Fixes
