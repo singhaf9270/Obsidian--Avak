@@ -15,6 +15,7 @@ export function renderGeneralTab(panel, t, fa) {
       await this.plugin.saveSettings();
     })
   );
+  let installUpdateButton = null;
   updateSetting.addButton((button) => button
     .setButtonText(fa ? "بررسی آپدیت" : "Check updates")
     .setTooltip(fa ? "بررسی آخرین نسخه منتشرشده" : "Check the latest release")
@@ -24,17 +25,30 @@ export function renderGeneralTab(panel, t, fa) {
       const result = await this.plugin.checkAvakPluginUpdates(false);
       button.setDisabled(false);
       button.setButtonText(fa ? "بررسی آپدیت" : "Check updates");
+      if (installUpdateButton) installUpdateButton.setDisabled(!result?.available);
       if (result?.available) {
         avakNotice(fa
-          ? `نسخه ${result.latestVersion} آماده است. برای نصب، صفحه انتشار را باز کنید.`
-          : `Version ${result.latestVersion} is available. Open the release page to install it.`,
+          ? `نسخه ${result.latestVersion} آماده است. برای نصب، دکمه «نصب آپدیت» را بزنید.`
+          : `Version ${result.latestVersion} is available. Select Install update to continue.`,
           { type: "success", duration: 6500 });
-        this.plugin.app.openExternal(result.html_url || "https://github.com/singhaf9270/Obsidian--Avak/releases/latest");
       } else if (result && !result.error) {
         avakNotice(fa ? "آواک به‌روز است؛ نسخه جدیدی پیدا نشد." : "Avak is up to date.", { type: "success" });
       }
     })
   );
+  updateSetting.addButton((button) => {
+    installUpdateButton = button;
+    return button
+      .setButtonText(fa ? "نصب آپدیت" : "Install update")
+      .setTooltip(fa ? "باز کردن صفحه نصب نسخه جدید در گیت‌هاب" : "Open the latest release page")
+      .setDisabled(!this.plugin._avakLatestRelease?.available)
+      .onClick(() => {
+        const release = this.plugin._avakLatestRelease;
+        if (release?.available) {
+          this.plugin.app.openExternal(release.html_url || "https://github.com/singhaf9270/Obsidian--Avak/releases/latest");
+        }
+      });
+  });
 
   new Setting(panel).setName(t.uiLanguage).addDropdown((dropdown) =>
     dropdown.addOption("fa", "فارسی").addOption("en", "English")
