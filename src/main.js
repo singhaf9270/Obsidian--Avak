@@ -2,6 +2,8 @@ import {
   MarkdownView,
   Menu,
   Plugin,
+  Notice,
+  requestUrl,
   normalizePath,
   setIcon,
 } from "obsidian";
@@ -557,6 +559,11 @@ export default class AvakPlugin extends Plugin {
     window.setTimeout(() => this.checkTinyAsrUpdates(true), 6500);
     this.registerInterval(window.setInterval(() => this.checkTinyAsrUpdates(true), 6 * 60 * 60 * 1000));
     this.registerDomEvent(window, "online", () => this.checkTinyAsrUpdates(true));
+
+    // Check Avak plugin releases separately from TinyASR engine/model updates.
+    window.setTimeout(() => this.checkAvakPluginUpdates(true), 9000);
+    this.registerInterval(window.setInterval(() => this.checkAvakPluginUpdates(true), 6 * 60 * 60 * 1000));
+    this.registerDomEvent(window, "online", () => this.checkAvakPluginUpdates(true));
 
     // Update folder-filtered UI whenever user switches active note
     this.registerEvent(
@@ -2992,6 +2999,67 @@ export default class AvakPlugin extends Plugin {
     } finally {
       this.recognition.autoSaveTranscripts = prevAutoSave;
       this.removeFileProgressBar();
+    }
+  }
+
+  comparePluginVersions(a, b) {
+    const parse = (value) => String(value || "0").replace(/^v/i, "").split(/[.+-]/).slice(0, 3).map((part) => parseInt(part, 10) || 0);
+    const left = parse(a);
+    const right = parse(b);
+    for (let i = 0; i < 3; i += 1) {
+      if ((left[i] || 0) > (right[i] || 0)) return 1;
+      if ((left[i] || 0) < (right[i] || 0)) return -1;
+    }
+    return 0;
+  }
+
+  async checkAvakPluginUpdates(showNotice = false) {
+    if (this._avakUpdateCheckRunning) return this._avakLatestRelease || null;
+    this._avakUpdateCheckRunning = true;
+    try {
+      const response = await requestUrl({
+        url: "https://api.github.com/repos/singhaf9270/Obsidian--Avak/releases/latest",
+        method: "GET",
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      const release = response?.json;
+      const latestVersion = String(release?.tag_name || "").replace(/^v/i, "");
+      if (!latestVersion) throw new Error("GitHub release version was not found.");
+      const currentVersion = String(this.manifest?.version || "0.0.0");
+      const available = this.comparePluginVersions(latestVersion, currentVersion) > 0;
+      this._avakLatestRelease = { ...release, latestVersion, currentVersion, available };
+      if (available && showNotice && this.settings?.enablePluginUpdateNotifications !== false &&
+          this.settings.lastPluginUpdateNotified !== latestVersion) {
+        this.settings.lastPluginUpdateNotified = latestVersion;
+        await this.saveData(this.settings);
+        const noticeEl = document.createElement("div");
+        noticeEl.className = "vt-notice vt-update-notice";
+        noticeEl.setAttribute("dir", this.settings.uiLanguage === "fa" ? "rtl" : "ltr");
+        const message = noticeEl.createDiv({ cls: "vt-notice-text" });
+        message.setText(this.settings.uiLanguage === "fa"
+          ? `نسخه جدید آواک (${latestVersion}) آماده است.`
+          : `Avak ${latestVersion} is available.`);
+        const action = noticeEl.createEl("button", {
+          text: this.settings.uiLanguage === "fa" ? "مشاهده و نصب" : "View & install",
+          cls: "vt-update-notice-action",
+          attr: { type: "button" },
+        });
+        action.addEventListener("click", () => {
+          this.app.openExternal(release.html_url || "https://github.com/singhaf9270/Obsidian--Avak/releases/latest");
+        });
+        new Notice(noticeEl, 12000);
+      }
+      return this._avakLatestRelease;
+    } catch (error) {
+      if (showNotice) {
+        avakNotice(this.settings.uiLanguage === "fa"
+          ? "بررسی آپدیت آواک انجام نشد؛ اتصال اینترنت را بررسی کنید."
+          : "Could not check for Avak updates. Check your internet connection.",
+          { type: "warning", duration: 5000 });
+      }
+      return { available: false, error };
+    } finally {
+      this._avakUpdateCheckRunning = false;
     }
   }
 
