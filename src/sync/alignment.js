@@ -2,6 +2,8 @@ import { fuzzySyncWordMatch } from "./subtitle-formats.js";
 import { normalizeSyncWordToken } from "./word-timings.js";
 import { parseTimeTokenToSeconds } from "../utils/time.js";
 
+/** @param {string} docText
+ * @returns {AvakSyncToken[]} */
 export function tokenizeMarkdownForSync(docText) {
   const text = String(docText || "");
   if (!text) return [];
@@ -42,6 +44,8 @@ export function tokenizeMarkdownForSync(docText) {
   return tokens;
 }
 
+/** @param {AvakAlignedWord[]} aligned
+ * @returns {AvakAlignedWord[]} */
 export function finalizeAlignedSpans(aligned) {
   if (!Array.isArray(aligned) || !aligned.length) return [];
   aligned.sort((a, b) => a.s - b.s || a.tokIdx - b.tokIdx);
@@ -84,6 +88,10 @@ export function finalizeAlignedSpans(aligned) {
   return aligned;
 }
 
+/** @param {string} docText
+ * @param {AvakSyncToken[]} docTokens
+ * @param {number} [mediaDurationSec]
+ * @returns {AvakAlignedWord[]} */
 export function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDurationSec = 0) {
   const text = String(docText || "");
   if (!text || !Array.isArray(docTokens) || !docTokens.length) return [];
@@ -152,6 +160,9 @@ export function buildAlignedFromMarkdownTimestamps(docText, docTokens, mediaDura
   return finalizeAlignedSpans(aligned);
 }
 
+/** @param {HTMLElement} previewEl
+ * @param {number} [mediaDurationSec]
+ * @returns {{ tokens: AvakSyncToken[]; aligned: AvakAlignedWord[] }} */
 export function buildReadingViewAlignedFromPills(previewEl, mediaDurationSec = 0) {
   if (!previewEl) return { tokens: [], aligned: [] };
   const tokens = [];
@@ -222,6 +233,9 @@ export function buildReadingViewAlignedFromPills(previewEl, mediaDurationSec = 0
   return { tokens, aligned: finalizeAlignedSpans(aligned) };
 }
 
+/** @param {AvakWordTuple[]} tuples
+ * @param {AvakSyncToken[]} docTokens
+ * @returns {AvakAlignedWord[]} */
 export function alignTimedWordsToTokens(tuples, docTokens) {
   if (!Array.isArray(tuples) || !tuples.length || !Array.isArray(docTokens) || !docTokens.length) {
     return [];
@@ -414,6 +428,9 @@ export function alignTimedWordsToTokens(tuples, docTokens) {
   return finalizeAlignedSpans(aligned);
 }
 
+/** @param {AvakAlignedWord[]} aligned
+ * @param {number} sec
+ * @returns {AvakAlignedWord | null} */
 export function findActiveAlignedWord(aligned, sec) {
   if (!aligned || !aligned.length) return null;
   let lo = 0;

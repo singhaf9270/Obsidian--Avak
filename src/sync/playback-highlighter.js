@@ -210,8 +210,10 @@ export function applyAvakHighlightColorToDom(colorId = "accent") {
   } catch { /* ignored */ }
 }
 
+/** @type {AvakSyncHighlightExtension | false | null} */
 let _avakSyncHighlightExt = null;
 
+/** @returns {AvakSyncHighlightExtension | false} */
 export function getAvakSyncHighlightExtension() {
   if (_avakSyncHighlightExt !== null) return _avakSyncHighlightExt;
   try {
@@ -220,7 +222,7 @@ export function getAvakSyncHighlightExtension() {
       return false;
     }
 
-    const setHighlight = StateEffect.define();
+    const setHighlight = /** @type {import("@codemirror/state").StateEffectType<AvakSyncHighlightPayload | null>} */ (StateEffect.define());
 
     const field = StateField.define({
       create() {
@@ -257,6 +259,8 @@ export function getAvakSyncHighlightExtension() {
 }
 
 export class AvakPlaybackHighlighter {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin */
   constructor(app, plugin) {
     this.app = app;
     this.plugin = plugin;
@@ -266,14 +270,20 @@ export class AvakPlaybackHighlighter {
     this.cacheDocSample = "";
     this.cacheTimingsRef = undefined;
     this.cacheMediaDur = 0;
+    /** @type {AvakAlignedWord[]} */
     this.cacheAligned = [];
+    /** @type {HTMLElement | null} */
     this.cacheRvEl = null;
     this.cacheRvSectionKey = "";
     this.cacheRvTimingsRef = undefined;
     this.cacheRvDur = 0;
+    /** @type {AvakSyncToken[]} */
     this.cacheRvTokens = [];
+    /** @type {AvakAlignedWord[]} */
     this.cacheRvAligned = [];
+    /** @type {CmEditorView | null} */
     this.activeCmView = null;
+    /** @type {HTMLElement[]} */
     this.activeRvMarks = [];
     this.lastAppliedKey = "";
     this.pendingFetchKey = "";
@@ -281,6 +291,7 @@ export class AvakPlaybackHighlighter {
     this.lastReqSection = "";
     this.lastReqSec = 0;
     this.lastReqDur = 0;
+    /** @type {Map<string, AvakWordTuple[] | null>} */
     this.cachedTimingsByNote = new Map();
   }
 
@@ -345,6 +356,8 @@ export class AvakPlaybackHighlighter {
     this.clearReadingViewMarks();
   }
 
+  /** @param {string} notePath
+   * @returns {ObsidianMarkdownView | null} */
   findMarkdownViewForNote(notePath) {
     const clean = safeNormalizePath(notePath || "");
     const active = this.app?.workspace?.getActiveViewOfType?.(MarkdownView);
@@ -361,6 +374,11 @@ export class AvakPlaybackHighlighter {
     return null;
   }
 
+  /** @param {HTMLElement} previewEl
+   * @param {AvakWordTuple[] | null} tuples
+   * @param {number} mediaDurationSec
+   * @param {string} [sectionKey]
+   * @returns {{ tokens: AvakSyncToken[]; aligned: AvakAlignedWord[] }} */
   ensureReadingViewAlignment(previewEl, tuples, mediaDurationSec, sectionKey = "") {
     const cleanSec = normalizeHighlightSectionKey(sectionKey);
     const roundedDur = Math.round(Number(mediaDurationSec) || 0);
@@ -407,6 +425,10 @@ export class AvakPlaybackHighlighter {
     return { tokens, aligned };
   }
 
+  /** @param {AvakSyncToken[]} tokens
+   * @param {number} startTokIdx
+   * @param {number} endTokIdx
+   * @param {string} mode */
   applyReadingViewMark(tokens, startTokIdx, endTokIdx, mode) {
     this.clearReadingViewMarks();
     const cls = mode === "sentence"
@@ -443,6 +465,10 @@ export class AvakPlaybackHighlighter {
     }
   }
 
+  /** @param {string} notePath
+   * @param {number} currentSec
+   * @param {number} [mediaDurationSec]
+   * @param {string} [sectionKey] */
   update(notePath, currentSec, mediaDurationSec = 0, sectionKey = "") {
     const mode = this.plugin?.settings?.playbackHighlightMode || "word";
     if (mode === "off") {

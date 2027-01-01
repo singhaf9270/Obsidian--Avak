@@ -21,7 +21,11 @@ import { clearFileCheckpoint, loadFileCheckpoint, loadLastBenchmark } from "../.
 import { attachMobileKeyboardWatcher, isMobilePlatform } from "../../utils/platform.js";
 import { formatEstimateDuration, formatSecondsClock, parseTimeTokenToSeconds } from "../../utils/time.js";
 
+/** @extends {FuzzySuggestModal<ObsidianTFile>} */
 class NoteTargetSuggestModal extends FuzzySuggestModal {
+  /** @param {ObsidianApp} app
+   * @param {string} uiLanguage
+   * @param {(file: ObsidianTFile) => void} onSelect */
   constructor(app, uiLanguage, onSelect) {
     super(app);
     this.uiLanguage = uiLanguage;
@@ -38,10 +42,13 @@ class NoteTargetSuggestModal extends FuzzySuggestModal {
       .sort((a, b) => (b.stat?.mtime || 0) - (a.stat?.mtime || 0));
   }
 
+  /** @param {ObsidianTFile} file */
   getItemText(file) {
     return file.path;
   }
 
+  /** @param {ObsidianFuzzyMatch<ObsidianTFile>} match
+   * @param {HTMLElement} el */
   renderSuggestion(match, el) {
     const file = match.item;
     el.createDiv({ text: file.basename, cls: "vt-note-suggest-title" });
@@ -50,12 +57,19 @@ class NoteTargetSuggestModal extends FuzzySuggestModal {
     }
   }
 
+  /** @param {ObsidianTFile} file */
   onChooseItem(file) {
     this.onSelect?.(file);
   }
 }
 
 export class AudioFileTranscriptionModal extends Modal {
+  /** @param {ObsidianApp} app
+   * @param {AvakRecognitionManagerLike} recognition
+   * @param {AvakEditorTarget | null} target
+   * @param {string} language
+   * @param {string} [uiLanguage]
+   * @param {{ plugin?: AvakPluginLike; audioFolder?: string; autoInsertToNote?: boolean; preselectedFile?: File | null; preselectedFiles?: File[] | null; autoOpenPicker?: boolean; onStartBackground?: (file: File, lang: string, range: AvakFileRange | null, target: AvakEditorTarget | null, extraOpts: Record<string, unknown>) => void; onStartBatchBackground?: (files: File[], lang: string, target: AvakEditorTarget | null, extraOpts: Record<string, unknown>) => void }} [options] */
   constructor(app, recognition, target, language, uiLanguage = "fa", options = {}) {
     super(app);
     this.recognition = recognition;
@@ -63,8 +77,10 @@ export class AudioFileTranscriptionModal extends Modal {
     this.language = language;
     this.uiLanguage = uiLanguage;
     this.options = options;
+    /** @type {File | null} */
     this.file = null;
     this.isBusy = false;
+    /** @type {AvakFileRange | null} */
     this.selectedRange = null;
     this.fileDuration = 0;
     this.rangeStart = 0;
@@ -994,7 +1010,7 @@ export class AudioFileTranscriptionModal extends Modal {
           { type: "success", duration: 2200 }
         );
       }
-    } catch (_) {
+    } catch {
       avakNotice(fa ? "خواندن فایل‌های پوشه از والت ناموفق بود." : "Could not read folder media from Vault.", { type: "error" });
     } finally {
       this._pendingVaultFolders.delete(folderEntry.path);
@@ -1117,7 +1133,7 @@ export class AudioFileTranscriptionModal extends Modal {
               f._avakVaultPath = tfile.path;
               const replace = this.hasOnlyRestoredFile;
               this.addFilesToQueue([f], { replace });
-            } catch (_) {
+            } catch {
               avakNotice(fa ? "خواندن فایل از والت ناموفق بود." : "Could not read file from Vault.", { type: "error" });
             } finally {
               this._pendingVaultPaths.delete(tfile.path);
@@ -2537,7 +2553,7 @@ export class AudioFileTranscriptionModal extends Modal {
       try {
         await navigator.clipboard.writeText(value);
         avakNotice(fa ? "یادداشت فعالی باز نبود؛ متن کپی شد." : "No active note; transcript copied.");
-      } catch (_) {
+      } catch {
         avakNotice(fa ? "یادداشت فعالی وجود ندارد." : "No active note.");
       }
       return;
@@ -2618,7 +2634,7 @@ export class AudioFileTranscriptionModal extends Modal {
     try {
       await navigator.clipboard.writeText(value);
       avakNotice(fa ? "متن کپی شد." : "Copied.");
-    } catch (_) {
+    } catch {
       avakNotice(fa ? "خطا در کپی کردن." : "Clipboard unavailable.");
     }
   }

@@ -2,6 +2,10 @@ import { setIcon } from "obsidian";
 import { avakNotice } from "../utils/notice.js";
 import { stripFeedTrailingPeriods } from "../utils/text.js";
 
+/** @param {AvakPluginLike} plugin
+ * @param {HTMLInputElement | HTMLTextAreaElement | HTMLElement} inputEl
+ * @param {AvakAttachInputOptions} [options]
+ * @returns {AvakAttachInputController} */
 export function attachAvakToInput(plugin, inputEl, options = {}) {
   if (!inputEl) throw new Error("attachToInput requires a valid input, textarea, or contenteditable element.");
 
@@ -30,9 +34,11 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
   let busy = false;
   let prefixText = "";
   let suffixText = "";
+  /** @type {string | null} */
   let lastWrittenVal = null;
 
   const getValue = () => (isContentEditable ? (inputEl.textContent || "") : (inputEl.value || ""));
+  /** @param {string} val */
   const setValue = (val) => {
     if (val === lastWrittenVal && getValue() === val) return;
     lastWrittenVal = val;
@@ -44,6 +50,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
     inputEl.dispatchEvent(new Event("input", { bubbles: true }));
   };
 
+  /** @param {string} state */
   const setBtnState = (state) => {
     button.classList.toggle("is-recording", state === "recording");
     button.classList.toggle("is-preparing", state === "preparing");
@@ -62,6 +69,7 @@ export function attachAvakToInput(plugin, inputEl, options = {}) {
   };
 
   const stripPeriodsInFeed = options.stripFeedPeriods !== false;
+  /** @param {string} spoken */
   const applySpokenText = (spoken) => {
     const rawTrimmed = String(spoken || "").trim();
     const clean = stripPeriodsInFeed ? stripFeedTrailingPeriods(rawTrimmed) : rawTrimmed;

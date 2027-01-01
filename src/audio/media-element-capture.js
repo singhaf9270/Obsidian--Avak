@@ -2,10 +2,14 @@ import { WORKLET_CODE } from "./pcm-worklet.js";
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 
 // A MediaElementAudioSourceNode can only be created once for a media element.
+/** @type {WeakMap<HTMLMediaElement, { context: AudioContext; source: MediaElementAudioSourceNode }>} */
 const MEDIA_SOURCE_CACHE = new WeakMap();
 // Register the worklet module at most once per AudioContext.
+/** @type {WeakSet<AudioContext>} */
 const WORKLET_LOADED_CONTEXTS = new WeakSet();
 
+/** @param {HTMLMediaElement | null | undefined} mediaEl
+ * @returns {boolean} */
 function isMediaSameOrigin(mediaEl) {
   const raw = mediaEl?.currentSrc || mediaEl?.src || "";
   if (!raw) return false;
@@ -17,6 +21,8 @@ function isMediaSameOrigin(mediaEl) {
   }
 }
 
+/** @param {HTMLMediaElement | null | undefined} mediaEl
+ * @returns {MediaStream | null} */
 function tryCaptureMediaStream(mediaEl) {
   const captureFn = mediaEl?.captureStream || mediaEl?.mozCaptureStream;
   if (typeof captureFn !== "function") return null;
@@ -37,23 +43,36 @@ function tryCaptureMediaStream(mediaEl) {
 
 export class MediaElementCapture {
   constructor() {
+    /** @type {HTMLMediaElement | null} */
     this.mediaEl = null;
+    /** @type {AudioContext | null} */
     this.context = null;
+    /** @type {MediaElementAudioSourceNode | null} */
     this.source = null;
+    /** @type {MediaStreamAudioSourceNode | null} */
     this.streamSource = null;
+    /** @type {MediaStream | null} */
     this.captureStream = null;
-    this.captureMode = null; // "stream" | "element"
+    /** @type {"stream" | "element" | null} */
+    this.captureMode = null;
+    /** @type {AudioWorkletNode | null} */
     this.workletNode = null;
+    /** @type {ScriptProcessorNode | null} */
     this.fallbackNode = null;
+    /** @type {GainNode | null} */
     this.silentGain = null;
+    /** @type {string | null} */
     this.workletUrl = null;
     this.active = false;
     this.paused = false;
+    /** @type {AvakMediaCaptureCallbacks | null} */
     this.callbacks = null;
     this.silentSince = 0;
     this.silenceReported = false;
   }
 
+  /** @param {HTMLMediaElement} mediaEl
+   * @param {AvakMediaCaptureCallbacks} [callbacks] */
   async start(mediaEl, callbacks = {}) {
     if (!mediaEl) throw new Error("A video or audio element is required.");
     if (this.active) await this.stop();
@@ -66,6 +85,7 @@ export class MediaElementCapture {
     this.silentSince = 0;
     this.silenceReported = false;
 
+    /** @type {AudioNode | null} */
     let activeSource = null;
 
     // 1) Prefer captureStream(): it does NOT hijack or mute the element's native audio.
@@ -142,6 +162,7 @@ export class MediaElementCapture {
     }
   }
 
+  /** @param {number} rms */
   checkSilence(rms) {
     if (this.silenceReported || !this.active || this.paused || !this.mediaEl) return;
     const isAudible =
@@ -164,6 +185,8 @@ export class MediaElementCapture {
     }
   }
 
+  /** @param {AvakMediaCaptureCallbacks} callbacks
+   * @param {AudioNode} activeSource */
   async setupWorklet(callbacks, activeSource) {
     if (!WORKLET_LOADED_CONTEXTS.has(this.context)) {
       const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
@@ -183,7 +206,7 @@ export class MediaElementCapture {
     });
     this.workletNode.port.onmessage = (event) => {
       if (!this.active || this.paused) return;
-      const data = event.data;
+      const data = /** @type {{ type?: string; pcm?: Float32Array; rms?: number } | null} */ (event.data);
       if (data?.type === "pcm" && data.pcm instanceof Float32Array) {
         const rms = Number(data.rms) || 0;
         this.checkSilence(rms);
@@ -201,6 +224,8 @@ export class MediaElementCapture {
     this.workletNode.connect(this.silentGain);
   }
 
+  /** @param {AvakMediaCaptureCallbacks} callbacks
+   * @param {AudioNode} activeSource */
   setupScriptProcessorFallback(callbacks, activeSource) {
     this.fallbackNode = this.context.createScriptProcessor(2048, 1, 1);
     const ratio = this.context.sampleRate / TARGET_SAMPLE_RATE;

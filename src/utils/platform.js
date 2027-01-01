@@ -74,6 +74,9 @@ export function getMobileSafeRect() {
   return { visTop, visLeft, visH, visW, safeTop, safeBottom, kbOpen };
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {(bounds: AvakMobileBounds) => void} onSync
+ * @returns {AvakMobileKeyboardWatcher} */
 export function attachMobileKeyboardWatcher(app, onSync) {
   if (!isMobilePlatform() || typeof onSync !== "function") {
     return { sync: () => {}, dispose: () => {} };
@@ -159,6 +162,7 @@ export function attachMobileKeyboardWatcher(app, onSync) {
 
 let _avakFloatingStackRaf = null;
 
+/** @param {AvakMobileBounds | null} [bounds] */
 export function syncAvakFloatingStack(bounds = null) {
   const run = () => {
     _avakFloatingStackRaf = null;

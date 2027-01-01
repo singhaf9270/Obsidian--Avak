@@ -2,6 +2,8 @@ export const AVAK_SYNC_TIMINGS_LS_KEY = "avak:sync-timings-v1";
 
 export const AVAK_SYNC_SENTENCE_END_RE = /[.?!؟!]+$|\n$/;
 
+/** @param {unknown} raw
+ * @returns {string} */
 export function normalizeSyncWordToken(raw) {
   return String(raw || "")
     .replace(/[\u064B-\u065F\u0670\u200C\u200E\u200F\u2066-\u2069]|\u200D/g, "")
@@ -11,6 +13,11 @@ export function normalizeSyncWordToken(raw) {
     .toLowerCase();
 }
 
+/** @param {AvakWordTuple[]} targetArr
+ * @param {string} text
+ * @param {number} startSec
+ * @param {number} endSec
+ * @param {{ id: number }} sentState */
 export function appendDistributedWordTimings(targetArr, text, startSec, endSec, sentState) {
   const clean = String(text || "").trim();
   if (!clean) return;
@@ -49,6 +56,13 @@ export function appendDistributedWordTimings(targetArr, text, startSec, endSec, 
   sentState.id++;
 }
 
+/** @param {AvakWordTuple[]} targetArr
+ * @param {AvakTimedWord[]} timedWords
+ * @param {number} baseOffsetSec
+ * @param {number} fallbackStartSec
+ * @param {number} fallbackEndSec
+ * @param {{ id: number }} sentState
+ * @returns {boolean} */
 export function appendExactWordTimings(targetArr, timedWords, baseOffsetSec, fallbackStartSec, fallbackEndSec, sentState) {
   if (!Array.isArray(timedWords) || !timedWords.length) return false;
   let added = 0;

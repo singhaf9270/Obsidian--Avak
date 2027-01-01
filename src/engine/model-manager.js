@@ -9,12 +9,16 @@ import {
 
 export class ModelManager {
   constructor() {
+    /** @type {Map<string, Promise<ArrayBuffer>>} */
     this.activeDownloads = new Map();
+    /** @type {Map<string, string> | null} */
     this.remoteTreeCache = null;
     this.remoteTreeCachedAt = 0;
+    /** @type {Promise<Map<string, string>> | null} */
     this.remoteTreePromise = null;
   }
 
+  /** @returns {Promise<IDBDatabase>} */
   openDb() {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -29,6 +33,8 @@ export class ModelManager {
     });
   }
 
+  /** @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @returns {Promise<{ wasm: ArrayBuffer; vad: ArrayBuffer }>} */
   async ensureCoreAssets(onProgress) {
     const [wasm, vad] = await Promise.all([
       this.ensureAsset(TINYASR_ASSETS.wasm, onProgress),
@@ -37,6 +43,8 @@ export class ModelManager {
     return { wasm, vad };
   }
 
+  /** @param {string} language
+   * @returns {AvakAssetDescriptor} */
   getModelDescriptor(language) {
     const pack = LANGUAGE_MODEL_MAP[language];
     if (!pack || !TINYASR_ASSETS[pack]) {
@@ -45,10 +53,14 @@ export class ModelManager {
     return TINYASR_ASSETS[pack];
   }
 
+  /** @param {string} language
+   * @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @returns {Promise<ArrayBuffer>} */
   async ensureLanguageModel(language, onProgress) {
     return this.ensureAsset(this.getModelDescriptor(language), onProgress);
   }
 
+  /** @returns {Promise<AvakAssetStatus[]>} */
   async getAssetStatus() {
     const assets = Object.values(TINYASR_ASSETS);
     const records = await Promise.all(assets.map((asset) => this.getRecord(asset.id)));
@@ -59,6 +71,8 @@ export class ModelManager {
     }));
   }
 
+  /** @param {string} id
+   * @returns {Promise<void>} */
   async deleteAsset(id) {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
@@ -79,6 +93,11 @@ export class ModelManager {
     });
   }
 
+  /** @param {AvakAssetDescriptor} descriptor
+   * @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @param {boolean} [force]
+   * @param {string | null} [sourceSha]
+   * @returns {Promise<ArrayBuffer>} */
   async ensureAsset(descriptor, onProgress, force = false, sourceSha = null) {
     const existing = await this.getRecord(descriptor.id);
     if (!force && existing) return existing.data;
@@ -101,6 +120,8 @@ export class ModelManager {
     return promise;
   }
 
+  /** @param {AvakAssetDescriptor} descriptor
+   * @returns {string} */
   getAssetRepoPath(descriptor) {
     const url = new URL(descriptor.url);
     if (url.hostname !== "raw.githubusercontent.com") return "";
@@ -108,6 +129,7 @@ export class ModelManager {
     return parts.slice(3).join("/");
   }
 
+  /** @returns {Promise<Map<string, string>>} */
   async getRemoteTree() {
     if (this.remoteTreeCache && Date.now() - this.remoteTreeCachedAt < 600000) return this.remoteTreeCache;
     if (this.remoteTreePromise) return this.remoteTreePromise;
@@ -121,7 +143,7 @@ export class ModelManager {
       if (response.status < 200 || response.status >= 300) {
         throw new Error(`TinyASR update check failed (HTTP ${response.status}).`);
       }
-      const payload = response.json;
+      const payload = /** @type {{ tree?: Array<{ type: string; path: string; sha: string }> }} */ (response.json);
       const tree = new Map((payload.tree || []).filter((item) => item.type === "blob").map((item) => [item.path, item.sha]));
       this.remoteTreeCache = tree;
       this.remoteTreeCachedAt = Date.now();
@@ -130,6 +152,8 @@ export class ModelManager {
     return this.remoteTreePromise;
   }
 
+  /** @param {string} language
+   * @returns {Promise<AvakUpdateCheckResult>} */
   async checkForUpdates(language) {
     const tree = await this.getRemoteTree();
     const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
@@ -147,6 +171,9 @@ export class ModelManager {
     return { available: updates.length > 0, updates };
   }
 
+  /** @param {string} language
+   * @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @returns {Promise<{ updated: number }>} */
   async updateAssetsForLanguage(language, onProgress) {
     const tree = await this.getRemoteTree();
     const descriptors = [TINYASR_ASSETS.wasm, TINYASR_ASSETS.vad, this.getModelDescriptor(language)];
@@ -165,6 +192,10 @@ export class ModelManager {
     return { updated };
   }
 
+  /** @param {AvakAssetDescriptor} descriptor
+   * @param {(p: AvakDownloadProgress) => void} [onProgress]
+   * @param {string | null} [sourceSha]
+   * @returns {Promise<ArrayBuffer>} */
   async downloadAndStore(descriptor, onProgress, sourceSha = null) {
     const approxTotal = Number(descriptor.approxBytes) || 0;
     if (onProgress) {
@@ -208,6 +239,8 @@ export class ModelManager {
     return finalBuffer;
   }
 
+  /** @param {Uint8Array} compressed
+   * @returns {Promise<ArrayBuffer>} */
   async gunzip(compressed) {
     if (typeof DecompressionStream === "undefined") {
       throw new Error("DecompressionStream('gzip') is not supported in this WebView.");
@@ -217,16 +250,20 @@ export class ModelManager {
     return await new Response(stream).arrayBuffer();
   }
 
+  /** @param {string} id
+   * @returns {Promise<AvakAssetRecord | null>} */
   async getRecord(id) {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
       const req = tx.objectStore(STORE_NAME).get(id);
-      req.onsuccess = () => { db.close(); resolve(req.result || null); };
+      req.onsuccess = () => { db.close(); resolve(/** @type {AvakAssetRecord | null} */ (req.result || null)); };
       req.onerror = () => { db.close(); reject(req.error || new Error("Failed to read asset from IndexedDB")); };
     });
   }
 
+  /** @param {AvakAssetRecord} record
+   * @returns {Promise<void>} */
   async saveRecord(record) {
     const db = await this.openDb();
     return new Promise((resolve, reject) => {

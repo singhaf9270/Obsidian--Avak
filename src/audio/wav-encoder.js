@@ -1,7 +1,12 @@
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 
+/** @param {Float32Array[]} chunks
+ * @param {number} [sampleRate]
+ * @param {number} [maxSeconds]
+ * @returns {ArrayBuffer} */
 export function encodeWavFromChunks(chunks, sampleRate = TARGET_SAMPLE_RATE, maxSeconds = 7200) {
   const maxSamples = sampleRate * maxSeconds;
+  /** @type {Float32Array[]} */
   const normalizedChunks = [];
   let totalSamples = 0;
 
@@ -23,6 +28,8 @@ export function encodeWavFromChunks(chunks, sampleRate = TARGET_SAMPLE_RATE, max
   const buffer = new ArrayBuffer(44 + dataByteLength);
   const view = new DataView(buffer);
 
+  /** @param {number} offset
+   * @param {string} str */
   const writeString = (offset, str) => {
     for (let i = 0; i < str.length; i++) {
       view.setUint8(offset + i, str.charCodeAt(i));

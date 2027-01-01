@@ -7,20 +7,26 @@ export const AVAK_STOP_SIGNAL_KEY = "avak:remote-stop-signal";
 export const AVAK_LOCK_TTL_MS = 12000;
 
 export class CrossVaultCoordinator {
+  /** @param {ObsidianApp | null | undefined} app
+   * @param {(fromVault: string) => void} [onRemoteStop] */
   constructor(app, onRemoteStop) {
     this.app = app;
     this.onRemoteStop = onRemoteStop;
     this.instanceId = `avak-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     this.vaultName = app?.vault?.getName?.() || "Obsidian";
+    /** @type {string | null} */
     this.activeKind = null;
+    /** @type {number | null} */
     this.heartbeatId = null;
+    /** @type {BroadcastChannel | null} */
     this.channel = null;
+    /** @type {Map<string, AvakRemoteLock>} */
     this.remoteLocks = new Map();
 
     try {
       if (typeof BroadcastChannel !== "undefined") {
         this.channel = new BroadcastChannel("avak-vault-sync");
-        this.channel.onmessage = (ev) => this.handleMessage(ev?.data);
+        this.channel.onmessage = (ev) => this.handleMessage(/** @type {AvakCoordinatorMessage} */ (ev?.data));
         this.channel.postMessage({
           type: "lock-query",
           fromInstanceId: this.instanceId,
@@ -31,6 +37,7 @@ export class CrossVaultCoordinator {
     }
   }
 
+  /** @param {AvakCoordinatorMessage | null | undefined} msg */
   handleMessage(msg) {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "stop-request" && msg.targetInstanceId === this.instanceId) {
@@ -55,6 +62,7 @@ export class CrossVaultCoordinator {
     }
   }
 
+  /** @returns {AvakRemoteLock | null} */
   readRemoteLock() {
     const now = Date.now();
     for (const [id, data] of this.remoteLocks.entries()) {
@@ -67,6 +75,7 @@ export class CrossVaultCoordinator {
     return null;
   }
 
+  /** @param {string} kind */
   writeLock(kind) {
     try {
       this.channel?.postMessage({
@@ -88,6 +97,7 @@ export class CrossVaultCoordinator {
     } catch { /* ignored */ }
   }
 
+  /** @param {string} kind */
   markActive(kind) {
     this.activeKind = kind;
     if (isMobilePlatform()) return;
@@ -107,6 +117,7 @@ export class CrossVaultCoordinator {
     this.clearLockIfOwned();
   }
 
+  /** @param {AvakRemoteLock | null | undefined} remoteLock */
   async requestRemoteStop(remoteLock) {
     if (!remoteLock?.instanceId) return;
     const payload = {

@@ -1,6 +1,9 @@
 import { Notice, setIcon } from "obsidian";
 import { isRtlText } from "./time.js";
 
+/** @param {string} message
+ * @param {number | { duration?: number; type?: "success" | "error" | "warning" | "info" | null }} [options]
+ * @returns {ObsidianNotice | null} */
 export function avakNotice(message, options = {}) {
   const text = String(message || "").trim();
   if (!text) return null;
@@ -20,6 +23,7 @@ export function avakNotice(message, options = {}) {
     }
   }
 
+  /** @type {Record<string, string>} */
   const iconMap = {
     success: "check-circle-2",
     error: "alert-circle",

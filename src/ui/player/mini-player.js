@@ -24,11 +24,16 @@ import {
 import { formatSecondsClock } from "../../utils/time.js";
 
 export class AvakMiniPlayer {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin */
   constructor(app, plugin) {
     this.app = app;
     this.plugin = plugin;
+    /** @type {HTMLDivElement | null} */
     this.barEl = null;
+    /** @type {HTMLMediaElement | null} */
     this.mediaEl = null;
+    /** @type {string | null} */
     this.objectUrl = null;
     this.currentKey = "";
     this.currentNotePath = "";
@@ -38,20 +43,28 @@ export class AvakMiniPlayer {
     this.rateIndex = 0;
     this.currentIsVideo = false;
     this.miniVideoVisible = true;
+    /** @type {HTMLDivElement | null} */
     this.videoStageEl = null;
+    /** @type {HTMLButtonElement | null} */
     this.videoToggleBtn = null;
+    /** @type {AvakSeekbarController | null} */
     this.seekbarCtrl = null;
     this.pendingSeekSec = 0;
     this.shouldAutoPlay = true;
+    /** @type {HTMLDivElement | null} */
     this.pickerDrawer = null;
+    /** @type {HTMLInputElement | null} */
     this.switcherInput = null;
+    /** @type {HTMLDivElement | null} */
     this.syncRow = null;
     this.syncRowExpanded = false;
     this.collapsed = false;
     this.vaultPickerOpen = false;
     this.isMobile = isMobilePlatform();
     this.boundDesktopResize = () => syncAvakFloatingStack();
+    /** @type {AvakMobileKeyboardWatcher | null} */
     this.mobileKbWatcher = null;
+    /** @type {number | null} */
     this.hlTickerRaf = null;
     this.hlLastTickAt = 0;
     this.saveToFrontmatterChecked = true;
@@ -77,6 +90,7 @@ export class AvakMiniPlayer {
     return Boolean(this.mediaEl && this.mediaEl.src);
   }
 
+  /** @param {AvakMobileBounds | null} [bounds] */
   syncMobileLayout(bounds = null) {
     if (!this.barEl) return;
     if (!this.isMobile) {
@@ -95,6 +109,7 @@ export class AvakMiniPlayer {
     syncAvakFloatingStack(rect);
   }
 
+  /** @param {boolean | null} [forceState] */
   toggleCollapsed(forceState = null) {
     if (!this.barEl) return;
     this.collapsed = forceState !== null ? Boolean(forceState) : !this.collapsed;
@@ -594,6 +609,8 @@ export class AvakMiniPlayer {
     if (this.stampBtn) this.stampBtn.disabled = true;
   }
 
+  /** @param {File} f
+   * @param {{ vaultPath?: string; localPath?: string; autoPlay?: boolean }} [opts] */
   async applyManualSelectedFile(f, opts = {}) {
     if (!f) return;
     const fa = this.fa;
@@ -968,6 +985,12 @@ export class AvakMiniPlayer {
     this.missingRow.append(msg, pickBtn, fileInput);
   }
 
+  /** @param {string} srcUrl
+   * @param {string} displayTitle
+   * @param {boolean} isVideo
+   * @param {number} targetSec
+   * @param {string} resolvedKey
+   * @param {boolean} [autoPlay] */
   mountMediaAndSeek(srcUrl, displayTitle, isVideo, targetSec, resolvedKey, autoPlay = true) {
     if (this.seekbarCtrl?.el) this.seekbarCtrl.el.setCssStyles({ display: "flex" });
     this.controlsRow.setCssStyles({ display: "flex" });

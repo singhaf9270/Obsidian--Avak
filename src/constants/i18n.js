@@ -97,4 +97,8 @@ export const UI_TEXT = {
   }
 };
 
-export function getUiText(language) { return UI_TEXT[language] || UI_TEXT.en; }
+/** @param {string} [language]
+ * @returns {AvakUiText} */
+export function getUiText(language) {
+  return language === "fa" ? UI_TEXT.fa : UI_TEXT.en;
+}

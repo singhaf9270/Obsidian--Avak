@@ -7,6 +7,8 @@ import { captureEditorTarget, insertAtCapturedTarget } from "../editor/target-ma
 import { AvakDictationModal } from "../ui/modals/dictation-modal.js";
 import { stripFeedTrailingPeriods } from "../utils/text.js";
 
+/** @param {AvakPluginLike} plugin
+ * @returns {AvakPublicApi} */
 export function buildAvakApi(plugin) {
   return {
     version: 3,
@@ -200,6 +202,7 @@ export function buildAvakApi(plugin) {
         : (options.skipAutoSave !== undefined
             ? Boolean(options.skipAutoSave)
             : !plugin.settings.autoSaveApiTranscripts);
+      /** @type {Array<{ index: number; name: string; baseName: string; text: string; error: string | null }>} */
       const results = [];
       let succeeded = 0;
       let failed = 0;
@@ -252,6 +255,7 @@ export function buildAvakApi(plugin) {
 
     transcribeVaultFiles: async (filesOrPaths, options = {}) => {
       const items = Array.from(filesOrPaths || []);
+      /** @type {File[]} */
       const resolved = [];
       for (const item of items) {
         const tfile =

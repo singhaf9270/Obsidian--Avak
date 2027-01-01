@@ -7,16 +7,24 @@ import { guessMediaMimeType } from "../../utils/media.js";
 import { avakNotice } from "../../utils/notice.js";
 
 export class AvakEmbeddedAudioManager {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin */
   constructor(app, plugin) {
     this.app = app;
     this.plugin = plugin;
     this.enabled = false;
+    /** @type {MutationObserver | null} */
     this.observer = null;
+    /** @type {number | null} */
     this.scanRaf = null;
+    /** @type {Set<Document | HTMLElement>} */
     this.pendingRoots = new Set();
-    this.instances = new Map(); // embedEl -> { mediaEl, isVideo, playerEl, syncSubtitle, cleanup }
-    this.subtitleCuesCache = new Map(); // vaultPath::lang -> [{ start, end, text }]
-    this.subtitleRangesCache = new Map(); // vaultPath::lang -> [{ start, end }]
+    /** @type {Map<HTMLElement, { mediaEl: HTMLMediaElement; isVideo: boolean; playerEl: HTMLDivElement; syncSubtitle: (curSec: number) => void; cleanup: () => void }>} */
+    this.instances = new Map();
+    /** @type {Map<string, AvakStaticSubtitleCue[]>} */
+    this.subtitleCuesCache = new Map();
+    /** @type {Map<string, Array<{ start: number; end: number }>>} */
+    this.subtitleRangesCache = new Map();
   }
 
   get fa() {
@@ -105,6 +113,7 @@ export class AvakEmbeddedAudioManager {
     }
   }
 
+  /** @param {HTMLMediaElement | null} [exceptMedia] */
   pauseAll(exceptMedia = null) {
     for (const [embedEl, inst] of Array.from(this.instances.entries())) {
       if (!embedEl.isConnected) {
@@ -117,6 +126,7 @@ export class AvakEmbeddedAudioManager {
     }
   }
 
+  /** @param {Document | HTMLElement} [root] */
   scheduleScan(root = document) {
     if (!this.enabled || !root) return;
     this.pendingRoots.add(root);
@@ -179,6 +189,7 @@ export class AvakEmbeddedAudioManager {
     } catch { /* ignored */ }
   }
 
+  /** @param {HTMLElement} embedEl */
   teardownEmbed(embedEl) {
     const inst = this.instances.get(embedEl);
     if (inst) {
@@ -205,6 +216,8 @@ export class AvakEmbeddedAudioManager {
     }
   }
 
+  /** @param {Element | null | undefined} el
+   * @returns {string} */
   findOwningNotePath(el) {
     try {
       const leafEl = el?.closest?.(".workspace-leaf");
@@ -221,6 +234,10 @@ export class AvakEmbeddedAudioManager {
     return this.app?.workspace?.getActiveFile?.()?.path || "";
   }
 
+  /** @param {HTMLElement} embedEl
+   * @param {HTMLMediaElement} mediaEl
+   * @param {string} sourcePath
+   * @returns {{ tfile: ObsidianTFile | null; displayName: string }} */
   resolveEmbeddedFile(embedEl, mediaEl, sourcePath) {
     const candidates = [
       embedEl?.getAttribute?.("src"),
@@ -231,13 +248,30 @@ export class AvakEmbeddedAudioManager {
       mediaEl?.src,
     ].map((value) => String(value || "").trim()).filter(Boolean);
 
+    let resourceBase = "";
+    try {
+      if (typeof this.app?.vault?.adapter?.getResourcePath === "function") {
+        resourceBase = String(this.app.vault.adapter.getResourcePath("") || "").split("?")[0].replace(/\/+$/, "");
+      }
+    } catch { /* ignored */ }
+
     let tfile = null;
     let linkTarget = "";
     for (const raw of candidates) {
-      const candidate = raw.split("#")[0].split("|")[0].trim();
+      const candidate = raw.split("#")[0].split("|")[0].split("?")[0].trim();
       if (!candidate) continue;
       linkTarget = candidate;
-      if (this.app?.metadataCache?.getFirstLinkpathDest) {
+
+      if (resourceBase && candidate.startsWith(resourceBase + "/") && this.app?.vault?.getAbstractFileByPath) {
+        try {
+          const relRaw = candidate.slice(resourceBase.length + 1);
+          const relDecoded = /%[0-9a-f]{2}/i.test(relRaw) ? decodeURIComponent(relRaw) : relRaw;
+          const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(relDecoded));
+          if (direct && !Array.isArray(direct.children)) tfile = direct;
+        } catch { /* ignored */ }
+      }
+
+      if (!tfile && this.app?.metadataCache?.getFirstLinkpathDest) {
         try { tfile = this.app.metadataCache.getFirstLinkpathDest(candidate, sourcePath || ""); } catch { /* ignored */ }
       }
       if (!tfile && this.app?.metadataCache?.getFirstLinkpathDest && /%[0-9a-f]{2}/i.test(candidate)) {
@@ -247,6 +281,15 @@ export class AvakEmbeddedAudioManager {
         try {
           const direct = this.app.vault.getAbstractFileByPath(safeNormalizePath(candidate));
           if (direct && !Array.isArray(direct.children)) tfile = direct;
+        } catch { /* ignored */ }
+      }
+      if (!tfile && /^(?:app|capacitor):\/\//i.test(candidate) && this.app?.metadataCache?.getFirstLinkpathDest) {
+        try {
+          const decoded = /%[0-9a-f]{2}/i.test(candidate) ? decodeURIComponent(candidate) : candidate;
+          const baseName = decoded.split(/[\\/]/).pop() || "";
+          if (baseName) {
+            tfile = this.app.metadataCache.getFirstLinkpathDest(baseName, sourcePath || "");
+          }
         } catch { /* ignored */ }
       }
       if (tfile) break;
@@ -262,6 +305,8 @@ export class AvakEmbeddedAudioManager {
     return { tfile, displayName: displayName || (this.fa ? "فایل رسانه‌ای" : "Media") };
   }
 
+  /** @param {Document | HTMLElement} container
+   * @param {string} [explicitSourcePath] */
   scanContainer(container, explicitSourcePath = "") {
     if (!this.enabled || !container) return;
     const candidates = new Set();
@@ -288,6 +333,8 @@ export class AvakEmbeddedAudioManager {
     }
   }
 
+  /** @param {HTMLElement} embedEl
+   * @param {string} [explicitSourcePath] */
   enhanceEmbed(embedEl, explicitSourcePath = "") {
     if (!this.enabled || !embedEl || !embedEl.isConnected) return;
     if (embedEl.closest?.(".vt-modal, .vt-mini-player, .vt-embed-player")) return;
@@ -906,8 +953,9 @@ export class AvakEmbeddedAudioManager {
         const generation = ++liveSubGeneration;
         ccBtn.classList.add("is-loading");
         try {
+          const activeTFile = tfile || this.resolveEmbeddedFile(embedEl, mediaEl, sourcePath).tfile || null;
           await this.plugin?.recognition?.startMediaLiveSubtitles?.(mediaEl, selectedSubLang, {
-            tfile: tfile || null,
+            tfile: activeTFile,
             onStatus: (statusText) => {
               if (generation === liveSubGeneration && statusText) {
                 ccBtn.title = String(statusText);
@@ -922,7 +970,7 @@ export class AvakEmbeddedAudioManager {
               if (generation !== liveSubGeneration || !subSessionEnabled) return;
               subBufferState = bufState;
               updateBufferIndicator();
-              if (activeCueId === null) {
+              if (activeCueId === null || activeCueId === "__buffering__") {
                 syncSubtitle(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0);
               }
             },
@@ -1476,6 +1524,10 @@ export class AvakEmbeddedAudioManager {
     }
   }
 
+  /** @param {Array<AvakWordTuple | AvakTimedWord>} [tuples]
+   * @param {string} [fallbackText]
+   * @param {number} [durationSec]
+   * @returns {AvakStaticSubtitleCue[]} */
   buildSubtitleCuesFromTimings(tuples = [], fallbackText = "", durationSec = 0) {
     const cues = [];
     if (Array.isArray(tuples) && tuples.length) {

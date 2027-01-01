@@ -3,6 +3,10 @@ import { DEFAULT_VOICE_COMMANDS_TEXT } from "../../../constants/defaults.js";
 import { LANGUAGE_LABELS, LANGUAGE_OPTIONS } from "../../../constants/languages.js";
 import { avakNotice } from "../../../utils/notice.js";
 
+/** @this {AvakSettingTabLike}
+ * @param {HTMLElement} panel
+ * @param {AvakUiText} t
+ * @param {boolean} fa */
 export function renderGeneralTab(panel, t, fa) {
   new Setting(panel).setName(t.uiLanguage).addDropdown((dropdown) =>
     dropdown.addOption("fa", "فارسی").addOption("en", "English")

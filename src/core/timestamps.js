@@ -6,11 +6,16 @@ export const AVAK_PDI = "\u2069";
 
 export const AVAK_RLM = "\u200F";
 
+/** @param {number} seconds
+ * @param {AvakMediaMeta | null} [_sourceMeta]
+ * @returns {string} */
 export function buildTimestampMarkdown(seconds) {
   const sec = Math.max(0, Math.floor(Number(seconds) || 0));
   return `[${formatSecondsClock(sec)}]`;
 }
 
+/** @param {string | null | undefined} text
+ * @returns {boolean} */
 export function hasAvakTimestamps(text) {
   const s = String(text || "");
   if (!s) return false;
@@ -20,6 +25,9 @@ export function hasAvakTimestamps(text) {
   return /(?:^|[^[])\u200F?\u2066?\[\u2066?(?:▶\s*)?\d{1,2}:\d{2}(?::\d{2})?\u2069?\]\u2069?(?!\]|\()/.test(s);
 }
 
+/** @param {string | null | undefined} text
+ * @param {number} deltaSec
+ * @returns {{ text: string; updated: number }} */
 export function shiftAvakTimestamps(text, deltaSec) {
   const input = String(text || "");
   const delta = Math.round(Number(deltaSec) || 0);
@@ -29,7 +37,7 @@ export function shiftAvakTimestamps(text, deltaSec) {
 
   // 1) Legacy clickable link timestamps: [▶ 01:20](obsidian://avak-play?t=80&...)
   const linkRe = /(\u200F?\u2066?\[\u2066?(?:▶\s*)?)(\d{1,2}:\d{2}(?::\d{2})?)(\u2069?\]\(obsidian:\/\/avak-play\?)([^)]+)(\)\u2069?)/g;
-  let out = input.replace(linkRe, (full, pre, clockStr, mid, query, post) => {
+  let out = input.replace(linkRe, (/** @type {string} */ full, /** @type {string} */ pre, /** @type {string} */ clockStr, /** @type {string} */ mid, /** @type {string} */ query, /** @type {string} */ post) => {
     const tMatch = query.match(/(?:^|&)t=(\d+(?:\.\d+)?)/);
     const baseSec = tMatch ? Math.floor(parseFloat(tMatch[1])) : parseTimeTokenToSeconds(clockStr);
     if (!Number.isFinite(baseSec)) return full;
@@ -45,7 +53,7 @@ export function shiftAvakTimestamps(text, deltaSec) {
   // 2) Clean timestamps: [01:20] or [1:02:15] (never touches [[wikilinks]] or [md](links))
   // Also strips any legacy invisible LRI/PDI/RLM characters around plain timestamps.
   const plainRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?)(\d{1,2}:\d{2}(?::\d{2})?)(\u2069?\]\u2069?)(?!\]|\()/g;
-  out = out.replace(plainRe, (full, lead, pre, clockStr, post) => {
+  out = out.replace(plainRe, (/** @type {string} */ full, /** @type {string} */ lead, /** @type {string} */ _pre, /** @type {string} */ clockStr) => {
     const baseSec = parseTimeTokenToSeconds(clockStr);
     if (!Number.isFinite(baseSec)) return full;
     const nextSec = Math.max(0, baseSec + delta);
@@ -56,6 +64,8 @@ export function shiftAvakTimestamps(text, deltaSec) {
   return { text: out, updated };
 }
 
+/** @param {string | null | undefined} text
+ * @returns {{ text: string; removed: number }} */
 export function stripAvakTimestamps(text) {
   const input = String(text || "");
   if (!input) return { text: "", removed: 0 };
@@ -69,7 +79,7 @@ export function stripAvakTimestamps(text) {
       lineRemoved++;
       return "";
     });
-    next = next.replace(plainRe, (_, lead) => {
+    next = next.replace(plainRe, (/** @type {string} */ _m, /** @type {string} */ lead) => {
       lineRemoved++;
       return lead;
     });

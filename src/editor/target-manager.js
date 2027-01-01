@@ -5,6 +5,9 @@ import { getEditorFrontmatterEndLine, getLinesFrontmatterEndLine } from "../util
 import { resolveActiveMarkdownEditor, resolveActiveMarkdownView } from "../utils/scroll.js";
 import { stripFeedTrailingPeriods } from "../utils/text.js";
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {{ workEverywhere?: boolean; fallbackDomEl?: HTMLElement | null }} [options]
+ * @returns {AvakEditorTarget} */
 export function captureEditorTarget(app, options = {}) {
   const workEverywhere = options.workEverywhere !== false;
   const activeEl = document.activeElement;
@@ -35,6 +38,10 @@ export function captureEditorTarget(app, options = {}) {
   return { type: "editor", domEl: null, editor, from, to, filePath, fileName };
 }
 
+/** @param {ObsidianEditor} editor
+ * @param {ObsidianEditorPos | null | undefined} fromPos
+ * @param {ObsidianEditorPos | null | undefined} [toPos]
+ * @returns {{ from: ObsidianEditorPos; to: ObsidianEditorPos; forceLeadingNewline: boolean }} */
 export function clampRangeAfterEditorFrontmatter(editor, fromPos, toPos) {
   let { from, to } = normalizeEditorRange(editor, fromPos, toPos || fromPos);
   let forceLeadingNewline = false;
@@ -54,6 +61,11 @@ export function clampRangeAfterEditorFrontmatter(editor, fromPos, toPos) {
   return { from, to, forceLeadingNewline };
 }
 
+/** @param {string} content
+ * @param {string} rawText
+ * @param {string} [eol]
+ * @param {{ newBlock?: boolean }} [options]
+ * @returns {string} */
 function computeAppendInsertion(content, rawText, eol = "\n", options = {}) {
   const newBlock = Boolean(options?.newBlock);
   let text = String(rawText ?? "").replace(/\\n/g, "\n");
@@ -92,6 +104,10 @@ function computeAppendInsertion(content, rawText, eol = "\n", options = {}) {
   return ` ${text}`;
 }
 
+/** @param {string} content
+ * @param {string} rawText
+ * @param {{ newBlock?: boolean }} [options]
+ * @returns {string} */
 export function appendTextToMarkdownString(content, rawText, options = {}) {
   const src = String(content ?? "");
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
@@ -99,6 +115,10 @@ export function appendTextToMarkdownString(content, rawText, options = {}) {
   return src + insertion;
 }
 
+/** @param {ObsidianEditor | null | undefined} editor
+ * @param {string} rawText
+ * @param {{ newBlock?: boolean }} [options]
+ * @returns {ObsidianEditorPos | null} */
 export function appendToEditorEnd(editor, rawText, options = {}) {
   if (!editor || typeof editor.lineCount !== "function" || typeof editor.getLine !== "function") {
     return null;
@@ -119,6 +139,12 @@ export function appendToEditorEnd(editor, rawText, options = {}) {
   return clampEditorPos(editor, nextCursor);
 }
 
+/** @param {string} content
+ * @param {string} text
+ * @param {ObsidianEditorPos | null | undefined} from
+ * @param {ObsidianEditorPos | null | undefined} to
+ * @param {AvakEditorTarget | null} [targetToUpdate]
+ * @returns {string} */
 export function insertTextIntoMarkdownString(content, text, from, to, targetToUpdate = null) {
   const eol = content.includes("\r\n") ? "\r\n" : "\n";
   const lines = content.split(/\r?\n/);
@@ -179,6 +205,11 @@ export function insertTextIntoMarkdownString(content, text, from, to, targetToUp
   return trimmed ? `${trimmed}${eol}${eol}${text}${eol}` : `${text}${eol}`;
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {AvakEditorTarget | null | undefined} target
+ * @param {string} rawText
+ * @param {{ appendToEnd?: boolean; newBlock?: boolean }} [options]
+ * @returns {Promise<{ inserted: boolean; targetName: string }>} */
 export async function insertIntoPinnedTarget(app, target, rawText, options = {}) {
   const rawStr = String(rawText || "");
   const isHeadingOrBlock = /^\s*(?:\\n)*#{1,6}\s/.test(rawStr);
@@ -270,6 +301,10 @@ export async function insertIntoPinnedTarget(app, target, rawText, options = {})
   return { inserted: false, targetName: "" };
 }
 
+/** @param {AvakEditorTarget | null | undefined} target
+ * @param {ObsidianApp | null | undefined} app
+ * @param {{ workEverywhere?: boolean }} [options]
+ * @returns {AvakEditorTarget} */
 export function refreshEditorTarget(target, app, options = {}) {
   if (!target) return { type: "none", domEl: null, editor: null, from: null, to: null };
   const workEverywhere = options.workEverywhere !== false;
@@ -320,6 +355,12 @@ export function refreshEditorTarget(target, app, options = {}) {
   return target;
 }
 
+/** @param {AvakEditorTarget | null | undefined} target
+ * @param {string} rawText
+ * @param {string} [uiLanguage]
+ * @param {ObsidianApp | null} [app]
+ * @param {{ appendToEnd?: boolean; newBlock?: boolean }} [options]
+ * @returns {boolean} */
 export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app = null, options = {}) {
   const rawStr = String(rawText || "");
   const isHeadingOrBlock = /^\s*(?:\\n)*#{1,6}\s/.test(rawStr);
@@ -373,6 +414,9 @@ export function insertAtCapturedTarget(target, rawText, uiLanguage = "fa", app =
   return true;
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {ObsidianTFile | null | undefined} tfile
+ * @returns {AvakEditorTarget} */
 export function createTargetFromNoteFile(app, tfile) {
   if (!tfile) {
     return {

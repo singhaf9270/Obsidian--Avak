@@ -1,8 +1,10 @@
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { StateEffect, StateField } from "@codemirror/state";
 
+/** @type {AvakLivePartialExtension | false | null} */
 let _avakLivePartialExt = null;
 
+/** @returns {AvakLivePartialExtension | false} */
 export function getAvakLivePartialExtension() {
   if (_avakLivePartialExt !== null) return _avakLivePartialExt;
   try {
@@ -11,13 +13,15 @@ export function getAvakLivePartialExtension() {
       return false;
     }
 
-    const setEffect = StateEffect.define();
+    const setEffect = /** @type {import("@codemirror/state").StateEffectType<AvakLivePartialPayload | null>} */ (StateEffect.define());
 
     class LiveInterimWidget extends WidgetType {
+      /** @param {AvakLiveWidgetController} controller */
       constructor(controller) {
         super();
         this.controller = controller;
       }
+      /** @param {WidgetType} other */
       eq(other) {
         return other instanceof LiveInterimWidget && other.controller === this.controller;
       }

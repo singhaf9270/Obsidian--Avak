@@ -1,16 +1,24 @@
 import { DEFAULT_FRONTMATTER_TEMPLATE } from "../constants/defaults.js";
 import { parseFrontmatterAudioValue } from "../utils/media.js";
 
+/** @param {ObsidianApp | null | undefined} app
+ * @returns {PersianCalendarApi | null} */
 export function getPersianCalendarApi(app) {
   try {
-    return app?.plugins?.getPlugin?.("persian-calendar")?.api || null;
-  } catch (_) {
+    const plg = /** @type {{ api?: PersianCalendarApi } | null | undefined} */ (app?.plugins?.getPlugin?.("persian-calendar"));
+    return plg?.api || null;
+  } catch {
     return null;
   }
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {Date} [date]
+ * @param {{ calendarType?: string; usePersianNumbers?: boolean; hijriBasis?: string }} [options]
+ * @returns {AvakDateTokens} */
 export function getDateTokens(app, date = new Date(), options = {}) {
   const pcApi = getPersianCalendarApi(app);
+  /** @param {number} n */
   const pad = (n) => String(n).padStart(2, "0");
   const gy = date.getFullYear();
   const gm = date.getMonth() + 1;
@@ -32,6 +40,7 @@ export function getDateTokens(app, date = new Date(), options = {}) {
   let seasonEn = "";
   let hijriDate = "";
   let isHoliday = false;
+  /** @type {PersianCalendarEventItem[]} */
   let events = [];
 
   if (pcApi && typeof pcApi.gregorianToJalali === "function") {
@@ -85,6 +94,8 @@ export function getDateTokens(app, date = new Date(), options = {}) {
   const useJalali = options.calendarType !== "gregorian";
   const activeDateRaw = useJalali ? jalaliDateRaw : gregorianDate;
 
+  /** @param {string | number} val
+   * @returns {string} */
   const formatNum = (val) => {
     const s = String(val ?? "");
     if (options.usePersianNumbers) {
@@ -127,6 +138,10 @@ export function getDateTokens(app, date = new Date(), options = {}) {
   };
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {AvakSettings | null | undefined} settings
+ * @param {{ date?: Date; source?: string; language?: string; audio?: string; audio_name?: string }} [meta]
+ * @returns {string} */
 export function buildFrontmatterBlock(app, settings, meta = {}) {
   if (settings?.enableFrontmatter === false) return "";
   let template = String(
@@ -151,6 +166,7 @@ export function buildFrontmatterBlock(app, settings, meta = {}) {
   const cleanAudioPath = hasAudio ? parseFrontmatterAudioValue(rawAudioLink) : "";
   const cleanAudioName = String(meta.audio_name || (cleanAudioPath ? cleanAudioPath.split(/[\\/]/).pop() : "") || "").trim();
 
+  /** @type {Record<string, unknown>} */
   const vars = {
     ...tokens,
     source: meta.source || "voice",

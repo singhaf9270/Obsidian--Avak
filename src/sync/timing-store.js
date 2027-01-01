@@ -18,12 +18,17 @@ function stripMediaExtKey(key = "") {
 }
 
 export class AvakWordTimingStore {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin */
   constructor(app, plugin) {
     this.app = app;
     this.plugin = plugin;
     this.loaded = false;
+    /** @type {Promise<void> | null} */
     this.loadingPromise = null;
+    /** @type {Record<string, { t: number; w: AvakWordTuple[]; sections?: Record<string, { t: number; w: AvakWordTuple[] }> }>} */
     this.data = {};
+    /** @type {number | null} */
     this.saveTimer = null;
   }
 
@@ -36,6 +41,8 @@ export class AvakWordTimingStore {
     return safeNormalizePath(this.plugin?.settings?.syncDataFolder || "Avak/Sync Data") || "Avak/Sync Data";
   }
 
+  /** @param {string} notePath
+   * @returns {string} */
   getNoteDataFilePath(notePath) {
     const clean = safeNormalizePath(notePath || "");
     if (!clean) return "";
@@ -47,14 +54,14 @@ export class AvakWordTimingStore {
     const legacyPath = this.getLegacyStorageFilePath();
     try {
       if (legacyPath && await this.app.vault.adapter.exists(legacyPath)) {
-        const parsed = JSON.parse(await this.app.vault.adapter.read(legacyPath) || "{}");
+        const parsed = /** @type {unknown} */ (JSON.parse(await this.app.vault.adapter.read(legacyPath) || "{}"));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) legacy = parsed;
       }
     } catch { /* Keep the original file if it cannot be read safely. */ }
     try {
       if (this.app && typeof this.app.loadLocalStorage === "function") {
         const raw = this.app.loadLocalStorage(AVAK_SYNC_TIMINGS_LS_KEY);
-        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const parsed = typeof raw === "string" ? /** @type {unknown} */ (JSON.parse(raw)) : raw;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           legacy = { ...parsed, ...legacy };
         }
@@ -76,7 +83,7 @@ export class AvakWordTimingStore {
           for (const filePath of listing?.files || []) {
             if (!filePath.toLowerCase().endsWith(".json")) continue;
             try {
-              const parsed = JSON.parse(await adapter.read(filePath));
+              const parsed = /** @type {Record<string, unknown>} */ (JSON.parse(await adapter.read(filePath)));
               const notePath = safeNormalizePath(parsed?.notePath || decodeURIComponent(filePath.slice(folder.length + 1, -5)));
               if (notePath && parsed && typeof parsed === "object") {
                 const { notePath: _ignored, ...entry } = parsed;
@@ -102,7 +109,7 @@ export class AvakWordTimingStore {
           for (const [notePath, entry] of Object.entries(this.data)) {
             const target = this.getNoteDataFilePath(notePath);
             await adapter.write(target, JSON.stringify({ notePath, ...entry }));
-            const check = JSON.parse(await adapter.read(target));
+            const check = /** @type {{ notePath?: string }} */ (JSON.parse(await adapter.read(target)));
             if (check?.notePath !== notePath || JSON.stringify(check) !== JSON.stringify({ notePath, ...entry })) {
               throw new Error("Sync data migration verification failed");
             }
@@ -153,6 +160,8 @@ export class AvakWordTimingStore {
     return false;
   }
 
+  /** @param {string} nextPath
+   * @returns {Promise<boolean>} */
   async changeDataFolder(nextPath) {
     await this.ensureLoaded();
     const next = safeNormalizePath(nextPath || "") || "Avak/Sync Data";
@@ -165,7 +174,7 @@ export class AvakWordTimingStore {
       const target = normalizePath(`${next}/${encodeURIComponent(notePath)}.json`);
       const payload = JSON.stringify({ notePath, ...entry });
       await adapter.write(target, payload);
-      const verified = JSON.parse(await adapter.read(target));
+      const verified = /** @type {{ notePath?: string }} */ (JSON.parse(await adapter.read(target)));
       if (verified?.notePath !== notePath || JSON.stringify(verified) !== payload) {
         throw new Error(`Could not verify sync data file: ${target}`);
       }
@@ -185,6 +194,9 @@ export class AvakWordTimingStore {
     return true;
   }
 
+  /** @param {string} notePath
+   * @param {string} [format]
+   * @returns {string} */
   getExternalSyncPath(notePath, format = "") {
     const cleanNote = safeNormalizePath(notePath || "");
     if (!cleanNote) return "";
@@ -199,6 +211,8 @@ export class AvakWordTimingStore {
     return targetFolder ? normalizePath(`${targetFolder}/${baseName}${ext}`) : normalizePath(`${baseName}${ext}`);
   }
 
+  /** @param {string} notePath
+   * @returns {ObsidianTFile | null} */
   findExistingExternalSyncFile(notePath) {
     const cleanNote = safeNormalizePath(notePath || "");
     if (!cleanNote || !this.app?.vault) return null;
@@ -237,6 +251,10 @@ export class AvakWordTimingStore {
     return null;
   }
 
+  /** @param {string} notePath
+   * @param {AvakWordTuple[]} tuples
+   * @param {string} [format]
+   * @returns {Promise<string>} */
   async writeExternalSyncFile(notePath, tuples, format = "") {
     if (!notePath || !Array.isArray(tuples) || !tuples.length || !this.app?.vault) return "";
     const fmt = (format || this.plugin?.settings?.syncFileFormat || "srt").toLowerCase() === "json" ? "json" : "srt";
@@ -267,6 +285,9 @@ export class AvakWordTimingStore {
     return targetPath;
   }
 
+  /** @param {string} notePath
+   * @param {AvakWordTuple[]} tuples
+   * @param {{ merge?: boolean; sectionKey?: string; writeExternal?: boolean; updateExistingExternal?: boolean }} [options] */
   async saveForNote(notePath, tuples, options = {}) {
     const cleanPath = safeNormalizePath(notePath || "");
     if (!cleanPath || !Array.isArray(tuples) || !tuples.length) return;
@@ -346,6 +367,8 @@ export class AvakWordTimingStore {
     } catch { /* ignored */ }
   }
 
+  /** @param {string} notePath
+   * @returns {Promise<AvakWordTuple[] | null>} */
   async getForNote(notePath) {
     const cleanPath = safeNormalizePath(notePath || "");
     if (!cleanPath) return null;
@@ -373,6 +396,9 @@ export class AvakWordTimingStore {
     return Array.isArray(entry?.w) && entry.w.length ? entry.w : null;
   }
 
+  /** @param {string} notePath
+   * @param {string} [sectionKey]
+   * @returns {Promise<AvakWordTuple[] | null>} */
   async getForNoteSection(notePath, sectionKey = "") {
     const cleanPath = safeNormalizePath(notePath || "");
     const key = normalizeSyncSectionKey(sectionKey);
@@ -385,6 +411,8 @@ export class AvakWordTimingStore {
     return Array.isArray(hit?.w) && hit.w.length ? hit.w : null;
   }
 
+  /** @param {string} notePath
+   * @param {number} deltaSec */
   async shiftForNote(notePath, deltaSec) {
     const cleanPath = safeNormalizePath(notePath || "");
     const deltaCs = Math.round((Number(deltaSec) || 0) * 100);
@@ -401,6 +429,8 @@ export class AvakWordTimingStore {
     this.schedulePersist();
   }
 
+  /** @param {string} oldPath
+   * @param {string} newPath */
   async renameNote(oldPath, newPath) {
     const oldClean = safeNormalizePath(oldPath || "");
     const newClean = safeNormalizePath(newPath || "");
@@ -417,6 +447,7 @@ export class AvakWordTimingStore {
     }
   }
 
+  /** @param {string} notePath */
   async deleteNote(notePath) {
     const clean = safeNormalizePath(notePath || "");
     if (!clean) return;

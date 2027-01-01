@@ -3,6 +3,10 @@ import { DEFAULT_FRONTMATTER_TEMPLATE, FRONTMATTER_PRESETS, FRONTMATTER_VARIABLE
 import { buildFrontmatterBlock, getPersianCalendarApi } from "../../../core/calendar-frontmatter.js";
 import { safeNormalizePath } from "../../../utils/folder-filter.js";
 
+/** @this {AvakSettingTabLike}
+ * @param {HTMLElement} panel
+ * @param {AvakUiText} t
+ * @param {boolean} fa */
 export function renderFrontmatterTab(panel, t, fa) {
   const pcApi = getPersianCalendarApi(this.app);
   const statusRow = panel.createDiv({ cls: "vt-cal-pill-row" });

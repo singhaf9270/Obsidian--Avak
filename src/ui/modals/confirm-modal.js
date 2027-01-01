@@ -1,6 +1,9 @@
 import { Modal, setIcon } from "obsidian";
 
 export class AvakConfirmModal extends Modal {
+  /** @param {ObsidianApp} app
+   * @param {AvakConfirmOptions} [options]
+   * @param {((answer: boolean) => void) | null} [resolve] */
   constructor(app, options = {}, resolve = null) {
     super(app);
     this.options = options;
@@ -8,6 +11,7 @@ export class AvakConfirmModal extends Modal {
     this.resolved = false;
   }
 
+  /** @param {boolean} answer */
   finish(answer) {
     if (this.resolved) return;
     this.resolved = true;

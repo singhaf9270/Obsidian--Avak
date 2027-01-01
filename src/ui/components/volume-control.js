@@ -1,5 +1,7 @@
 import { setIcon } from "obsidian";
 
+/** @param {{ getMedia: () => HTMLMediaElement | null; plugin?: AvakPluginLike | null; fa?: boolean; keepFocus?: ((el: HTMLElement) => void) | null }} [opts]
+ * @returns {AvakVolumeControl} */
 export function createAvakVolumeControl({
   getMedia,
   plugin = null,
@@ -15,7 +17,9 @@ export function createAvakVolumeControl({
     return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
   };
   let lastNonZero = Math.max(0.15, getSavedVolume() || 0.8);
+  /** @type {number | null} */
   let saveTimer = null;
+  /** @param {number} vol */
   const persistVolume = (vol) => {
     if (!plugin?.settings) return;
     plugin.settings.playerVolume = Number(Math.max(0, Math.min(1, vol)).toFixed(2));
@@ -43,6 +47,7 @@ export function createAvakVolumeControl({
   slider.title = fa ? "تنظیم بلندی صدا" : "Volume";
   slider.setAttribute("aria-label", slider.title);
 
+  /** @param {Event} e */
   const stopBubble = (e) => e.stopPropagation();
   wrap.addEventListener("click", stopBubble);
   wrap.addEventListener("dblclick", stopBubble);

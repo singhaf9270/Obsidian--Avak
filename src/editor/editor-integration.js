@@ -12,23 +12,31 @@ export class EditorIntegration {
     this.resetSession();
   }
 
+  /** @param {ObsidianEditor | null} [editor] */
   resetSession(editor = null) {
     this.clearLiveWidget(editor || this.liveWidgetCtrl?.editor || null);
+    /** @type {ObsidianEditorPos | null} */
     this.sessionStart = null;
+    /** @type {ObsidianEditorPos | null} */
     this.committedEnd = null;
+    /** @type {ObsidianEditorPos | null} */
     this.interimEnd = null;
+    /** @type {ObsidianEditorPos | null} */
     this.lastCursorPos = null;
     this.lastPartialRaw = "";
     this.lastInsertedInterimText = "";
     this.frozenUtteranceText = "";
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor
+   * @returns {boolean} */
   canUseLiveWidget(editor) {
     const ext = getAvakLivePartialExtension();
     const cm = editor?.cm;
     return Boolean(ext && cm && cm.state && typeof cm.dispatch === "function" && cm.state.field(ext.field, false) !== undefined);
   }
 
+  /** @param {ObsidianEditor | null} [editor] */
   clearLiveWidget(editor = null) {
     const targetEd = editor || this.liveWidgetCtrl?.editor;
     if (this.liveWidgetCtrl) {
@@ -46,6 +54,7 @@ export class EditorIntegration {
     }
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor */
   finalizeLiveWidget(editor) {
     if (!editor) {
       this.clearLiveWidget();
@@ -66,10 +75,15 @@ export class EditorIntegration {
     }
   }
 
+  /** @param {ObsidianEditorPos | null} a
+   * @param {ObsidianEditorPos | null} b
+   * @returns {boolean} */
   isSamePos(a, b) {
     return Boolean(a && b && a.line === b.line && a.ch === b.ch);
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor
+   * @returns {boolean} */
   detectUserIntervention(editor) {
     if (!editor || !this.lastCursorPos) return false;
     const cur = clampEditorPos(editor, editor.getCursor());
@@ -101,6 +115,8 @@ export class EditorIntegration {
     return true;
   }
 
+  /** @param {string} rawText
+   * @returns {string} */
   stripFrozenPrefix(rawText) {
     const clean = this.normalizeSpacing(rawText);
     if (!this.frozenUtteranceText || !clean) return clean;
@@ -127,6 +143,8 @@ export class EditorIntegration {
     this.lastPartialRaw = "";
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor
+   * @param {string} rawText */
   updateInterim(editor, rawText) {
     if (!editor) return;
     this.ensureStart(editor);
@@ -208,6 +226,9 @@ export class EditorIntegration {
     }
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor
+   * @param {string} rawText
+   * @param {{ preserveRaw?: boolean; keepPunctuation?: boolean; keepFreeze?: boolean }} [options] */
   commitChunk(editor, rawText, options = {}) {
     if (!editor) return;
     this.ensureStart(editor);
@@ -266,6 +287,7 @@ export class EditorIntegration {
     }
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor */
   deleteLastWord(editor) {
     if (!editor) return;
     this.ensureStart(editor);
@@ -304,6 +326,8 @@ export class EditorIntegration {
     this.clearUtteranceFreeze();
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor
+   * @param {string} rawText */
   replaceSessionText(editor, rawText) {
     if (!editor) return;
     this.ensureStart(editor);
@@ -328,6 +352,7 @@ export class EditorIntegration {
     }
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor */
   cancelSession(editor) {
     this.clearLiveWidget(editor);
     if (editor && this.sessionStart) {
@@ -339,6 +364,7 @@ export class EditorIntegration {
     this.resetSession(editor);
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor */
   anchorToCurrentCursor(editor) {
     this.resetSession();
     if (!editor) return;
@@ -349,6 +375,7 @@ export class EditorIntegration {
     this.lastCursorPos = { line: cursor.line, ch: cursor.ch };
   }
 
+  /** @param {ObsidianEditor | null | undefined} editor */
   ensureStart(editor) {
     if (!this.sessionStart && editor) {
       const cursor = clampEditorPos(editor, editor.getCursor());
@@ -359,6 +386,10 @@ export class EditorIntegration {
     }
   }
 
+  /** @param {ObsidianEditor} editor
+   * @param {ObsidianEditorPos} pos
+   * @param {string} [nextText]
+   * @returns {boolean} */
   shouldInsertLeadingSpace(editor, pos, nextText = "") {
     if (!nextText) return false;
     if (/^[\s.,!?;:،؛؟)\]}»”’]/.test(nextText)) return false;
@@ -370,6 +401,8 @@ export class EditorIntegration {
     return prevChar !== "" && !/\s/.test(prevChar) && !/[([{«“‘]/.test(prevChar);
   }
 
+  /** @param {string} text
+   * @returns {string} */
   normalizeSpacing(text) {
     return String(text || "")
       .replace(/\s+/g, " ")
@@ -377,6 +410,9 @@ export class EditorIntegration {
       .trim();
   }
 
+  /** @param {ObsidianEditorPos} start
+   * @param {string} inserted
+   * @returns {ObsidianEditorPos} */
   advancePosition(start, inserted) {
     const lines = String(inserted || "").split("\n");
     if (lines.length === 1) return { line: start.line, ch: start.ch + lines[0].length };

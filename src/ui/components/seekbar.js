@@ -1,5 +1,7 @@
 import { formatSecondsClock } from "../../utils/time.js";
 
+/** @param {{ getMedia: () => HTMLMediaElement | null; onSeek?: ((sec: number) => void) | null; fa?: boolean; showEdgeTimes?: boolean; centerLabel?: string }} [opts]
+ * @returns {AvakSeekbarController} */
 export function createAvakInteractiveSeekbar({
   getMedia,
   onSeek = null,
@@ -37,8 +39,11 @@ export function createAvakInteractiveSeekbar({
   hitArea.append(track, hoverTip);
   wrap.appendChild(hitArea);
 
+  /** @type {HTMLSpanElement | null} */
   let curTimeEl = null;
+  /** @type {HTMLSpanElement | null} */
   let durTimeEl = null;
+  /** @type {HTMLSpanElement | null} */
   let midTitleEl = null;
   if (showEdgeTimes) {
     const timesRow = document.createElement("div");

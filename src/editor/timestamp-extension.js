@@ -5,11 +5,14 @@ import { MEDIA_EXTENSIONS_RE } from "../constants/app.js";
 import { preserveScrollPositions } from "../utils/scroll.js";
 import { parseTimeTokenToSeconds } from "../utils/time.js";
 
+/** @param {AvakPluginLike} plugin */
 export function createAvakTimestampEditorExtension(plugin) {
   try {
     if (!ViewPlugin || !Decoration || !WidgetType || !RangeSetBuilder) return null;
     const tsRe = /(^|[^[])(\u200F?\u2066?\[\u2066?(?:▶\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\u2069?\]\u2069?)(?!\]|\()/g;
 
+    /** @param {CmEditorView} cmViewInst
+     * @returns {string} */
     const resolveViewFilePath = (cmViewInst) => {
       try {
         const leaves = plugin?.app?.workspace?.getLeavesOfType?.("markdown") || [];
@@ -23,16 +26,20 @@ export function createAvakTimestampEditorExtension(plugin) {
     };
 
     class AvakTimestampWidget extends WidgetType {
+      /** @param {string} clock
+       * @param {number} sec */
       constructor(clock, sec) {
         super();
         this.clock = clock;
         this.sec = sec;
       }
 
+      /** @param {WidgetType} other */
       eq(other) {
         return other instanceof AvakTimestampWidget && other.clock === this.clock && other.sec === this.sec;
       }
 
+      /** @param {CmEditorView} view */
       toDOM(view) {
         const span = document.createElement("span");
         span.className = "vt-ts-pill vt-ts-widget";
@@ -125,6 +132,7 @@ export function createAvakTimestampEditorExtension(plugin) {
         return span;
       }
 
+      /** @param {Event} event */
       ignoreEvent(event) {
         return Boolean(
           event &&

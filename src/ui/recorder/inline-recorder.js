@@ -10,6 +10,12 @@ import { stripFeedTrailingPeriods } from "../../utils/text.js";
 import { isRtlText } from "../../utils/time.js";
 
 export class InlineRecorderUI {
+  /** @param {ObsidianApp} app
+   * @param {AvakRecognitionManagerLike} recognition
+   * @param {AvakEditorTarget} target
+   * @param {string} language
+   * @param {string} [uiLanguage]
+   * @param {{ recordAudio?: boolean; sourceStream?: MediaStream | null; audioFolder?: string; directMode?: boolean; workEverywhere?: boolean; micPosition?: string; isElementApiManaged?: (el: Element | null) => boolean; isApiBusy?: () => boolean; onBeforeStart?: () => Promise<boolean>; onRecordingStateChange?: (listening: boolean) => void; onDismiss?: () => void }} [options] */
   constructor(app, recognition, target, language, uiLanguage = "fa", options = {}) {
     this.app = app;
     this.recognition = recognition;
@@ -25,31 +31,43 @@ export class InlineRecorderUI {
     this.isBusy = false;
     this.isListening = false;
     this.recordAudio = Boolean(options.recordAudio);
+    /** @type {HTMLButtonElement | null} */
     this.micButton = null;
+    /** @type {HTMLButtonElement | null} */
     this.pauseButton = null;
+    /** @type {HTMLDivElement | null} */
     this.directBar = null;
     this.directTimerEl = null;
     this.directPauseBtn = null;
     this.directStopBtn = null;
+    /** @type {HTMLDivElement | null} */
     this.toolbar = null;
     this.toolbarPauseBtn = null;
     this.isPaused = false;
+    /** @type {HTMLDivElement | null} */
     this.previewPanel = null;
     this.previewTextEl = null;
     this.timerEl = null;
     this.statusEl = null;
+    /** @type {HTMLDivElement | null} */
     this.downloadBar = null;
     this.didDownloadAssets = false;
+    /** @type {number | null} */
     this.rafId = null;
     this._lastRepositionAt = 0;
     this.isMobile = isMobilePlatform();
+    /** @type {number[]} */
     this.mobileSyncTimers = [];
+    /** @type {MutationObserver | null} */
     this.mobileBodyObserver = null;
     this.suppressed = false;
     this.isCloseMode = false;
+    /** @type {number | null} */
     this.longPressTimer = null;
+    /** @type {number | null} */
     this.closeModeRevertTimer = null;
     this.suppressNextClick = false;
+    /** @type {{ x: number; y: number } | null} */
     this.pointerStartPos = null;
     this.workEverywhere = options.workEverywhere !== false;
     this.boundReposition = () => this.scheduleReposition();
@@ -456,7 +474,7 @@ export class InlineRecorderUI {
         const pos = cm.state.doc.line(lineNumber).from + Math.min(cursor.ch, line.length);
         rect = cm.coordsAtPos(pos);
       }
-    } catch (_) { rect = null; }
+    } catch { rect = null; }
 
     if (!rect) {
       const active = document.querySelector(".workspace-leaf.mod-active .markdown-source-view .cm-content");

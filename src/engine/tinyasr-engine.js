@@ -1,6 +1,8 @@
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { WORKER_SCRIPT } from "./tinyasr-worker.js";
 
+/** @param {ArrayBuffer | ArrayBufferView} input
+ * @returns {ArrayBuffer} */
 export function toArrayBuffer(input) {
   if (input instanceof ArrayBuffer) return input;
   if (ArrayBuffer.isView(input)) {
@@ -13,14 +15,22 @@ export function toArrayBuffer(input) {
 export class TinyAsrEngine {
   constructor() {
     this._state = "unloaded";
+    /** @type {Worker | null} */
     this.worker = null;
+    /** @type {string | null} */
     this.workerUrl = null;
+    /** @type {Set<(event: AvakEngineEvent) => void>} */
     this.listeners = new Set();
+    /** @type {(() => void) | null} */
     this.pendingResolve = null;
+    /** @type {((err: Error) => void) | null} */
     this.pendingReject = null;
+    /** @type {number | null} */
     this.pendingTimer = null;
+    /** @type {string | null} */
     this.loadedModelKey = null;
     this.isLivePushing = false;
+    /** @type {Float32Array[]} */
     this.liveQueue = [];
     this.liveQueuedSamples = 0;
   }
@@ -29,6 +39,10 @@ export class TinyAsrEngine {
     return this._state;
   }
 
+  /** @param {ArrayBuffer} wasmBuffer
+   * @param {ArrayBuffer} modelBuffer
+   * @param {ArrayBuffer} vadBuffer
+   * @param {string} [modelKey] */
   async load(wasmBuffer, modelBuffer, vadBuffer, modelKey = "") {
     if (this._state === "ready" && this.loadedModelKey === modelKey) return;
     if (this._state === "listening") await this.forceReset();
@@ -41,7 +55,7 @@ export class TinyAsrEngine {
     this.worker = new Worker(this.workerUrl);
 
     this.worker.onmessage = (ev) => {
-      const data = ev.data;
+      const data = /** @type {{ type?: string; events?: AvakEngineEvent[]; event?: AvakEngineEvent; ack?: boolean; message?: string }} */ (ev.data);
       if (data.type === "loaded") {
         this._state = "ready";
         this.resolvePending();
@@ -115,6 +129,7 @@ export class TinyAsrEngine {
     this.isLivePushing = false;
   }
 
+  /** @param {string} language */
   async startStream(language) {
     if (this._state !== "ready") throw new Error("TinyASR engine is not loaded.");
     this.clearLiveQueue();
@@ -122,12 +137,14 @@ export class TinyAsrEngine {
     await this.sendAndWait({ type: "start", lang: langParam });
   }
 
+  /** @param {MessagePort} port
+   * @returns {boolean} */
   attachDirectAudioPort(port) {
     if (!this.worker || !port) return false;
     try {
       this.worker.postMessage({ type: "attachAudioPort", port }, [port]);
       return true;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -139,6 +156,7 @@ export class TinyAsrEngine {
     } catch { /* ignored */ }
   }
 
+  /** @param {Float32Array} pcm16kMono */
   pushAudioChunk(pcm16kMono) {
     if (this._state !== "listening" || !this.worker) return;
     // Keep fallback queue capped at 1.5s so short Persian syllables are never dropped on CPU spikes
@@ -175,6 +193,8 @@ export class TinyAsrEngine {
     this.worker.postMessage({ type: "push", pcm: merged, ack: true }, [merged.buffer]);
   }
 
+  /** @param {Float32Array} pcm16kMono
+   * @param {number} [timeoutMs] */
   async pushAudioChunkAndWait(pcm16kMono, timeoutMs = 60000) {
     if (this._state !== "listening" || !this.worker) return;
     await this.sendAndWait(
@@ -193,7 +213,7 @@ export class TinyAsrEngine {
     if (this._state !== "listening") return;
     try {
       await this.sendAndWait({ type: "stop" }, null, timeoutMs);
-    } catch (_) {
+    } catch {
       await this.forceReset();
     }
   }
@@ -202,6 +222,8 @@ export class TinyAsrEngine {
     await this.dispose();
   }
 
+  /** @param {(event: AvakEngineEvent) => void} listener
+   * @returns {() => void} */
   onResult(listener) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -235,6 +257,10 @@ export class TinyAsrEngine {
     }
   }
 
+  /** @param {Record<string, unknown>} message
+   * @param {Transferable[] | null} [transfer]
+   * @param {number} [timeoutMs]
+   * @returns {Promise<void>} */
   sendAndWait(message, transfer, timeoutMs = 20000) {
     return new Promise((resolve, reject) => {
       if (!this.worker) {
@@ -271,6 +297,7 @@ export class TinyAsrEngine {
     if (r) r();
   }
 
+  /** @param {Error} err */
   rejectPending(err) {
     this.clearPendingTimer();
     const r = this.pendingReject;

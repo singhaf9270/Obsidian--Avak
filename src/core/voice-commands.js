@@ -1,10 +1,14 @@
 import { DEFAULT_VOICE_COMMANDS_TEXT, DELETE_WORD_TOKEN } from "../constants/defaults.js";
 import { normalizePersianMatch } from "../utils/text.js";
 
+/** @type {string | null} */
 let _cachedVoiceCommandsKey = null;
 
+/** @type {AvakVoiceCommandRule[]} */
 let _cachedVoiceCommandsRules = [];
 
+/** @param {string | null | undefined} rawText
+ * @returns {AvakVoiceCommandRule[]} */
 export function parseVoiceCommands(rawText) {
   const key = String(rawText ?? DEFAULT_VOICE_COMMANDS_TEXT);
   if (key === _cachedVoiceCommandsKey) return _cachedVoiceCommandsRules;
@@ -37,6 +41,9 @@ export function parseVoiceCommands(rawText) {
   return rules;
 }
 
+/** @param {string | null | undefined} rawText
+ * @param {AvakSettings | null | undefined} settings
+ * @returns {AvakVoiceCommandOp[]} */
 export function processVoiceCommandsOnChunk(rawText, settings) {
   const clean = String(rawText || "").trim();
   if (!clean) return [];
@@ -53,11 +60,13 @@ export function processVoiceCommandsOnChunk(rawText, settings) {
     normalizePersianMatch(tok.replace(/^[.,!?;:،؛؟]+|[.,!?;:،؛؟]+$/g, ""))
   );
 
+  /** @type {AvakVoiceCommandOp[]} */
   const ops = [];
+  /** @param {string} val */
   const pushText = (val) => {
     if (!val) return;
     if (ops.length && ops[ops.length - 1].type === "text") {
-      const prev = ops[ops.length - 1].value;
+      const prev = ops[ops.length - 1].value || "";
       const isAttachPunct = /^[.,!?;:،؛؟]+$/.test(val);
       const isControl = val === "\n" || val === "\n\n" || val === "\t";
       const prevEndsSpace = /\s$/.test(prev);

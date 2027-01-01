@@ -1,5 +1,7 @@
 import { stripFeedTrailingPeriods } from "../utils/text.js";
 
+/** @param {Element | EventTarget | null | undefined} el
+ * @returns {el is HTMLElement} */
 export function isEditableDomElement(el) {
   if (!el || el.nodeType !== 1) return false;
   if (el.closest?.(".vt-modal, .vt-quickbar, .vt-quickbar-preview-panel, .vt-inline-mic, .vt-api-mic-btn")) {
@@ -17,6 +19,8 @@ export function isEditableDomElement(el) {
   return false;
 }
 
+/** @param {HTMLElement} el
+ * @returns {{ start: number; end: number }} */
 export function getContentEditableCaretOffsets(el) {
   const fullText = el.textContent || "";
   const sel = window.getSelection?.();
@@ -39,11 +43,13 @@ export function getContentEditableCaretOffsets(el) {
     const end = preEnd.toString().length;
 
     return { start: Math.min(start, end), end: Math.max(start, end) };
-  } catch (_) {
+  } catch {
     return { start: fullText.length, end: fullText.length };
   }
 }
 
+/** @param {HTMLElement} el
+ * @param {number} targetOffset */
 export function setContentEditableCaretOffset(el, targetOffset) {
   try {
     const sel = window.getSelection?.();
@@ -85,24 +91,33 @@ export class DOMInputIntegration {
 
   resetSession() {
     this.active = false;
+    /** @type {HTMLElement | null} */
     this.el = null;
     this.prefix = "";
     this.suffix = "";
     this.originalValue = "";
+    /** @type {string | null} */
     this.lastAppliedValue = null;
+    /** @type {number | null} */
     this.lastCaretPos = null;
   }
 
+  /** @param {HTMLElement | null | undefined} el
+   * @returns {el is HTMLInputElement | HTMLTextAreaElement} */
   isInputLike(el) {
     const tag = (el?.tagName || "").toUpperCase();
     return tag === "INPUT" || tag === "TEXTAREA";
   }
 
+  /** @param {HTMLElement | null | undefined} el
+   * @returns {string} */
   getValue(el) {
     if (!el) return "";
     return this.isInputLike(el) ? (el.value || "") : (el.textContent || "");
   }
 
+  /** @param {string} text
+   * @returns {string} */
   normalizeSpacing(text) {
     return String(text || "")
       .replace(/\s+/g, " ")
@@ -110,6 +125,8 @@ export class DOMInputIntegration {
       .trim();
   }
 
+  /** @param {HTMLElement | null | undefined} el
+   * @returns {boolean} */
   ensureStart(el) {
     if (!el || !el.isConnected) return false;
     if (this.active && this.el === el) {
@@ -143,12 +160,16 @@ export class DOMInputIntegration {
     return true;
   }
 
+  /** @param {string} str
+   * @returns {string} */
   toWesternDigits(str) {
     return String(str || "")
       .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
       .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
   }
 
+  /** @param {HTMLElement | null | undefined} el
+   * @param {string} rawText */
   applySessionText(el, rawText) {
     if (!this.ensureStart(el)) return;
     let text = stripFeedTrailingPeriods(this.normalizeSpacing(rawText));
@@ -187,11 +208,12 @@ export class DOMInputIntegration {
       this.lastAppliedValue = nextValue;
       this.lastCaretPos = caretPos;
       el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
-    } catch (_) {
+    } catch {
       try { el.dispatchEvent(new Event("input", { bubbles: true })); } catch { /* ignored */ }
     }
   }
 
+  /** @param {HTMLElement | null | undefined} [el] */
   finalizeSession(el) {
     const target = el || this.el;
     if (target && target.isConnected) {
@@ -200,6 +222,7 @@ export class DOMInputIntegration {
     this.resetSession();
   }
 
+  /** @param {HTMLElement | null | undefined} [el] */
   cancelSession(el) {
     const target = el || this.el;
     if (this.active && target && target.isConnected) {

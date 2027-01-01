@@ -14,6 +14,8 @@ import {
 } from "../../constants/app.js";
 import { compareSemver } from "../../utils/time.js";
 
+/** @param {string} rawMd
+ * @returns {AvakChangelogEntry[]} */
 export function parseChangelogMarkdown(rawMd) {
   const cleaned = String(rawMd || "")
     .replace(/^---[\s\S]*?---\s*/, "")
@@ -53,6 +55,8 @@ export function parseChangelogMarkdown(rawMd) {
   return entries;
 }
 
+/** @param {string} bodyMd
+ * @returns {AvakChangelogSection[] | null} */
 export function parseChangelogSections(bodyMd) {
   const lines = String(bodyMd || "").split(/\r?\n/);
   const sections = [];
@@ -97,6 +101,8 @@ export function parseChangelogSections(bodyMd) {
   return hasStructured && sections.some((s) => s.items.length > 0) ? sections : null;
 }
 
+/** @param {string} title
+ * @returns {{ type: string; icon: string }} */
 export function classifyChangelogSection(title) {
   const t = String(title || "").toLowerCase();
   if (/جدید|امکانات|new|feature|✨/.test(t)) return { type: "feature", icon: "sparkles" };
@@ -105,6 +111,8 @@ export function classifyChangelogSection(title) {
   return { type: "general", icon: "check-circle" };
 }
 
+/** @param {HTMLElement} el
+ * @param {string} text */
 export function appendFormattedInlineText(el, text) {
   const str = String(text || "");
   const parts = str.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
@@ -120,6 +128,9 @@ export function appendFormattedInlineText(el, text) {
   }
 }
 
+/** @param {string} [uiLanguage]
+ * @param {boolean} [forceRefresh]
+ * @returns {Promise<AvakChangelogEntry[]>} */
 export async function fetchAvakChangelog(uiLanguage = "fa", forceRefresh = false) {
   const isFa = uiLanguage === "fa";
   const primaryUrl = isFa ? AVAK_CHANGELOG_RAW_FA : AVAK_CHANGELOG_RAW_EN;
@@ -142,13 +153,18 @@ export async function fetchAvakChangelog(uiLanguage = "fa", forceRefresh = false
 }
 
 export class AvakWhatsNewModal extends Modal {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin
+   * @param {AvakWhatsNewOptions} [options] */
   constructor(app, plugin, options = {}) {
     super(app);
     this.plugin = plugin;
     this.options = options;
     this.uiLanguage = plugin.settings?.uiLanguage || "fa";
     this.fa = this.uiLanguage === "fa";
+    /** @type {Component | null} */
     this.renderComponent = null;
+    /** @type {AvakChangelogEntry[]} */
     this.entries = [];
     this.selectedIndex = 0;
   }

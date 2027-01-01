@@ -7,6 +7,11 @@ import { avakNotice } from "../../../utils/notice.js";
 import { loadLastBenchmark } from "../../../utils/perf.js";
 import { formatSecondsClock } from "../../../utils/time.js";
 
+/** @this {AvakSettingTabLike}
+ * @param {HTMLElement} panel
+ * @param {AvakUiText} t
+ * @param {boolean} fa
+ * @param {number} renderSeq */
 export async function renderEngineTab(panel, t, fa, renderSeq) {
   new Setting(panel)
     .setName(fa ? "حالت موتور تشخیص" : "Recognition engine mode")

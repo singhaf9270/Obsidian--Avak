@@ -1,5 +1,7 @@
 import { normalizePath } from "obsidian";
 
+/** @param {string | null | undefined} raw
+ * @returns {string} */
 export function normalizeFolderRule(raw) {
   const trimmed = String(raw || "").trim();
   if (!trimmed) return "";
@@ -9,6 +11,8 @@ export function normalizeFolderRule(raw) {
   return safeNormalizePath(cleaned);
 }
 
+/** @param {string | null | undefined} rawText
+ * @returns {string[]} */
 export function parseFolderFilterList(rawText) {
   const lines = String(rawText || "").split(/\r?\n/);
   const seen = new Set();
@@ -24,6 +28,9 @@ export function parseFolderFilterList(rawText) {
   return out;
 }
 
+/** @param {string | null | undefined} notePath
+ * @param {AvakSettings | null | undefined} settings
+ * @returns {boolean} */
 export function isNotePathAllowedByFolderFilter(notePath, settings) {
   const mode = settings?.folderFilterMode || "all";
   if (mode === "all") return true;
@@ -54,12 +61,14 @@ export function isNotePathAllowedByFolderFilter(notePath, settings) {
   return mode === "exclude" ? !matched : matched;
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @returns {string[]} */
 export function getAllVaultFolderPaths(app) {
   const folders = [];
   try {
     const all = app?.vault?.getAllLoadedFiles?.() || [];
     for (const item of all) {
-      if (item && Array.isArray(item.children)) {
+      if (item && "children" in item && Array.isArray(/** @type {ObsidianTFolder} */ (item).children)) {
         const p = normalizeFolderRule(item.path || "/");
         if (p) folders.push(p);
       }
@@ -74,6 +83,9 @@ export function getAllVaultFolderPaths(app) {
   return unique;
 }
 
+/** @param {ObsidianVault | null | undefined} vault
+ * @param {string | null | undefined} folderPath
+ * @returns {Promise<void>} */
 export async function ensureFolderExists(vault, folderPath) {
   const clean = normalizePath(folderPath || "");
   if (!clean || !vault?.adapter) return;
@@ -87,6 +99,8 @@ export async function ensureFolderExists(vault, folderPath) {
   }
 }
 
+/** @param {string | null | undefined} p
+ * @returns {string} */
 export function safeNormalizePath(p) {
   const raw = String(p || "").trim();
   if (!raw || raw === "/") return "";

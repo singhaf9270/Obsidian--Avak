@@ -1,6 +1,8 @@
 import { setIcon } from "obsidian";
 import { formatSecondsClock } from "../../utils/time.js";
 
+/** @param {{ name?: string; path?: string; sizeBytes?: number; durationSec?: number; sourceLabel?: string; sourceTone?: string; compact?: boolean; selected?: boolean; partial?: boolean; iconName?: string; customBadge?: string; fa?: boolean; onSelect?: (() => void) | null; onDelete?: (() => void) | null }} [opts]
+ * @returns {HTMLDivElement} */
 export function createMediaFileItem({
   name = "audio",
   path = "",

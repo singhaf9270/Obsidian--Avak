@@ -4,10 +4,12 @@ import { ensureFolderExists, safeNormalizePath } from "./folder-filter.js";
 import { isMobilePlatform } from "./platform.js";
 import { resolveActiveMarkdownView } from "./scroll.js";
 
+/** @type {{ getPathForFile?(file: File): string } | null} */
 let _electronWebUtils = null;
 if (Platform.isDesktop) {
   import("electron")
-    .then((mod) => {
+    .then((rawMod) => {
+      const mod = /** @type {ElectronModuleLike} */ (rawMod);
       _electronWebUtils = mod?.webUtils || mod?.default?.webUtils || null;
     })
     .catch(() => {});
@@ -20,11 +22,14 @@ export function getMediaFileAcceptAttr() {
     : "audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.amr,.3gp,.webm,.flac,.mp4,.mov,.m4v,.mkv";
 }
 
+/** @param {HTMLElement | null | undefined} inputEl */
 export function makeVisuallyHiddenFileInput(inputEl) {
   if (!inputEl) return;
   inputEl.classList.add("vt-hidden-file-input");
 }
 
+/** @param {File} file
+ * @returns {Promise<ArrayBuffer>} */
 export async function readFileAsArrayBuffer(file) {
   if (!file) throw new Error("No file provided.");
   if (typeof file.arrayBuffer === "function") {
@@ -51,12 +56,18 @@ export async function readFileAsArrayBuffer(file) {
   });
 }
 
+/** @param {ArrayBuffer} bytes
+ * @param {boolean} [mobile]
+ * @returns {Promise<{ decoded: AudioBuffer; ctx: AudioContext }>} */
 export async function decodeAudioBufferSafe(bytes, mobile = false) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) {
     throw new Error("Web Audio API (AudioContext) is unavailable.");
   }
 
+  /** @param {AudioContext} ctx
+   * @param {ArrayBuffer} arrBuf
+   * @returns {Promise<AudioBuffer>} */
   const runDecode = (ctx, arrBuf) =>
     new Promise((resolve, reject) => {
       let settled = false;
@@ -66,11 +77,13 @@ export async function decodeAudioBufferSafe(bytes, mobile = false) {
           reject(new Error("Audio decode timed out."));
         }
       }, 45000);
+      /** @param {boolean} ok
+       * @param {AudioBuffer | Error | DOMException | null} val */
       const done = (ok, val) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
-        if (ok) resolve(val);
+        if (ok) resolve(/** @type {AudioBuffer} */ (val));
         else reject(val || new Error("decodeAudioData failed"));
       };
       try {
@@ -122,6 +135,8 @@ export async function decodeAudioBufferSafe(bytes, mobile = false) {
   }
 }
 
+/** @param {string} [name]
+ * @returns {string} */
 export function guessMediaMimeType(name = "") {
   const lower = String(name || "").toLowerCase();
   if (lower.endsWith(".mp3") || lower.endsWith(".mpga")) return "audio/mpeg";
@@ -138,6 +153,8 @@ export function guessMediaMimeType(name = "") {
   return "audio/mpeg";
 }
 
+/** @param {unknown} rawVal
+ * @returns {string} */
 export function parseFrontmatterAudioValue(rawVal) {
   if (!rawVal) return "";
   let s = Array.isArray(rawVal) ? String(rawVal[0] ?? "") : String(rawVal);
@@ -163,6 +180,8 @@ export function parseFrontmatterAudioValue(rawVal) {
   return s;
 }
 
+/** @param {File | null | undefined} file
+ * @returns {string} */
 export function getDesktopFilePath(file) {
   if (!file) return "";
   const direct = String(file._avakLocalPath || file.path || "").trim();
@@ -176,6 +195,8 @@ export function getDesktopFilePath(file) {
   return "";
 }
 
+/** @param {string[]} lines
+ * @returns {number} */
 export function getLinesFrontmatterEndLine(lines) {
   if (!Array.isArray(lines) || lines.length < 2) return -1;
   if (String(lines[0] || "").trim() !== "---") return -1;
@@ -186,6 +207,8 @@ export function getLinesFrontmatterEndLine(lines) {
   return -1;
 }
 
+/** @param {ObsidianEditor | null | undefined} editor
+ * @returns {number} */
 export function getEditorFrontmatterEndLine(editor) {
   if (!editor || typeof editor.lineCount !== "function" || typeof editor.getLine !== "function") return -1;
   const count = editor.lineCount();
@@ -199,6 +222,10 @@ export function getEditorFrontmatterEndLine(editor) {
   return -1;
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {File | null | undefined} file
+ * @param {string} [explicitVaultPath]
+ * @returns {{ name: string; vaultPath: string; localPath: string; frontmatterValue: string; displayLabel: string }} */
 export function resolveAudioPathInfo(app, file, explicitVaultPath = "") {
   const name = String(file?.name || "").trim();
   let vaultPath = safeNormalizePath(explicitVaultPath || file?._avakVaultPath || "");
@@ -250,6 +277,11 @@ export function resolveAudioPathInfo(app, file, explicitVaultPath = "") {
   };
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {File | null | undefined} file
+ * @param {string} [audioFolder]
+ * @param {ArrayBuffer | null} [preloadedBuffer]
+ * @returns {Promise<{ vaultPath: string; copied: boolean; alreadyInVault: boolean }>} */
 export async function copyMediaFileToVault(app, file, audioFolder = "Avak/Audio", preloadedBuffer = null) {
   if (!app?.vault || !file) return { vaultPath: "", copied: false, alreadyInVault: false };
   const existingInfo = resolveAudioPathInfo(app, file);
@@ -271,7 +303,7 @@ export async function copyMediaFileToVault(app, file, audioFolder = "Avak/Audio"
   try {
     await ensureFolderExists(app.vault, cleanFolder);
     let candidate = safeNormalizePath(`${cleanFolder}/${safeName}`);
-    const existing = app.vault.getAbstractFileByPath(candidate);
+    const existing = /** @type {ObsidianTFile | null} */ (app.vault.getAbstractFileByPath(candidate));
     if (existing) {
       if (existing.stat?.size && file.size && existing.stat.size === file.size) {
         file._avakVaultPath = existing.path;
@@ -308,6 +340,12 @@ export async function copyMediaFileToVault(app, file, audioFolder = "Avak/Audio"
   }
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {string} notePath
+ * @param {string} audioValue
+ * @param {string} [propKey]
+ * @param {AvakEditorTarget | null} [targetToAdjust]
+ * @returns {Promise<boolean>} */
 export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue, propKey = "audio", targetToAdjust = null) {
   const cleanNote = safeNormalizePath(notePath || "");
   const cleanVal = String(audioValue || "").trim();
@@ -315,12 +353,17 @@ export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue,
   if (!cleanNote || !cleanVal || cleanVal === "/" || cleanVal === "[[/]]" || !app?.vault || !app?.fileManager?.processFrontMatter) {
     return false;
   }
-  const tfile = app.vault.getAbstractFileByPath(cleanNote);
+  const tfile = /** @type {ObsidianTFile | null} */ (app.vault.getAbstractFileByPath(cleanNote));
   if (!tfile) return false;
 
+  /** @returns {ObsidianEditor | null} */
   const findOpenEditor = () => {
     const leaves = app.workspace?.getLeavesOfType?.("markdown") || [];
-    return leaves.find((leaf) => leaf?.view?.file?.path === cleanNote && leaf?.view?.editor)?.view?.editor || null;
+    for (const leaf of leaves) {
+      const view = /** @type {ObsidianMarkdownView} */ (leaf.view);
+      if (view?.file?.path === cleanNote && view.editor) return view.editor;
+    }
+    return null;
   };
 
   let linesBefore = 0;
@@ -335,7 +378,7 @@ export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue,
   } catch { /* ignored */ }
 
   try {
-    await app.fileManager.processFrontMatter(tfile, (fm) => {
+    await app.fileManager.processFrontMatter(tfile, (/** @type {Record<string, unknown>} */ fm) => {
       fm[key] = cleanVal;
     });
 
@@ -375,10 +418,14 @@ export async function writeAudioPathToNoteFrontmatter(app, notePath, audioValue,
   }
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {string} notePath
+ * @param {string} [preferredKey]
+ * @returns {string} */
 export function readAudioPathFromNoteFrontmatter(app, notePath, preferredKey = "audio") {
   const cleanNote = safeNormalizePath(notePath || "");
   if (!cleanNote || !app?.vault) return "";
-  const tfile = app.vault.getAbstractFileByPath(cleanNote);
+  const tfile = /** @type {ObsidianTFile | null} */ (app.vault.getAbstractFileByPath(cleanNote));
   const keys = Array.from(new Set([String(preferredKey || "audio").trim() || "audio", "audio", "avak_audio"]));
 
   if (tfile && app.metadataCache?.getFileCache) {
@@ -417,16 +464,24 @@ export function readAudioPathFromNoteFrontmatter(app, notePath, preferredKey = "
   return "";
 }
 
+/** @param {string} [_localPath]
+ * @returns {ArrayBuffer | null} */
 export function loadDesktopFileBuffer() {
   return null;
 }
 
+/** @param {ObsidianTAbstractFile | null | undefined} file
+ * @returns {boolean} */
 export function isVaultMediaFile(file) {
-  if (!file || Array.isArray(file.children)) return false;
+  if (!file || "children" in file) return false;
   const name = String(file.name || file.path || "");
   return MEDIA_EXTENSIONS_RE.test(name);
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {ObsidianTFile | null | undefined} tfile
+ * @param {string} [fallbackName]
+ * @returns {Promise<File | null>} */
 export async function readVaultMediaFile(app, tfile, fallbackName = "audio") {
   if (!tfile || typeof app?.vault?.readBinary !== "function") return null;
   const buf = await app.vault.readBinary(tfile);

@@ -1,6 +1,8 @@
 import { appendDistributedWordTimings, normalizeSyncWordToken } from "./word-timings.js";
 import { normalizeDigitsToWestern } from "../utils/time.js";
 
+/** @param {number} sec
+ * @returns {string} */
 export function formatSrtTimestamp(sec) {
   const totalMs = Math.max(0, Math.round((Number(sec) || 0) * 1000));
   const h = Math.floor(totalMs / 3600000);
@@ -10,6 +12,8 @@ export function formatSrtTimestamp(sec) {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
 }
 
+/** @param {string} raw
+ * @returns {number} */
 export function parseSubtitleTimestamp(raw) {
   const s = normalizeDigitsToWestern(String(raw || "")).trim().replace(",", ".");
   if (!s) return NaN;
@@ -21,6 +25,10 @@ export function parseSubtitleTimestamp(raw) {
   return NaN;
 }
 
+/** @param {AvakWordTuple[]} tuples
+ * @param {number} [maxWordsPerCue]
+ * @param {number} [maxCueDurationSec]
+ * @returns {AvakSyncCue[]} */
 export function groupTuplesIntoSyncCues(tuples, maxWordsPerCue = 14, maxCueDurationSec = 7) {
   if (!Array.isArray(tuples) || !tuples.length) return [];
   const cues = [];
@@ -69,6 +77,8 @@ export function groupTuplesIntoSyncCues(tuples, maxWordsPerCue = 14, maxCueDurat
   return cues;
 }
 
+/** @param {AvakWordTuple[]} tuples
+ * @returns {string} */
 export function tuplesToSrt(tuples) {
   const cues = groupTuplesIntoSyncCues(tuples);
   if (!cues.length) return "";
@@ -77,6 +87,9 @@ export function tuplesToSrt(tuples) {
     .join("\n\n") + "\n";
 }
 
+/** @param {AvakWordTuple[]} tuples
+ * @param {{ notePath?: string }} [meta]
+ * @returns {string} */
 export function tuplesToSyncJson(tuples, meta = {}) {
   const cues = groupTuplesIntoSyncCues(tuples);
   return JSON.stringify(
@@ -92,6 +105,8 @@ export function tuplesToSyncJson(tuples, meta = {}) {
   ) + "\n";
 }
 
+/** @param {string} rawText
+ * @returns {AvakWordTuple[]} */
 export function parseSrtOrVttToTuples(rawText) {
   const text = String(rawText || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   if (!text.trim()) return [];
@@ -132,11 +147,13 @@ export function parseSrtOrVttToTuples(rawText) {
   return out;
 }
 
+/** @param {string} rawText
+ * @returns {AvakWordTuple[]} */
 export function parseSyncJsonToTuples(rawText) {
   let parsed = null;
   try {
-    parsed = JSON.parse(String(rawText || "").replace(/^\uFEFF/, ""));
-  } catch (_) {
+    parsed = /** @type {Record<string, unknown>} */ (JSON.parse(String(rawText || "").replace(/^\uFEFF/, "")));
+  } catch {
     return [];
   }
   if (!parsed) return [];
@@ -198,6 +215,9 @@ export function parseSyncJsonToTuples(rawText) {
   return [];
 }
 
+/** @param {string} rawText
+ * @param {string} [fileName]
+ * @returns {AvakWordTuple[]} */
 export function parseAnySyncFileContent(rawText, fileName = "") {
   const cleanName = String(fileName || "").toLowerCase();
   const trimmed = String(rawText || "").replace(/^\uFEFF/, "").trim();
@@ -209,6 +229,9 @@ export function parseAnySyncFileContent(rawText, fileName = "") {
   return parseSrtOrVttToTuples(trimmed);
 }
 
+/** @param {string} a
+ * @param {string} b
+ * @returns {boolean} */
 export function fuzzySyncWordMatch(a, b) {
   if (!a || !b) return false;
   if (a === b) return true;

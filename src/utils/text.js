@@ -1,3 +1,5 @@
+/** @param {string | null | undefined} rawText
+ * @returns {string} */
 export function stripFeedTrailingPeriods(rawText) {
   let s = String(rawText || "").trim();
   if (!s) return "";
@@ -6,6 +8,8 @@ export function stripFeedTrailingPeriods(rawText) {
   return s;
 }
 
+/** @param {string | null | undefined} str
+ * @returns {string} */
 export function normalizePersianMatch(str) {
   return String(str || "")
     .replace(/ي/g, "ی")
@@ -16,12 +20,18 @@ export function normalizePersianMatch(str) {
     .toLowerCase();
 }
 
+/** @param {string | null | undefined} str
+ * @returns {string} */
 export function removeLastWordFromString(str) {
   const s = String(str || "");
   if (!s.trim()) return "";
   return s.replace(/\s*\S+\s*$/, "").trimEnd();
 }
 
+/** @param {string} previousText
+ * @param {string} nextText
+ * @param {number} maxWords
+ * @returns {string} */
 export function applyRevisionWindow(previousText, nextText, maxWords) {
   const limit = Number(maxWords) || 0;
   const prev = String(previousText || "").trim();

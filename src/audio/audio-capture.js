@@ -3,12 +3,19 @@ import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 
 export class AudioCapture {
   constructor() {
+    /** @type {MediaStream | null} */
     this.stream = null;
+    /** @type {AudioContext | null} */
     this.context = null;
+    /** @type {MediaStreamAudioSourceNode | null} */
     this.source = null;
+    /** @type {AudioWorkletNode | null} */
     this.workletNode = null;
+    /** @type {GainNode | null} */
     this.silentGain = null;
+    /** @type {ScriptProcessorNode | null} */
     this.fallbackNode = null;
+    /** @type {string | null} */
     this.workletUrl = null;
     this.active = false;
     this.paused = false;
@@ -22,6 +29,7 @@ export class AudioCapture {
     return this.paused;
   }
 
+  /** @param {boolean} enabled */
   setSendPcmToMain(enabled) {
     if (this.workletNode?.port) {
       try {
@@ -46,6 +54,8 @@ export class AudioCapture {
     this.paused = false;
   }
 
+  /** @param {AvakAudioCaptureCallbacks} callbacks
+   * @param {MediaStream | null} [sourceStream] */
   async start(callbacks, sourceStream = null) {
     if (this.active) return;
 
@@ -70,7 +80,7 @@ export class AudioCapture {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       try {
         this.context = new AudioCtx({ latencyHint: "interactive" });
-      } catch (_) {
+      } catch {
         this.context = new AudioCtx();
       }
       if (this.context.state === "suspended") {
@@ -95,6 +105,7 @@ export class AudioCapture {
     }
   }
 
+  /** @param {AvakAudioCaptureCallbacks} callbacks */
   async setupWorklet(callbacks) {
     if (!this.context || !this.source) return;
 
@@ -118,7 +129,7 @@ export class AudioCapture {
 
     this.workletNode.port.onmessage = (event) => {
       if (!this.active || this.paused) return;
-      const data = event.data;
+      const data = /** @type {{ type?: string; pcm?: Float32Array; rms?: number } | null} */ (event.data);
       if (data && data.type === "pcm" && data.pcm instanceof Float32Array) {
         callbacks.onVolumeLevel?.(typeof data.rms === "number" ? data.rms : 0);
         callbacks.onPcmChunk?.(data.pcm);
@@ -132,6 +143,7 @@ export class AudioCapture {
     this.silentGain.connect(this.context.destination);
   }
 
+  /** @param {AvakAudioCaptureCallbacks} callbacks */
   setupScriptProcessorFallback(callbacks) {
     if (!this.context || !this.source) return;
 

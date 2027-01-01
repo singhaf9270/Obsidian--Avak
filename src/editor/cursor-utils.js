@@ -1,5 +1,8 @@
 import { getAvakLivePartialExtension } from "./live-partial-extension.js";
 
+/** @param {ObsidianEditor | null | undefined} editor
+ * @param {ObsidianEditorPos | null | undefined} pos
+ * @returns {ObsidianEditorPos} */
 export function clampEditorPos(editor, pos) {
   if (!editor || !pos) return { line: 0, ch: 0 };
   const lineCount = typeof editor.lineCount === "function" ? editor.lineCount() : 1;
@@ -11,6 +14,10 @@ export function clampEditorPos(editor, pos) {
   return { line, ch };
 }
 
+/** @param {ObsidianEditor | null | undefined} editor
+ * @param {ObsidianEditorPos | null | undefined} fromPos
+ * @param {ObsidianEditorPos | null | undefined} [toPos]
+ * @returns {{ from: ObsidianEditorPos; to: ObsidianEditorPos }} */
 export function normalizeEditorRange(editor, fromPos, toPos) {
   let a = clampEditorPos(editor, fromPos);
   let b = clampEditorPos(editor, toPos || fromPos);
@@ -22,29 +29,44 @@ export function normalizeEditorRange(editor, fromPos, toPos) {
   return { from: a, to: b };
 }
 
+/** @param {ObsidianEditor | null | undefined} editor
+ * @param {string} text
+ * @param {ObsidianEditorPos | null | undefined} fromPos
+ * @param {ObsidianEditorPos | null | undefined} toPos
+ * @returns {boolean} */
 export function safeReplaceRange(editor, text, fromPos, toPos) {
   if (!editor || typeof editor.replaceRange !== "function") return false;
   const { from, to } = normalizeEditorRange(editor, fromPos, toPos);
   try {
     editor.replaceRange(text, from, to);
     return true;
-  } catch (_) {
+  } catch {
     try {
       const safeEnd = clampEditorPos(editor, { line: from.line, ch: Number.MAX_SAFE_INTEGER });
       editor.replaceRange(text, from, safeEnd);
       return true;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
 }
 
+/** @param {CmEditorView} cm
+ * @param {ObsidianEditorPos | null | undefined} pos
+ * @returns {number} */
 export function editorPosToOffset(cm, pos) {
   const doc = cm.state.doc;
   const line = doc.line(Math.min(Math.max(1, (pos?.line || 0) + 1), doc.lines));
   return Math.min(line.from + Math.max(0, pos?.ch || 0), line.to);
 }
 
+/** @param {ObsidianEditor | null | undefined} editor
+ * @param {string} text
+ * @param {ObsidianEditorPos | null | undefined} fromPos
+ * @param {ObsidianEditorPos | null | undefined} toPos
+ * @param {boolean} [scrollIntoView]
+ * @param {boolean} [clearLiveWidget]
+ * @returns {ObsidianEditorPos | null} */
 export function safeAtomicReplaceAndCursor(editor, text, fromPos, toPos, scrollIntoView = false, clearLiveWidget = false) {
   if (!editor) return null;
   const { from, to } = normalizeEditorRange(editor, fromPos, toPos);

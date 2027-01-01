@@ -2,6 +2,10 @@ import { Setting, setIcon } from "obsidian";
 import { renderCreatorSupport } from "../../components/creator-support.js";
 import { getAllVaultFolderPaths, normalizeFolderRule, parseFolderFilterList } from "../../../utils/folder-filter.js";
 
+/** @this {AvakSettingTabLike}
+ * @param {HTMLElement} panel
+ * @param {AvakUiText} t
+ * @param {boolean} fa */
 export function renderFoldersAboutTab(panel, t, fa) {
   new Setting(panel)
     .setName(fa ? "فیلتر پوشه‌ها برای پخش صدا و زمان‌بندی" : "Folder filter for audio playback & timestamps")

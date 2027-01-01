@@ -1,6 +1,99 @@
-import { normalizePath } from "obsidian";
+import { Modal, normalizePath, setIcon } from "obsidian";
 import { AudioCapture } from "../audio/audio-capture.js";
 import { MediaElementCapture } from "../audio/media-element-capture.js";
+const PROXY_LOOKAHEAD_WORKLET_CODE = `
+class AvakProxyPcmProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const opts = (options && options.processorOptions) || {};
+    this.ratio = Math.max(0.25, Number(opts.sampleRatio) || 1);
+    this.chunkSize = Math.max(256, Number(opts.chunkSize) || 1024);
+    this.captureEnabled = false;
+    this.phase = 0;
+    this.prev = 0;
+    this.buf = new Float32Array(this.chunkSize);
+    this.bufLen = 0;
+    this.port.onmessage = (ev) => {
+      const d = ev && ev.data;
+      if (!d) return;
+      if (d.type === "setCaptureEnabled") {
+        this.captureEnabled = Boolean(d.enabled);
+        if (!this.captureEnabled) {
+          this.bufLen = 0;
+        }
+      } else if (d.type === "setRatio") {
+        const nextR = Number(d.ratio);
+        if (Number.isFinite(nextR) && nextR >= 0.25) {
+          this.ratio = nextR;
+        }
+      } else if (d.type === "flush") {
+        if (this.bufLen > 0) {
+          const out = this.buf.slice(0, this.bufLen);
+          this.bufLen = 0;
+          this.port.postMessage({ type: "pcm", pcm: out }, [out.buffer]);
+        }
+      }
+    };
+  }
+
+  pushSample(v) {
+    this.buf[this.bufLen++] = v;
+    if (this.bufLen >= this.chunkSize) {
+      const out = this.buf;
+      this.buf = new Float32Array(this.chunkSize);
+      this.bufLen = 0;
+      this.port.postMessage({ type: "pcm", pcm: out }, [out.buffer]);
+    }
+  }
+
+  process(inputs) {
+    const input = inputs && inputs[0];
+    if (!this.captureEnabled || !input || !input.length || !input[0] || !input[0].length) {
+      return true;
+    }
+    const chCount = input.length;
+    const ch0 = input[0];
+    const len = ch0.length;
+    const ratio = this.ratio;
+
+    let mono = ch0;
+    if (chCount > 1) {
+      mono = new Float32Array(len);
+      const inv = 1 / chCount;
+      for (let i = 0; i < len; i++) {
+        let sum = 0;
+        for (let ch = 0; ch < chCount; ch++) {
+          sum += input[ch][i] || 0;
+        }
+        mono[i] = sum * inv;
+      }
+    }
+
+    if (Math.abs(ratio - 1) < 0.0005) {
+      for (let i = 0; i < len; i++) {
+        this.pushSample(mono[i]);
+      }
+      this.prev = mono[len - 1] || 0;
+      this.phase = 0;
+      return true;
+    }
+
+    let pos = this.phase;
+    while (pos < len) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const a = idx < 0 ? this.prev : mono[idx];
+      const b = mono[Math.min(idx + 1, len - 1)];
+      this.pushSample(a + (b - a) * frac);
+      pos += ratio;
+    }
+    this.phase = pos - len;
+    this.prev = mono[len - 1] || 0;
+    return true;
+  }
+}
+registerProcessor("vt-proxy-pcm-processor", AvakProxyPcmProcessor);
+`;
 import { encodeWavFromChunks } from "../audio/wav-encoder.js";
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { getUiText } from "../constants/i18n.js";
@@ -16,6 +109,9 @@ import { ensureFolderExists } from "../utils/folder-filter.js";
 import {
   copyMediaFileToVault,
   decodeAudioBufferSafe,
+  getMediaFileAcceptAttr,
+  guessMediaMimeType,
+  makeVisuallyHiddenFileInput,
   readFileAsArrayBuffer,
   resolveAudioPathInfo,
   writeAudioPathToNoteFrontmatter,
@@ -28,6 +124,9 @@ import { applyRevisionWindow, removeLastWordFromString, stripFeedTrailingPeriods
 import { formatSecondsClock } from "../utils/time.js";
 
 export class RecognitionManager {
+  /** @param {AvakTinyAsrEngineLike} engine
+   * @param {AvakModelManagerLike} modelManager
+   * @param {ObsidianApp | null} [app] */
   constructor(engine, modelManager, app = null) {
     this.app = app;
     if (app) setPerfApp(app);
@@ -35,37 +134,57 @@ export class RecognitionManager {
     this.modelManager = modelManager;
     this.audio = new AudioCapture();
     this.mediaCapture = new MediaElementCapture();
+    /** @type {AvakMediaSubState | null} */
     this.mediaSubState = null;
+    /** @type {Promise<void> | null} */
     this._mediaStopPromise = null;
     this._mediaSubSeq = 0;
     this._mediaCueSeq = 0;
+    /** @type {{ key: string; pcm: Float32Array; durationSec: number } | null} */
     this._mediaPcmCache = null;
+    /** @type {{ key: string; blobUrl: string } | null} */
+    this._mediaBlobCache = null;
+    /** @type {Map<string, File>} */
+    this._pickedMediaFiles = new Map();
     this.editorIntegration = new EditorIntegration();
     this.domIntegration = new DOMInputIntegration();
+    /** @type {number | null} */
     this.timerId = null;
     this.startedAt = 0;
     this.isPaused = false;
     this.pausedAt = 0;
     this.pausedTotalMs = 0;
     this.filePaused = false;
+    /** @type {Array<() => void>} */
     this._filePauseResolvers = [];
+    /** @type {(() => void) | null} */
     this.unsubscribeEngine = null;
+    /** @type {ObsidianEditor | null} */
     this.targetEditor = null;
+    /** @type {HTMLElement | null} */
     this.targetDomEl = null;
+    /** @type {AvakRecognitionCallbacks | AvakTranscribeCallbacks | null} */
     this.callbacks = null;
     this.liveInsertInEditor = false;
     this.uiLanguage = "fa";
     this.activeLanguage = "fa";
+    /** @type {AvakSettings | null} */
     this.settings = null;
     this.autoUnloadOnIdleMobile = false;
     this.idleDisposeMinutes = 2;
+    /** @type {string[]} */
     this.committedChunks = [];
     this.committedTextCache = "";
     this.currentPartial = "";
+    /** @type {number | null} */
     this.pendingPartialRaf = null;
+    /** @type {(() => void) | null} */
     this.pendingPartialFn = null;
+    /** @type {number | null} */
     this.idleDisposeTimer = null;
+    /** @type {{ cancelled: boolean } | null} */
     this.transcribeAbort = null;
+    /** @type {Float32Array[]} */
     this.recordedPcmChunks = [];
     this.recordedSampleCount = 0;
     this.recordAudioEnabled = false;
@@ -74,8 +193,11 @@ export class RecognitionManager {
     this._stopping = false;
     this.pendingAudioFilePath = "";
     this.liveLastTimestampSec = -9999;
+    /** @type {number | null} */
     this.liveUtteranceStartSec = null;
+    /** @type {number[]} */
     this.livePartialWordTimes = [];
+    /** @type {AvakWordTuple[]} */
     this.liveTimedWords = [];
     this.liveSentState = { id: 0 };
     this.liveSessionElapsedOffsetSec = 0;
@@ -83,22 +205,62 @@ export class RecognitionManager {
     this.liveLockedWordCount = 0;
     this.streamCommittedStartIndex = 0;
     this.apiLiveActive = false;
+    /** @type {Float32Array[]} */
     this.apiLivePcmChunks = [];
     this.apiLiveSamples = 0;
     this.apiLiveSpeechDetected = false;
     this.apiLiveLastVoiceMs = 0;
     this.apiLiveFlushQueue = Promise.resolve();
+    /** @type {AvakPluginLike | null} */
     this.plugin = null;
+    /** @type {AvakCoordinatorLike | null} */
+    this.coordinator = null;
   }
 
 
+  /** @param {AvakMediaSubState | null | undefined} state
+   * @param {number} relSec
+   * @returns {number} */
+  mapStreamRelSecToMediaSec(state, relSec) {
+    const originSec = Number(state?.streamOriginSec) || 0;
+    const safeRel = Math.max(0, Number(relSec) || 0);
+    const map = state?.timeMap;
+    if (!Array.isArray(map) || map.length === 0) {
+      return originSec + safeRel;
+    }
+    if (safeRel <= map[0].sampleSec) {
+      return Math.max(0, map[0].mediaSec - (map[0].sampleSec - safeRel));
+    }
+    const last = map[map.length - 1];
+    if (safeRel >= last.sampleSec) {
+      return last.mediaSec + (safeRel - last.sampleSec);
+    }
+    // Binary search for surrounding anchor pair
+    let lo = 0;
+    let hi = map.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (map[mid].sampleSec <= safeRel) lo = mid;
+      else hi = mid;
+    }
+    const a = map[lo];
+    const b = map[hi];
+    const span = b.sampleSec - a.sampleSec;
+    if (span <= 0.0001) return a.mediaSec;
+    const frac = (safeRel - a.sampleSec) / span;
+    return a.mediaSec + (b.mediaSec - a.mediaSec) * frac;
+  }
+
+  /** @param {AvakEngineEvent} event
+   * @param {AvakMediaSubState} state
+   * @returns {AvakSubtitleCue[]} */
   buildSubtitleCuesFromCommitEvent(event, state) {
     const rawText = String(event?.text || "").replace(/\s+/g, " ").trim();
     if (!rawText) return [];
 
     const originSec = Number(state?.streamOriginSec) || 0;
     const pushedSec = Math.max(0, (Number(state?.streamPushedSamples) || 0) / TARGET_SAMPLE_RATE);
-    const streamNowAbs = originSec + pushedSec;
+    const streamNowAbs = this.mapStreamRelSecToMediaSec(state, pushedSec);
     const rawWordsInput = Array.isArray(event?.words) ? event.words : null;
 
     let absWords = [];
@@ -110,8 +272,8 @@ export class RecognitionManager {
         const eRel = typeof w?.endSec === "number" && Number.isFinite(w.endSec) ? Math.max(0, w.endSec) : null;
         absWords.push({
           text: txt,
-          startSec: sRel !== null ? originSec + sRel : null,
-          endSec: eRel !== null ? originSec + eRel : null,
+          startSec: sRel !== null ? this.mapStreamRelSecToMediaSec(state, sRel) : null,
+          endSec: eRel !== null ? this.mapStreamRelSecToMediaSec(state, eRel) : null,
         });
       }
     }
@@ -123,10 +285,10 @@ export class RecognitionManager {
     }
 
     const evStartAbs = typeof event?.startSec === "number" && Number.isFinite(event.startSec)
-      ? originSec + Math.max(0, event.startSec)
+      ? this.mapStreamRelSecToMediaSec(state, Math.max(0, event.startSec))
       : null;
     const evEndAbs = typeof event?.endSec === "number" && Number.isFinite(event.endSec)
-      ? originSec + Math.max(0, event.endSec)
+      ? this.mapStreamRelSecToMediaSec(state, Math.max(0, event.endSec))
       : null;
 
     const estDur = Math.max(0.45, Math.min(18, absWords.length * 0.34));
@@ -266,6 +428,8 @@ export class RecognitionManager {
     return cues;
   }
 
+  /** @param {AvakMediaSubState | null} state
+   * @param {boolean} [force] */
   emitMediaBufferState(state, force = false) {
     if (!state || state.disposed || this.mediaSubState !== state) return;
     const nowMs = performance.now();
@@ -273,7 +437,8 @@ export class RecognitionManager {
     state.lastBufferEmitAt = nowMs;
 
     const curSec = Math.max(0, Number(state.mediaEl?.currentTime) || 0);
-    const processedUntilSec = state.streamOriginSec + (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE;
+    const pushedSec = (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE;
+    const processedUntilSec = this.mapStreamRelSecToMediaSec(state, pushedSec);
     const aheadSec = Math.max(0, processedUntilSec - curSec);
     const targetAheadSec = state.lookaheadSec || 20;
     const buffering = !state.streamEnded && aheadSec < Math.min(2.5, targetAheadSec * 0.25);
@@ -291,16 +456,745 @@ export class RecognitionManager {
     });
   }
 
+  /** @param {number} targetSec
+   * @returns {boolean} */
   isMediaSubtitlePositionBuffered(targetSec) {
     const state = this.mediaSubState;
     if (!state || state.disposed) return false;
     const sec = Math.max(0, Number(targetSec) || 0);
     const minSec = Math.max(0, (Number(state.bufferedMinSec) || 0) - 0.5);
-    const processedUntilSec = state.streamOriginSec + (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE;
+    const pushedSec = (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE;
+    const processedUntilSec = this.mapStreamRelSecToMediaSec(state, pushedSec);
     // Allow instant back-seeks and small forward seeks already covered by the look-ahead buffer
     return sec >= minSec && sec <= processedUntilSec + 0.35;
   }
 
+  clearMediaBlobCache() {
+    if (this._mediaBlobCache?.blobUrl) {
+      try { URL.revokeObjectURL(this._mediaBlobCache.blobUrl); } catch { /* ignored */ }
+    }
+    this._mediaBlobCache = null;
+  }
+
+  /** @param {ObsidianTFile | null | undefined} tfile
+   * @returns {File | null} */
+  findPickedMediaFile(tfile) {
+    if (!tfile) return null;
+    const sizeBytes = Number(tfile.stat?.size) || 0;
+    const key = `${tfile.path}::${tfile.stat?.mtime || 0}::${sizeBytes}`;
+    const direct = this._pickedMediaFiles.get(key);
+    if (direct) return direct;
+
+    // Also reuse if this exact media file is already in plugin's in-memory file history
+    const histMap = this.plugin?.historyFileMap;
+    if (histMap && typeof histMap.values === "function") {
+      const targetName = String(tfile.name || "").toLowerCase();
+      for (const f of histMap.values()) {
+        if (!f) continue;
+        if (f._avakVaultPath === tfile.path) return f;
+        if (targetName && String(f.name || "").toLowerCase() === targetName && (!sizeBytes || f.size === sizeBytes)) {
+          return f;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** @param {ObsidianTFile | null | undefined} tfile
+   * @param {File | null | undefined} file */
+  rememberPickedMediaFile(tfile, file) {
+    if (!tfile || !file) return;
+    const sizeBytes = Number(tfile.stat?.size) || 0;
+    const key = `${tfile.path}::${tfile.stat?.mtime || 0}::${sizeBytes}`;
+    this._pickedMediaFiles.set(key, file);
+    if (this._pickedMediaFiles.size > 6) {
+      const oldest = this._pickedMediaFiles.keys().next().value;
+      if (oldest !== undefined) this._pickedMediaFiles.delete(oldest);
+    }
+  }
+
+  /** @param {ObsidianTFile | null | undefined} tfile
+   * @returns {Promise<File | null>} */
+  promptForLargeVideoFile(tfile) {
+    const app = this.app;
+    const fa = (this.uiLanguage || "fa") === "fa";
+    const sizeBytes = Number(tfile?.stat?.size) || 0;
+    const sizeLabel = sizeBytes >= 1024 * 1024 * 1024
+      ? `${(sizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+      : `${Math.max(1, Math.round(sizeBytes / (1024 * 1024)))} MB`;
+    const fileName = tfile?.name || (fa ? "فایل ویدیو" : "video file");
+
+    if (!app) return Promise.resolve(null);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (file) => {
+        if (settled) return;
+        settled = true;
+        resolve(file || null);
+      };
+
+      const pickerModal = new Modal(app);
+      pickerModal.onOpen = () => {
+        const { contentEl, modalEl } = pickerModal;
+        modalEl.addClass("vt-confirm-shell");
+        modalEl.setAttribute("dir", fa ? "rtl" : "ltr");
+        contentEl.empty();
+        contentEl.addClass("vt-confirm-container");
+        contentEl.setAttribute("dir", fa ? "rtl" : "ltr");
+
+        const top = contentEl.createDiv({ cls: "vt-confirm-top" });
+        const iconWrap = top.createDiv({ cls: "vt-confirm-icon" });
+        setIcon(iconWrap, "film");
+        const headText = top.createDiv({ cls: "vt-confirm-head-text" });
+        headText.createDiv({
+          cls: "vt-confirm-title",
+          text: fa ? "پخش مستقیم ویدیوی حجیم برای زیرنویس زنده" : "Stream large video for live subtitles",
+        });
+        headText.createDiv({
+          cls: "vt-confirm-badge",
+          text: `${fileName} · ${sizeLabel}`,
+          attr: { dir: "ltr" },
+        });
+
+        contentEl.createEl("p", {
+          cls: "vt-confirm-desc",
+          text: fa
+            ? `به‌خاطر حجم بالای این ویدیو (${sizeLabel})، بارگذاری کامل آن در رم ممکن نیست. فایل «${fileName}» را یک‌بار انتخاب کنید تا مرورگر آن را مستقیماً از دیسک (با مصرف رم نزدیک به صفر) برای زیرنویس زنده استریم کند.`
+            : `This video is too large (${sizeLabel}) to load fully into RAM. Select "${fileName}" once so the browser can stream it directly from disk with near-zero memory usage.`,
+        });
+
+        const footer = contentEl.createDiv({ cls: "vt-confirm-footer" });
+        const cancelBtn = footer.createEl("button", {
+          type: "button",
+          text: fa ? "انصراف" : "Cancel",
+        });
+        cancelBtn.addEventListener("click", () => {
+          pickerModal.close();
+          done(null);
+        });
+
+        const pickBtn = footer.createEl("button", {
+          type: "button",
+          text: fa ? "انتخاب فایل ویدیو" : "Select video file",
+          cls: "mod-cta",
+        });
+        pickBtn.addEventListener("click", () => {
+          const input = document.createElement("input");
+          input.type = "file";
+          input.accept = getMediaFileAcceptAttr();
+          makeVisuallyHiddenFileInput(input);
+          document.body.appendChild(input);
+
+          const cleanupInput = () => {
+            try { input.remove(); } catch { /* ignored */ }
+          };
+          input.addEventListener("change", () => {
+            const picked = input.files?.[0] || null;
+            done(picked);
+            cleanupInput();
+            pickerModal.close();
+          }, { once: true });
+          input.addEventListener("cancel", () => {
+            cleanupInput();
+          }, { once: true });
+
+          // Must be triggered synchronously inside the click handler (user gesture)
+          input.click();
+        });
+      };
+      pickerModal.onClose = () => {
+        pickerModal.modalEl.removeClass("vt-confirm-shell");
+        pickerModal.contentEl.empty();
+        done(null);
+      };
+      pickerModal.open();
+    });
+  }
+
+  /** @param {AvakMediaSubState | null} state */
+  async cleanupStateBlobProxy(state) {
+    if (!state) return;
+    state.proxyCaptureActive = false;
+    state.proxyWantRunning = false;
+    state.updateBackpressure = null;
+    if (state.proxySyncTimer !== null && state.proxySyncTimer !== undefined) {
+      window.clearInterval(state.proxySyncTimer);
+      state.proxySyncTimer = null;
+    }
+    if (state.proxyWorklet) {
+      try { state.proxyWorklet.port.postMessage({ type: "setCaptureEnabled", enabled: false }); } catch { /* ignored */ }
+      state.proxyWorklet.port.onmessage = null;
+      try { state.proxySource?.disconnect(state.proxyWorklet); } catch { /* ignored */ }
+      try { state.proxyWorklet.disconnect(); } catch { /* ignored */ }
+      state.proxyWorklet = null;
+    }
+    if (state.proxyFallback) {
+      state.proxyFallback.onaudioprocess = null;
+      try { state.proxySource?.disconnect(state.proxyFallback); } catch { /* ignored */ }
+      try { state.proxyFallback.disconnect(); } catch { /* ignored */ }
+      state.proxyFallback = null;
+    }
+    if (state.proxySilentGain) {
+      try { state.proxySilentGain.disconnect(); } catch { /* ignored */ }
+      state.proxySilentGain = null;
+    }
+    if (state.proxySource) {
+      try { state.proxySource.disconnect(); } catch { /* ignored */ }
+      state.proxySource = null;
+    }
+    if (state.proxyEl) {
+      if (Array.isArray(state.proxyListeners)) {
+        for (const [evName, fn] of state.proxyListeners) {
+          try { state.proxyEl.removeEventListener(evName, fn); } catch { /* ignored */ }
+        }
+        state.proxyListeners = null;
+      }
+      try {
+        state.proxyEl.pause();
+        state.proxyEl.removeAttribute("src");
+        state.proxyEl.load();
+        state.proxyEl.remove();
+      } catch { /* ignored */ }
+      state.proxyEl = null;
+    }
+    if (state.proxyContext) {
+      try { await state.proxyContext.close(); } catch { /* ignored */ }
+      state.proxyContext = null;
+    }
+    state.pcmQueue = [];
+    state.queueHeadOffset = 0;
+  }
+
+  // Zero-Node Producer/Consumer Look-Ahead Buffered Video Decoder:
+  // - Producer: silent hidden <video> (kept in-viewport at 2x2px opacity 0.001 so Chromium never throttles it)
+  //   decodes at smooth 2.0x with preservesPitch=false into an in-memory pcmQueue (~1.9 MB max for 30s).
+  //   NEVER pauses for TinyASR backlog — only pauses once 30s ahead and resumes at 14s ahead.
+  // - Consumer: 50ms pumpTick drains pcmQueue into TinyASR strictly up to nowSec + 20s whenever TinyASR has capacity.
+  // - Ground-truth timeMap locks every sample offset to hiddenEl.currentTime so pause/resume/buffering has ZERO drift.
+  /** @param {AvakMediaSubState} state
+   * @param {ObsidianTFile} tfile
+   * @param {number} startSec */
+  async startBlobVideoProxyStream(state, tfile, startSec) {
+    if (!tfile) {
+      throw new Error("Vault media file is unavailable for Blob stream.");
+    }
+    const fa = (this.uiLanguage || "fa") === "fa";
+    const mobile = isMobilePlatform();
+    const maxAutoRamBytes = mobile ? 200 * 1024 * 1024 : 900 * 1024 * 1024;
+    const sizeBytes = Number(tfile.stat?.size) || 0;
+    const key = `${tfile.path}::${tfile.stat?.mtime || 0}::${sizeBytes}`;
+
+    let blobUrl = "";
+    if (this._mediaBlobCache && this._mediaBlobCache.key === key && this._mediaBlobCache.blobUrl) {
+      blobUrl = this._mediaBlobCache.blobUrl;
+    } else {
+      let diskFile = this.findPickedMediaFile(tfile);
+      let loadedFromRam = false;
+
+      if (!diskFile && sizeBytes <= maxAutoRamBytes && typeof this.app?.vault?.readBinary === "function") {
+        try {
+          const buf = await this.app.vault.readBinary(tfile);
+          if (buf && buf.byteLength > 0) {
+            const mimeType = guessMediaMimeType(tfile.name || tfile.path || "");
+            const blob = new Blob([buf], { type: mimeType });
+            blobUrl = URL.createObjectURL(blob);
+            loadedFromRam = true;
+          }
+        } catch (readErr) {
+          console.warn("Avak vault.readBinary failed for large video, falling back to disk File picker:", readErr);
+        }
+      }
+
+      if (!loadedFromRam) {
+        if (!diskFile) {
+          diskFile = await this.promptForLargeVideoFile(tfile);
+          if (!diskFile) {
+            throw new Error(
+              fa
+                ? "انتخاب فایل ویدیو لغو شد."
+                : "Video file selection was cancelled."
+            );
+          }
+          this.rememberPickedMediaFile(tfile, diskFile);
+        }
+        // Disk-backed File -> URL.createObjectURL uses ~0 MB RAM even for multi-gigabyte videos!
+        blobUrl = URL.createObjectURL(diskFile);
+      }
+
+      this.clearMediaBlobCache();
+      this._mediaBlobCache = { key, blobUrl };
+    }
+
+    if (state.disposed) return;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      throw new Error("Web Audio API is not available.");
+    }
+
+    const ASR_LOOKAHEAD_SEC = 20;
+    const DECODE_BUFFER_AHEAD_SEC = 30;
+    const DECODE_BUFFER_RESUME_SEC = 14;
+    const MAX_CHUNK_SEC = 0.45;
+    const MIN_CHUNK_SAMPLES = Math.floor(0.08 * TARGET_SAMPLE_RATE);
+    const MAX_BACKLOG_SAMPLES = Math.floor(0.95 * TARGET_SAMPLE_RATE);
+
+    const hiddenEl = document.createElement("video");
+    hiddenEl.preload = "auto";
+    hiddenEl.muted = false;
+    hiddenEl.volume = 1;
+    hiddenEl.disablePictureInPicture = true;
+    hiddenEl.disableRemotePlayback = true;
+    hiddenEl.setAttribute("playsinline", "");
+    hiddenEl.setAttribute("aria-hidden", "true");
+    // Keep inside viewport (2x2px, near-zero opacity) so Chromium's offscreen media optimizer NEVER suspends decoding!
+    hiddenEl.setCssStyles({
+      position: "fixed",
+      right: "0px",
+      bottom: "0px",
+      width: "2px",
+      height: "2px",
+      opacity: "0.001",
+      pointerEvents: "none",
+      zIndex: "-1",
+    });
+    document.body.appendChild(hiddenEl);
+    state.proxyEl = hiddenEl;
+
+    const ctx = new AudioCtx({ latencyHint: "playback" });
+    state.proxyContext = ctx;
+    if (ctx.state === "suspended") await ctx.resume();
+    if (state.disposed) {
+      await this.cleanupStateBlobProxy(state);
+      return;
+    }
+
+    // Smooth 2.0x speed (or 2.25x if user watches fast): fast enough to fill +20s look-ahead quickly
+    // while never overloading Chromium's HD/4K video decoder.
+    const canDisablePitch = "preservesPitch" in hiddenEl || "webkitPreservesPitch" in hiddenEl;
+    const maxRateFromSampleRate = Math.floor((ctx.sampleRate / TARGET_SAMPLE_RATE) * 10) / 10;
+    const desiredRate = (Number(state.mediaEl?.playbackRate) || 1) >= 1.75 ? 2.25 : 2.0;
+    const proxyRate = canDisablePitch ? Math.max(1.0, Math.min(desiredRate, maxRateFromSampleRate)) : 1.0;
+    const sampleRatio = ctx.sampleRate / (TARGET_SAMPLE_RATE * proxyRate);
+
+    state.proxyRate = proxyRate;
+    state.lookaheadSec = ASR_LOOKAHEAD_SEC;
+    state.proxyCaptureActive = false;
+    state.proxyWantRunning = false;
+    state.proxyPlayPending = false;
+    state.proxyResumeAnchorNeeded = true;
+    state.proxyResumeRefTime = 0;
+    state.pcmQueue = [];
+    state.queueHeadOffset = 0;
+    state.capturedSamples = 0;
+    state.queuedSamples = 0;
+    state.timeMap = [];
+    state.lastAnchorSampleSec = -1;
+    state.lastAnchorMediaSec = 0;
+    state.eof = false;
+    state.streamEnded = false;
+    state.finishingStream = false;
+
+    const source = ctx.createMediaElementSource(hiddenEl);
+    const silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
+    silentGain.connect(ctx.destination);
+    state.proxySource = source;
+    state.proxySilentGain = silentGain;
+
+    let updateProxyBackpressure = () => {};
+
+    const recordTimeAnchor = (sampleSec, mediaSec, force = false) => {
+      if (!Number.isFinite(sampleSec) || !Number.isFinite(mediaSec)) return;
+      const clampedMedia = state.timeMap.length > 0
+        ? Math.max(state.timeMap[state.timeMap.length - 1].mediaSec, mediaSec)
+        : Math.max(0, mediaSec);
+      if (!force && state.lastAnchorSampleSec >= 0 && sampleSec - state.lastAnchorSampleSec < 0.25) {
+        return;
+      }
+      state.timeMap.push({ sampleSec, mediaSec: clampedMedia });
+      state.lastAnchorSampleSec = sampleSec;
+      state.lastAnchorMediaSec = clampedMedia;
+      // Keep timeMap compact while retaining 90s history behind current playback
+      const keepAfter = (Number(state.mediaEl?.currentTime) || 0) - 90;
+      while (state.timeMap.length > 8 && state.timeMap[1].mediaSec < keepAfter) {
+        state.timeMap.shift();
+      }
+    };
+
+    const enqueueCapturedPcm = (pcm) => {
+      if (state.disposed || this.mediaSubState !== state || !state.proxyCaptureActive) return;
+      if (hiddenEl.paused || hiddenEl.seeking || hiddenEl.ended || hiddenEl.readyState < 2) return;
+
+      const curProxySec = Math.max(0, Number(hiddenEl.currentTime) || 0);
+
+      // Right after start/resume, drop leading all-zero startup frames until the media clock advances
+      // or actual non-zero audio arrives (prevents Chromium pipeline startup silence from entering TinyASR).
+      if (state.proxyResumeAnchorNeeded) {
+        let hasSignal = false;
+        for (let i = 0; i < pcm.length; i += 8) {
+          if (Math.abs(pcm[i]) > 1e-6) {
+            hasSignal = true;
+            break;
+          }
+        }
+        const clockMoved = curProxySec > state.proxyResumeRefTime + 0.004;
+        if (!hasSignal && !clockMoved) {
+          return;
+        }
+        state.proxyResumeAnchorNeeded = false;
+        recordTimeAnchor(state.capturedSamples / TARGET_SAMPLE_RATE, curProxySec, true);
+      }
+
+      state.pcmQueue.push(pcm);
+      state.capturedSamples += pcm.length;
+      state.queuedSamples += pcm.length;
+      recordTimeAnchor(state.capturedSamples / TARGET_SAMPLE_RATE, curProxySec, false);
+      updateProxyBackpressure();
+    };
+
+    const readQueuedSamples = (count) => {
+      const out = new Float32Array(count);
+      let written = 0;
+      while (written < count && state.pcmQueue.length > 0) {
+        const head = state.pcmQueue[0];
+        const avail = head.length - state.queueHeadOffset;
+        const take = Math.min(count - written, avail);
+        out.set(head.subarray(state.queueHeadOffset, state.queueHeadOffset + take), written);
+        written += take;
+        state.queueHeadOffset += take;
+        state.queuedSamples = Math.max(0, state.queuedSamples - take);
+        if (state.queueHeadOffset >= head.length) {
+          state.pcmQueue.shift();
+          state.queueHeadOffset = 0;
+        }
+      }
+      return written === count ? out : out.subarray(0, written);
+    };
+
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      const workletBlob = new Blob([PROXY_LOOKAHEAD_WORKLET_CODE], { type: "application/javascript" });
+      const workletUrl = URL.createObjectURL(workletBlob);
+      try {
+        await ctx.audioWorklet.addModule(workletUrl);
+      } finally {
+        try { URL.revokeObjectURL(workletUrl); } catch { /* ignored */ }
+      }
+      if (state.disposed) {
+        await this.cleanupStateBlobProxy(state);
+        return;
+      }
+      const workletNode = new AudioWorkletNode(ctx, "vt-proxy-pcm-processor", {
+        processorOptions: { sampleRatio, chunkSize: 1024 },
+      });
+      workletNode.port.onmessage = (ev) => {
+        const d = ev.data;
+        if (d?.type === "pcm" && d.pcm instanceof Float32Array) {
+          enqueueCapturedPcm(d.pcm);
+        }
+      };
+      workletNode.port.postMessage({ type: "setCaptureEnabled", enabled: false });
+      source.connect(workletNode);
+      workletNode.connect(silentGain);
+      state.proxyWorklet = workletNode;
+    } else {
+      const fallback = ctx.createScriptProcessor(2048, 2, 1);
+      let phase = 0;
+      let prev = 0;
+      fallback.onaudioprocess = (ev) => {
+        const output = ev.outputBuffer.getChannelData(0);
+        output.fill(0);
+        if (state.disposed || this.mediaSubState !== state || !state.proxyCaptureActive) return;
+        const chCount = ev.inputBuffer.numberOfChannels;
+        const len = ev.inputBuffer.length;
+        const ch0 = ev.inputBuffer.getChannelData(0);
+        let mono = ch0;
+        if (chCount > 1) {
+          mono = new Float32Array(len);
+          const ch1 = ev.inputBuffer.getChannelData(1);
+          for (let i = 0; i < len; i++) mono[i] = (ch0[i] + ch1[i]) * 0.5;
+        }
+        if (Math.abs(sampleRatio - 1) < 0.0005) {
+          enqueueCapturedPcm(new Float32Array(mono));
+          prev = mono[len - 1] || 0;
+          phase = 0;
+          return;
+        }
+        const out = new Float32Array(Math.ceil((len + 1) / sampleRatio));
+        let count = 0;
+        let pos = phase;
+        while (pos < len) {
+          const i = Math.floor(pos);
+          const frac = pos - i;
+          const a = i < 0 ? prev : mono[i];
+          const b = mono[Math.min(i + 1, len - 1)];
+          out[count++] = a + (b - a) * frac;
+          pos += sampleRatio;
+        }
+        phase = pos - len;
+        prev = mono[len - 1] || 0;
+        if (count) enqueueCapturedPcm(out.subarray(0, count));
+      };
+      source.connect(fallback);
+      fallback.connect(silentGain);
+      state.proxyFallback = fallback;
+    }
+
+    // 1) Wait for metadata before seeking/setting playbackRate
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (ok, err) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        hiddenEl.removeEventListener("loadedmetadata", onLoaded);
+        hiddenEl.removeEventListener("error", onErr);
+        if (ok) resolve();
+        else reject(err || new Error("Blob video proxy failed to load."));
+      };
+      const onLoaded = () => done(true);
+      const onErr = () => {
+        const mediaErr = hiddenEl.error;
+        const detail = mediaErr?.message || (mediaErr?.code ? `code ${mediaErr.code}` : "");
+        done(false, new Error(detail ? `Could not load video via Blob stream (${detail}).` : "Could not load video via Blob stream."));
+      };
+      const timer = window.setTimeout(() => done(false, new Error("Blob video stream timed out.")), 15000);
+      hiddenEl.addEventListener("loadedmetadata", onLoaded, { once: true });
+      hiddenEl.addEventListener("error", onErr, { once: true });
+      hiddenEl.src = blobUrl;
+    });
+    if (state.disposed) {
+      await this.cleanupStateBlobProxy(state);
+      return;
+    }
+
+    // 2) Seek cleanly to the current playback position BEFORE enabling audio capture
+    const dur = Number.isFinite(hiddenEl.duration) ? hiddenEl.duration : Infinity;
+    const latestSec = Math.max(0, Number(state.mediaEl?.currentTime) || Number(startSec) || 0);
+    const targetSec = Math.max(0, Math.min(dur > 0.2 ? dur - 0.1 : dur, latestSec));
+    if (targetSec > 0.05) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(seekTimer);
+          hiddenEl.removeEventListener("seeked", finish);
+          resolve();
+        };
+        const seekTimer = window.setTimeout(finish, 3000);
+        hiddenEl.addEventListener("seeked", finish, { once: true });
+        try {
+          hiddenEl.currentTime = targetSec;
+        } catch {
+          finish();
+        }
+      });
+    }
+    if (state.disposed) {
+      await this.cleanupStateBlobProxy(state);
+      return;
+    }
+
+    const actualOrigin = Math.max(0, Number(hiddenEl.currentTime) || targetSec);
+    state.streamOriginSec = actualOrigin;
+    state.bufferedMinSec = actualOrigin;
+    state.lastCueEndSec = actualOrigin;
+    state.streamPushedSamples = 0;
+    recordTimeAnchor(0, actualOrigin, true);
+
+    // 3) Configure pitch-disabled 2x playback & strict event-driven capture gating
+    const applyProxyRate = () => {
+      try {
+        if ("preservesPitch" in hiddenEl) hiddenEl.preservesPitch = false;
+        if ("webkitPreservesPitch" in hiddenEl) hiddenEl.webkitPreservesPitch = false;
+        if (Math.abs((hiddenEl.playbackRate || 1) - proxyRate) > 0.01) {
+          hiddenEl.playbackRate = proxyRate;
+        }
+      } catch { /* ignored */ }
+    };
+    applyProxyRate();
+
+    const setWorkletCapture = (enabled) => {
+      const next = Boolean(enabled);
+      if (state.proxyCaptureActive === next) return;
+      state.proxyCaptureActive = next;
+      if (next) {
+        state.proxyResumeAnchorNeeded = true;
+        state.proxyResumeRefTime = Math.max(0, Number(hiddenEl.currentTime) || 0);
+      }
+      try { state.proxyWorklet?.port.postMessage({ type: "setCaptureEnabled", enabled: next }); } catch { /* ignored */ }
+    };
+
+    const setProxyRunning = (shouldRun) => {
+      if (state.disposed || this.mediaSubState !== state) return;
+      state.proxyWantRunning = Boolean(shouldRun);
+      if (shouldRun) {
+        applyProxyRate();
+        if (state.proxyContext?.state === "suspended") {
+          state.proxyContext.resume().catch(() => {});
+        }
+        if (hiddenEl.paused && !hiddenEl.ended && !state.proxyPlayPending) {
+          state.proxyPlayPending = true;
+          const p = hiddenEl.play();
+          if (p && typeof p.then === "function") {
+            p.then(() => {
+              state.proxyPlayPending = false;
+              if (!state.disposed && state.proxyWantRunning && !hiddenEl.paused && !hiddenEl.seeking) {
+                applyProxyRate();
+                setWorkletCapture(true);
+              }
+            }).catch((err) => {
+              state.proxyPlayPending = false;
+              console.warn("Avak proxy video play failed:", err);
+            });
+          } else {
+            state.proxyPlayPending = false;
+            if (!hiddenEl.paused && !hiddenEl.seeking) setWorkletCapture(true);
+          }
+        } else if (!hiddenEl.paused && !hiddenEl.seeking && hiddenEl.readyState >= 2) {
+          setWorkletCapture(true);
+        }
+      } else {
+        setWorkletCapture(false);
+        if (!hiddenEl.paused) {
+          try { hiddenEl.pause(); } catch { /* ignored */ }
+        }
+      }
+    };
+
+    const onProxyPlaying = () => {
+      if (state.disposed || this.mediaSubState !== state) return;
+      applyProxyRate();
+      if (state.proxyWantRunning) {
+        setWorkletCapture(true);
+      }
+    };
+    const onProxyHold = () => {
+      if (state.disposed) return;
+      setWorkletCapture(false);
+    };
+    const onProxyEnded = () => {
+      state.eof = true;
+      state.proxyWantRunning = false;
+      if (state.proxyCaptureActive) {
+        try { state.proxyWorklet?.port.postMessage({ type: "flush" }); } catch { /* ignored */ }
+        setWorkletCapture(false);
+      }
+      updateProxyBackpressure();
+    };
+
+    state.proxyListeners = [
+      ["playing", onProxyPlaying],
+      ["pause", onProxyHold],
+      ["waiting", onProxyHold],
+      ["stalled", onProxyHold],
+      ["seeking", onProxyHold],
+      ["ended", onProxyEnded],
+    ];
+    for (const [evName, fn] of state.proxyListeners) {
+      hiddenEl.addEventListener(evName, fn);
+    }
+
+    // Producer backpressure: ONLY pauses hiddenEl once pcmQueue holds 30s ahead of main playback!
+    updateProxyBackpressure = () => {
+      if (state.disposed || this.mediaSubState !== state) return;
+      const m = state.mediaEl;
+      if (!m || !m.isConnected || !state.proxyEl) return;
+
+      if (state.eof || hiddenEl.ended) {
+        state.eof = true;
+        setProxyRunning(false);
+        return;
+      }
+
+      const nowSec = Math.max(0, Number(m.currentTime) || 0);
+      const decodedMediaSec = Math.max(
+        Number(hiddenEl.currentTime) || 0,
+        this.mapStreamRelSecToMediaSec(state, (state.capturedSamples || 0) / TARGET_SAMPLE_RATE)
+      );
+      const decodedAheadSec = decodedMediaSec - nowSec;
+
+      if (decodedAheadSec >= DECODE_BUFFER_AHEAD_SEC) {
+        setProxyRunning(false);
+      } else if (decodedAheadSec <= DECODE_BUFFER_RESUME_SEC) {
+        setProxyRunning(true);
+      } else if (state.proxyWantRunning && hiddenEl.paused && !hiddenEl.ended && !state.proxyPlayPending) {
+        setProxyRunning(true);
+      }
+    };
+
+    // Consumer pump (50ms): drains pcmQueue into TinyASR strictly up to nowSec + 20s with clean TinyASR backpressure
+    const pumpTick = () => {
+      if (this.mediaSubState !== state || state.disposed) return;
+      const m = state.mediaEl;
+      if (!m || !m.isConnected) return;
+
+      const nowSec = Math.max(0, Number(m.currentTime) || 0);
+      state.bufferedMinSec = Math.max(state.streamOriginSec, Math.min(state.bufferedMinSec, nowSec));
+      if (nowSec - 35 > state.bufferedMinSec) {
+        state.bufferedMinSec = nowSec - 35;
+      }
+
+      updateProxyBackpressure();
+      this.emitMediaBufferState(state);
+
+      if (state.streamEnded || state.finishingStream) return;
+      if (this.engine.state !== "listening") return;
+      if ((this.engine.liveQueuedSamples || 0) > MAX_BACKLOG_SAMPLES) return;
+
+      const pushedMediaSec = this.mapStreamRelSecToMediaSec(
+        state,
+        (state.streamPushedSamples || 0) / TARGET_SAMPLE_RATE
+      );
+      const targetMediaSec = nowSec + ASR_LOOKAHEAD_SEC;
+      const mediaBudgetSec = targetMediaSec - pushedMediaSec;
+
+      if (state.queuedSamples <= 0) {
+        if (state.eof && state.pcmQueue.length === 0 && (this.engine.liveQueuedSamples || 0) === 0) {
+          state.finishingStream = true;
+          state.streamEnded = true;
+          this.engine.stopStream(3000)
+            .catch(() => {})
+            .finally(() => {
+              state.finishingStream = false;
+              this.emitMediaBufferState(state, true);
+            });
+        }
+        return;
+      }
+
+      if (mediaBudgetSec <= 0) return;
+
+      const budgetSamples = Math.floor(mediaBudgetSec * TARGET_SAMPLE_RATE);
+      const available = Math.min(state.queuedSamples, budgetSamples);
+      if (available < MIN_CHUNK_SAMPLES && !state.eof) return;
+
+      const maxChunkSamples = Math.floor(MAX_CHUNK_SEC * TARGET_SAMPLE_RATE);
+      const count = Math.min(available, maxChunkSamples);
+      if (count <= 0) return;
+
+      const chunk = readQueuedSamples(count);
+      if (chunk.length > 0) {
+        state.streamPushedSamples += chunk.length;
+        this.engine.pushAudioChunk(chunk);
+      }
+      updateProxyBackpressure();
+      this.emitMediaBufferState(state);
+    };
+
+    state.updateBackpressure = updateProxyBackpressure;
+    state.pumpTick = pumpTick;
+
+    // Start filling the 30s decode buffer immediately
+    setProxyRunning(true);
+    this.emitMediaBufferState(state, true);
+    state.pumpTimer = window.setInterval(pumpTick, 50);
+  }
+
+  /** @param {ObsidianTFile | null | undefined} tfile
+   * @returns {Promise<{ key: string; pcm: Float32Array; durationSec: number } | null>} */
   async decodeMediaFileToPcm16k(tfile) {
     if (!tfile || typeof this.app?.vault?.readBinary !== "function") return null;
     const fa = (this.uiLanguage || "fa") === "fa";
@@ -416,6 +1310,7 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {AvakMediaSubState} state */
   startMediaPcmPump(state) {
     const ASR_LOOKAHEAD_SEC = 20;
     const MAX_CHUNK_SEC = 0.45;
@@ -491,13 +1386,17 @@ export class RecognitionManager {
     state.pumpTimer = window.setInterval(pumpTick, 50);
   }
 
+  /** @param {HTMLMediaElement} mediaEl
+   * @param {string} language
+   * @param {AvakMediaSubCallbacks} [callbacks]
+   * @returns {Promise<boolean>} */
   async startMediaLiveSubtitles(mediaEl, language, callbacks = {}) {
     if (!mediaEl) throw new Error("Video element is required for live subtitles.");
     const seq = ++this._mediaSubSeq;
     const fa = (this.uiLanguage || "fa") === "fa";
 
     if (this.mediaSubState || this._mediaStopPromise) {
-      await this.stopMediaLiveSubtitles({ keepSeq: true });
+      await this.stopMediaLiveSubtitles({ keepSeq: true, keepBlobCache: true });
     }
     if (seq !== this._mediaSubSeq) return false;
 
@@ -525,7 +1424,7 @@ export class RecognitionManager {
       language,
       callbacks,
       tfile,
-      mode: "none", // "pcm" | "capture"
+      mode: "none", // "pcm" | "blob-proxy" | "capture"
       disposed: false,
       paused: Boolean(mediaEl.paused),
       streamOriginSec: startSec,
@@ -537,6 +1436,29 @@ export class RecognitionManager {
       finishingStream: false,
       emittedCueCount: 0,
       lastBufferEmitAt: 0,
+      eof: false,
+      updateBackpressure: null,
+      proxyRate: 1,
+      proxyCaptureActive: false,
+      proxyWantRunning: false,
+      proxyPlayPending: false,
+      proxyResumeAnchorNeeded: true,
+      proxyResumeRefTime: 0,
+      proxyListeners: null,
+      pcmQueue: [],
+      queueHeadOffset: 0,
+      capturedSamples: 0,
+      queuedSamples: 0,
+      timeMap: null,
+      lastAnchorSampleSec: -1,
+      lastAnchorMediaSec: 0,
+      proxyEl: null,
+      proxyContext: null,
+      proxySource: null,
+      proxySilentGain: null,
+      proxyWorklet: null,
+      proxyFallback: null,
+      proxySyncTimer: null,
       cursorSample: 0,
       pcm: null,
       totalSamples: 0,
@@ -582,7 +1504,7 @@ export class RecognitionManager {
 
       let started = false;
 
-      // Tier 1: Vault audio/video decode + 20s look-ahead PCM pump (Desktop & Mobile)
+      // Tier 1: Vault audio/video decode + 20s look-ahead PCM pump (Desktop <=200MB, Mobile <=60MB)
       if (tfile && typeof this.app?.vault?.readBinary === "function") {
         try {
           callbacks?.onStatus?.(fa ? "در حال استخراج صدای ویدیو..." : "Extracting video audio...");
@@ -599,11 +1521,33 @@ export class RecognitionManager {
             started = true;
           }
         } catch (decodeErr) {
-          console.warn("Avak PCM decode failed, falling back to live capture:", decodeErr);
+          console.warn("Avak PCM decode failed, trying same-origin Blob stream:", decodeErr);
         }
       }
 
-      // Tier 2: Real-time MediaElement capture (large files >200MB or external URLs)
+      // Tier 2: Same-origin Blob 3x look-ahead buffered decoder (large files >200MB or codecs rejected by decodeAudioData)
+      if (!started && tfile) {
+        try {
+          state.mode = "blob-proxy";
+          callbacks?.onStatus?.(fa ? "در حال آماده‌سازی بافر پیش‌نگر زیرنویس..." : "Starting 20s look-ahead subtitle buffer...");
+          await this.startBlobVideoProxyStream(state, tfile, startSec);
+          if (seq !== this._mediaSubSeq || this.mediaSubState !== state) {
+            await this.stopMediaLiveSubtitles({ keepSeq: true });
+            return false;
+          }
+          started = true;
+        } catch (blobErr) {
+          state.mode = "none";
+          console.warn("Avak Blob stream proxy failed:", blobErr);
+          await this.cleanupStateBlobProxy(state);
+          const rawSrc = String(mediaEl?.currentSrc || mediaEl?.src || "").trim();
+          if (/^(?:app|capacitor|file):\/\//i.test(rawSrc)) {
+            throw blobErr;
+          }
+        }
+      }
+
+      // Tier 3: Direct MediaElement capture (external CORS-enabled remote URLs without tfile)
       if (!started) {
         state.mode = "capture";
         state.lookaheadSec = 0;
@@ -650,6 +1594,8 @@ export class RecognitionManager {
     const state = this.mediaSubState;
     if (state) {
       state.paused = true;
+      // Keep look-ahead pump / proxy filling up to nowSec + 20s, then auto-idle.
+      state.updateBackpressure?.();
       state.pumpTick?.();
     }
     this.mediaCapture.pause();
@@ -659,12 +1605,13 @@ export class RecognitionManager {
     const state = this.mediaSubState;
     if (state) {
       state.paused = false;
+      state.updateBackpressure?.();
       state.pumpTick?.();
     }
     this.mediaCapture.resume();
   }
 
-  async stopMediaLiveSubtitles({ keepSeq = false } = {}) {
+  async stopMediaLiveSubtitles({ keepSeq = false, keepBlobCache = false } = {}) {
     if (!keepSeq) this._mediaSubSeq++;
     if (this._mediaStopPromise) return this._mediaStopPromise;
     const state = this.mediaSubState;
@@ -684,6 +1631,8 @@ export class RecognitionManager {
     }
 
     this._mediaStopPromise = (async () => {
+      await this.cleanupStateBlobProxy(state);
+      if (!keepBlobCache) this.clearMediaBlobCache();
       await this.mediaCapture.stop();
       this.engine.detachDirectAudioPort?.();
       if (state?.channel) {
@@ -1256,6 +2205,11 @@ export class RecognitionManager {
     return this.apiLiveFlushQueue;
   }
 
+  /** @param {AvakEditorTarget | ObsidianEditor | HTMLElement | null} targetOrEditor
+   * @param {string} language
+   * @param {boolean} liveInsertInEditor
+   * @param {AvakRecognitionCallbacks} callbacks
+   * @param {AvakStartOptions} [options] */
   async start(targetOrEditor, language, liveInsertInEditor, callbacks, options = {}) {
     if (this.isRecording || this._stopping) return;
     this.clearIdleDispose();
@@ -1626,6 +2580,8 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {AvakStopOptions} [options]
+   * @returns {Promise<AvakStopResult | null>} */
   async stop(options = {}) {
     if (this._stopping) return null;
     this._stopping = true;
@@ -1718,6 +2674,11 @@ export class RecognitionManager {
     }
   }
 
+  /** @param {File} file
+   * @param {string} language
+   * @param {AvakFileRange | AvakTranscribeCallbacks | null} range
+   * @param {AvakTranscribeCallbacks} [callbacks]
+   * @returns {Promise<string>} */
   async transcribeFile(file, language, range, callbacks) {
     if (!file) throw new Error("No audio file was selected.");
     if (this.isRecording || this.engine.state === "listening") {

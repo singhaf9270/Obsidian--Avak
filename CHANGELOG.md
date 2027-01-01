@@ -1,4 +1,9 @@
 # Avak Plugin — Changelog
+## [1.2.1] - 2027-01-01
+
+### 🛠 JavaScript Type-Checking Prep & Large-Video Live Subtitles
+- Added `src/types.d.ts` (ambient declarations for the plugin's internal types and Obsidian/CodeMirror extensions), enabled `allowJs` and included `src/**/*.d.ts` in `jsconfig.json`, and added JSDoc type annotations across the JavaScript source to prepare the codebase for JavaScript type checking and the `typescript-eslint` `no-unsafe-*` review warnings.
+- Added a zero-Node, same-origin Blob look-ahead decoder for live subtitles on large videos: when a video is above the in-memory decode limit (desktop 200 MB / mobile 60 MB) or its codec is rejected by `decodeAudioData`, the audio is streamed from a user-selected local copy through a Blob URL with a hidden video element, a 20-second look-ahead PCM queue, and ground-truth time mapping instead of loading the whole video into RAM.
 ## [1.2.0] - 2027-01-01
 
 ### 🛠 Community Plugin Review & Build

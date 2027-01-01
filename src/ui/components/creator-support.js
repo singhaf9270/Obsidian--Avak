@@ -1,6 +1,13 @@
+/** @param {HTMLElement} container
+ * @param {string} language */
 export function renderCreatorSupport(container, language) {
   const fa = language === "fa";
   const doc = container.ownerDocument;
+  /** @param {HTMLElement} parent
+   * @param {string} tag
+   * @param {string} [cls]
+   * @param {string} [text]
+   * @returns {HTMLElement} */
   function el(parent, tag, cls, text) {
     const node = doc.createElement(tag);
     if (cls) node.className = cls;
@@ -8,6 +15,11 @@ export function renderCreatorSupport(container, language) {
     parent.appendChild(node);
     return node;
   }
+  /** @param {HTMLElement} parent
+   * @param {string} cls
+   * @param {string} url
+   * @param {string} label
+   * @returns {HTMLElement} */
   function link(parent, cls, url, label) {
     const node = el(parent, "a", cls);
     node.setAttribute("href", url);
@@ -16,12 +28,16 @@ export function renderCreatorSupport(container, language) {
     node.setAttribute("aria-label", label);
     return node;
   }
+  /** @param {HTMLElement} parent
+   * @param {string} type */
   function logo(parent, type) {
     const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", type === "bale" ? "0 0 64 64" : "0 0 24 24");
     svg.setAttribute("width", "28");
     svg.setAttribute("height", "28");
     svg.setAttribute("aria-hidden", "true");
+    /** @param {string} tag
+     * @param {Record<string, string>} attrs */
     function shape(tag, attrs) {
       const node = doc.createElementNS("http://www.w3.org/2000/svg", tag);
       for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);

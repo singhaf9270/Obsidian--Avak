@@ -1,12 +1,19 @@
 import { MarkdownView } from "obsidian";
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {Element | null} [triggerEl]
+ * @returns {Array<{ el: HTMLElement; top: number; left: number }>} */
 export function captureActiveScrollPositions(app, triggerEl = null) {
+  /** @type {Set<Element>} */
   const seen = new Set();
+  /** @type {Array<{ el: HTMLElement; top: number; left: number }>} */
   const list = [];
+  /** @param {Element | null | undefined} el */
   const addEl = (el) => {
-    if (!el || seen.has(el) || typeof el.scrollTop !== "number") return;
-    seen.add(el);
-    list.push({ el, top: el.scrollTop, left: el.scrollLeft || 0 });
+    if (!el || seen.has(el) || !("scrollTop" in el)) return;
+    const hEl = /** @type {HTMLElement} */ (el);
+    seen.add(hEl);
+    list.push({ el: hEl, top: hEl.scrollTop, left: hEl.scrollLeft || 0 });
   };
 
   try {
@@ -38,13 +45,19 @@ export function captureActiveScrollPositions(app, triggerEl = null) {
   return list;
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @param {Element | null} [triggerEl]
+ * @returns {AvakScrollSnapshot} */
 export function preserveScrollPositions(app, triggerEl = null) {
   const snaps = captureActiveScrollPositions(app, triggerEl);
   if (!snaps.length) return { restore: () => {}, cancel: () => {} };
 
   let cancelled = false;
+  /** @type {number[]} */
   const timers = [];
+  /** @type {number | null} */
   let raf1 = null;
+  /** @type {number | null} */
   let raf2 = null;
 
   const restore = () => {
@@ -57,8 +70,9 @@ export function preserveScrollPositions(app, triggerEl = null) {
     }
   };
 
+  /** @param {Event} ev */
   const onUserScrollStart = (ev) => {
-    const t = ev?.target;
+    const t = /** @type {Element | null} */ (ev?.target || null);
     if (t && triggerEl && (t === triggerEl || triggerEl.contains?.(t))) return;
     if (t && t.closest?.(".vt-ts-pill, .vt-ts-link, .vt-mini-player")) return;
     cancel();
@@ -94,16 +108,21 @@ export function preserveScrollPositions(app, triggerEl = null) {
   return { restore, cancel };
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @returns {ObsidianMarkdownView | null} */
 export function resolveActiveMarkdownView(app) {
   const view = app?.workspace?.getActiveViewOfType?.(MarkdownView);
   if (view && view.editor) return view;
   const leaves = app?.workspace?.getLeavesOfType?.("markdown") || [];
   for (const leaf of leaves) {
-    if (leaf?.view?.editor) return leaf.view;
+    const v = /** @type {ObsidianMarkdownView} */ (leaf?.view);
+    if (v?.editor) return v;
   }
   return null;
 }
 
+/** @param {ObsidianApp | null | undefined} app
+ * @returns {ObsidianEditor | null} */
 export function resolveActiveMarkdownEditor(app) {
   return resolveActiveMarkdownView(app)?.editor || null;
 }

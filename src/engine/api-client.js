@@ -3,6 +3,8 @@ import { encodeWavFromChunks } from "../audio/wav-encoder.js";
 import { TARGET_SAMPLE_RATE } from "../constants/app.js";
 import { DEFAULT_API_PROFILES } from "../constants/defaults.js";
 
+/** @param {AvakSettings | null | undefined} settings
+ * @returns {ApiProfile} */
 export function getActiveApiProfile(settings) {
   const profiles = Array.isArray(settings?.apiProfiles) && settings.apiProfiles.length
     ? settings.apiProfiles
@@ -11,11 +13,16 @@ export function getActiveApiProfile(settings) {
   return profiles.find((p) => p.id === activeId) || profiles[0];
 }
 
+/** @param {string | null | undefined} langCode
+ * @returns {string} */
 export function mapLanguageForWhisperApi(langCode) {
   if (!langCode || langCode === "en-fa") return "";
   return String(langCode).split("-")[0].trim();
 }
 
+/** @param {Record<string, string | string[] | undefined | null>} fields
+ * @param {{ name?: string; fileName?: string; mimeType?: string; data: ArrayBuffer }} [filePart]
+ * @returns {{ boundary: string; contentType: string; body: ArrayBuffer }} */
 export function buildMultipartFormData(fields, filePart) {
   const boundary = `----AvakBoundary${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const enc = new TextEncoder();
@@ -67,11 +74,13 @@ export function buildMultipartFormData(fields, filePart) {
 }
 
 export class ApiTranscriptionClient {
+  /** @param {string | null | undefined} raw
+   * @returns {Record<string, string>} */
   static parseExtraHeaders(raw) {
     const text = String(raw || "").trim();
     if (!text) return {};
     try {
-      const parsed = JSON.parse(text);
+      const parsed = /** @type {unknown} */ (JSON.parse(text));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const clean = {};
         for (const [k, v] of Object.entries(parsed)) {
@@ -83,6 +92,10 @@ export class ApiTranscriptionClient {
     return {};
   }
 
+  /** @param {ArrayBuffer} wavBuffer
+   * @param {ApiProfile} profile
+   * @param {AvakApiTranscribeOptions} [options]
+   * @returns {Promise<AvakApiTranscribeResult>} */
   static async transcribeWav(wavBuffer, profile, options = {}) {
     if (!profile || !profile.endpoint) {
       throw new Error("API endpoint URL is not configured.");
@@ -124,8 +137,9 @@ export class ApiTranscriptionClient {
         body: form.body,
         throw: false,
       });
+      /** @type {Record<string, unknown> | null} */
       let json = null;
-      try { json = res.json; } catch { /* ignored */ }
+      try { json = /** @type {Record<string, unknown>} */ (res.json); } catch { /* ignored */ }
       return { status: res.status, text: res.text || "", json };
     };
 
@@ -153,9 +167,9 @@ export class ApiTranscriptionClient {
       return { text: String(res.text || "").trim(), segments: [], words: [] };
     }
 
-    let data = res.json;
+    let data = /** @type {Record<string, unknown> | null} */ (res.json);
     if (!data && res.text) {
-      try { data = JSON.parse(res.text); } catch {
+      try { data = /** @type {Record<string, unknown>} */ (JSON.parse(res.text)); } catch {
         return { text: String(res.text).trim(), segments: [], words: [] };
       }
     }
@@ -198,6 +212,9 @@ export class ApiTranscriptionClient {
     return { text, segments, words };
   }
 
+  /** @param {ApiProfile} profile
+   * @param {string} [language]
+   * @returns {Promise<AvakApiTranscribeResult>} */
   static async testProfile(profile, language = "fa") {
     // Generate 0.6s of low-level silent WAV to test endpoint connectivity & authentication
     const silence = new Float32Array(Math.floor(TARGET_SAMPLE_RATE * 0.6));

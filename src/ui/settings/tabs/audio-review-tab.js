@@ -3,6 +3,10 @@ import { AVAK_HIGHLIGHT_COLORS } from "../../../constants/app.js";
 import { LANGUAGE_LABELS, LANGUAGE_OPTIONS } from "../../../constants/languages.js";
 import { applyAvakHighlightColorToDom } from "../../../sync/playback-highlighter.js";
 
+/** @this {AvakSettingTabLike}
+ * @param {HTMLElement} panel
+ * @param {AvakUiText} t
+ * @param {boolean} fa */
 export function renderAudioReviewTab(panel, t, fa) {
   new Setting(panel)
     .setName(fa ? "پخش‌کننده اختصاصی آواک برای صوت و فیلم‌های داخل متن (![[01.mp3]] / ![[01.mp4]])" : "Custom Avak player for embedded audio & video (![[01.mp3]] / ![[01.mp4]])")

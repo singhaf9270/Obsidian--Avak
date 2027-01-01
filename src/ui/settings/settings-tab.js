@@ -8,6 +8,8 @@ import { renderFrontmatterTab } from "./tabs/frontmatter-tab.js";
 import { renderGeneralTab } from "./tabs/general-tab.js";
 
 export class AvakSettingTab extends PluginSettingTab {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin */
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -87,6 +89,7 @@ export class AvakSettingTab extends PluginSettingTab {
     }
 
     const tabsNav = containerEl.createDiv({ cls: "vt-settings-tabs", attr: { role: "tablist" } });
+    /** @type {Map<string, HTMLButtonElement>} */
     this.tabButtons = new Map();
 
     for (const tab of tabsMeta) {
@@ -128,6 +131,7 @@ export class AvakSettingTab extends PluginSettingTab {
     }
   }
 
+  /** @param {boolean} [preserveScroll] */
   async renderActiveTabPanel(preserveScroll = true) {
     if (!this.panelEl) return;
     const renderSeq = ++this._panelRenderSeq;

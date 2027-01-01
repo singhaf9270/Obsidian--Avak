@@ -57,19 +57,36 @@ export default class AvakPlugin extends Plugin {
     applyAvakHighlightColorToDom(this.settings?.playbackHighlightColor || "accent");
 
     this.apiSessionCount = 0;
+    /** @type {WeakSet<Element>} */
     this.apiManagedContainers = new WeakSet();
+    /** @type {Map<string, AvakMediaMeta>} */
     this.noteMediaMap = new Map();
+    /** @type {Map<string, Map<string, AvakMediaMeta>>} */
     this.noteSectionMediaMap = new Map();
+    /** @type {Map<string, AvakMediaMeta>} */
     this.manualNoteMediaMap = new Map();
+    /** @type {Map<string, File>} */
     this.historyFileMap = new Map();
+    /** @type {MutationObserver | null} */
     this.mobileToolbarObserver = null;
+    /** @type {number | null} */
     this.mobileToolbarTimer = null;
+    /** @type {MutationObserver | null} */
     this.mobileOverlayGuardObserver = null;
+    /** @type {number | null} */
     this.mobileOverlayGuardTimer = null;
+    /** @type {AvakMobileKeyboardWatcher | null} */
     this.fileProgressKbWatcher = null;
+    /** @type {{ filePath: string; from: ObsidianEditorPos; to: ObsidianEditorPos } | null} */
     this.lastActiveEditorCursor = null;
+    /** @type {AvakLastAudioSession | null} */
     this.lastAudioSession = null;
+    /** @type {HTMLElement | null} */
     this.lastFocusedDomEl = null;
+    /** @type {AvakInlineRecorderLike | null} */
+    this.inlineRecorder = null;
+    /** @type {HTMLDivElement | null} */
+    this.fileProgressBarEl = null;
     this._folderFilterVersion = 0;
 
     this.registerDomEvent(document, "focusin", (e) => {
@@ -106,6 +123,7 @@ export default class AvakPlugin extends Plugin {
       }
     });
 
+    /** @type {Map<string, AvakSessionMedia>} */
     this.sessionMediaMap = new Map();
     this.timingStore = new AvakWordTimingStore(this.app, this);
     this.playbackHighlighter = new AvakPlaybackHighlighter(this.app, this);
@@ -3042,7 +3060,8 @@ export default class AvakPlugin extends Plugin {
   }
 
   async loadSettings() {
-    const saved = (await this.loadData()) || {};
+    const saved = /** @type {Partial<AvakSettings>} */ ((await this.loadData()) || {});
+    /** @type {AvakSettings} */
     this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
     if (!Array.isArray(this.settings.apiProfiles) || !this.settings.apiProfiles.length) {
       this.settings.apiProfiles = DEFAULT_API_PROFILES.map((p) => ({ ...p }));

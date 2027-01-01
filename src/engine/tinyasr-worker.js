@@ -146,7 +146,7 @@ function wordsToText(arr) {
 function parseEvents(rawJson, clock0, maxAudioSec) {
   if (!rawJson) return [];
   let ev = [];
-  try { ev = JSON.parse(rawJson); } catch (_) { return []; }
+  try { ev = JSON.parse(rawJson); } catch { return []; }
   const out = [];
   for (const e of ev) {
     if (e.type === "commit") {

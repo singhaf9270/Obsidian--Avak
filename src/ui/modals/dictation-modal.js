@@ -5,6 +5,10 @@ import { attachMobileKeyboardWatcher, isMobilePlatform } from "../../utils/platf
 import { stripFeedTrailingPeriods } from "../../utils/text.js";
 
 export class AvakDictationModal extends Modal {
+  /** @param {ObsidianApp} app
+   * @param {AvakPluginLike} plugin
+   * @param {AvakDictationOptions} [options]
+   * @param {((val: string | null) => void) | null} [resolve] */
   constructor(app, plugin, options = {}, resolve = null) {
     super(app);
     this.plugin = plugin;
@@ -19,6 +23,7 @@ export class AvakDictationModal extends Modal {
     this.baseText = String(options.initialText || "").trim();
   }
 
+  /** @param {string | null} value */
   finish(value) {
     if (this.resolved) return;
     this.resolved = true;
@@ -170,6 +175,7 @@ export class AvakDictationModal extends Modal {
     }
   }
 
+  /** @param {boolean} [cancel] */
   async stopIfNeeded(cancel = false) {
     if (!this.isListening && !this.plugin.recognition.isRecording) return;
     try {
